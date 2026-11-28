@@ -412,6 +412,7 @@ async def lifespan(app: FastAPI):
         application_store.watches,
         watch_executor,
         project_files_executor=watch_executor.complete_project_files,
+        public_authorizer=watch_executor.authorize_public_run,
         poll_seconds=saved_watch_settings.poll_seconds,
         lease_seconds=saved_watch_settings.lease_seconds,
         max_attempts=saved_watch_settings.max_attempts,

@@ -10,7 +10,7 @@ export function ProjectKnowledgeSection(props: Props) {
 }
 
 function ProjectKnowledge({ project, visible = true, onChanged }: Props) {
-  const headingId = useId(), helpId = useId();
+  const headingId = useId();
   const [saved, setSaved] = useState<ProjectKnowledgeText | null>(null);
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(true);
@@ -89,9 +89,8 @@ function ProjectKnowledge({ project, visible = true, onChanged }: Props) {
   return <section className="project-panel project-knowledge" aria-labelledby={headingId}>
     <header><h2 id={headingId}>Project knowledge</h2></header>
     <form className="project-knowledge-form" onSubmit={(event) => void save(event)}>
-      <p id={helpId} className="project-panel-copy">Notes for this project's {project.private_required ? "chats" : "chats and agents"}. Long notes may be shortened.</p>
-      <textarea aria-label="Project knowledge" aria-describedby={helpId} value={text} rows={6}
-        placeholder="Add background, preferences and details Audrey should remember."
+      <textarea aria-label="Project knowledge" aria-description={project.private_required ? "Notes for this project's chats." : "Notes for this project's chats and agents."} value={text} rows={6}
+        placeholder="Add background or preferences for this project…"
         disabled={!saved || loading || saving}
         onChange={(event) => { draft.current = event.target.value; setText(event.target.value); }} />
       {tooLong ? <p className="knowledge-error" role="alert">Shorten this text to {limit.toLocaleString()} characters before saving. No text has been removed.</p> : null}

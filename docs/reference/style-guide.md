@@ -192,18 +192,20 @@ delete target retains its reserved right-hand space. Private conversations retai
 their labelled tint through local state-token overrides.
 
 Project details use one larger activity panel on the left, with Chats, Agents and
-Watches as accessible tabs. Show one activity panel at a time; keep its creation
-and refresh controls above the scrolling list. Agent/Watch cards use the same
-shared item styling as conversations. Inactive tabs pause their reads and pending
-navigation; switching tabs must preserve the Knowledge draft. Private Projects
+Watches as accessible tabs integrated into the panel header. Show one activity
+panel at a time and keep action controls above the scrolling list. Conversation
+rows keep the shared card shape and place the date or archive label beside the
+title. Inactive tabs pause their reads and pending navigation. Switching tabs
+preserves the Knowledge draft. Private Projects
 offer Chats and Private file Watches alongside their local tools.
 
 The right column contains separate Knowledge and Files panels. Start with a
-60/40 activity/context split, give long lists their own scrolling area, and grow
-the Knowledge panel when validation or conflict controls appear. Stack activity
-above Knowledge and Files when the Project content container is at most 44rem
-wide; do not squeeze three small columns into the available space. The compact
-Project header keeps instructions beside its title and management actions close.
+60/40 activity/context split. Give long lists their own scrolling area and
+prioritize file rows beneath the plain Knowledge editor. Grow the Knowledge
+panel when validation or conflict controls appear. Stack activity above
+Knowledge and Files when the Project content container is at most 40rem wide.
+The compact Project header places saved instructions below the title and
+aligns management actions at the right on wider screens.
 
 Selected workspace titles use `workspace-page-title` at the common content
 inset, with actions alongside. Project instructions remain inline beside its

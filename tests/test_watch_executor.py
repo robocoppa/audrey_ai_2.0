@@ -517,6 +517,61 @@ async def test_real_repository_runtime_snapshots_and_notices_preserve_prior_base
     assert not await runtime.run_once()
 
 
+async def test_real_multiple_page_check_saves_partial_coverage_and_recovers_same_source_baselines(state):
+    from audrey.app_state.watches import WatchesRepository
+
+    second_url = "https://example.net/notes"
+    assets = {_URL: b"Release 2 is available.", second_url: b"Separate update notes."}
+
+    async def fetch(url, *, authorize, no_query, strict_length, max_bytes):
+        assert no_query and strict_length and max_bytes == 256 * 1024
+        await authorize()
+        if url not in assets:
+            raise HTTPException(502, "Provider error with a credential")
+        return PublicAsset(assets[url], "text/plain", url)
+
+    repository = WatchesRepository(state.store._conn, state.store._lock)
+    state.store.watches = repository
+    state.executor.fetcher = fetch
+    watch = await repository.create(
+        user_id=state.owner.user_id, title="Release updates", url=_URL, additional_urls=[second_url],
+        criterion="New release announcements", request_id="multiple-pages", enabled=False,
+        schedule={"kind": "interval", "timezone": "UTC", "interval_minutes": 60},
+    )
+    scope = {"user_id": state.owner.user_id, "watch_id": watch["id"]}
+    runtime = WatchRuntime(repository, state.executor, public_authorizer=state.executor.authorize_public_run)
+
+    async def check():
+        queued = await repository.run_now(**scope, expected_revision=watch["revision"])
+        assert await runtime.run_once()
+        return await repository.get_run(**scope, run_id=queued["active_run_id"])
+
+    baseline = await check()
+    assert [(item["url"], item["outcome"]) for item in baseline["source_results"]] == [
+        (_URL, "baseline"), (second_url, "baseline"),
+    ]
+    assert state.calls == []
+
+    assets[_URL] = b"Release 3 is available."
+    del assets[second_url]
+    partial = await check()
+    assert (partial["status"], partial["outcome"]) == ("completed", None)
+    assert [(item["url"], item["outcome"], item["significant"]) for item in partial["source_results"]] == [
+        (_URL, "changed", True), (second_url, "failed", None),
+    ]
+    assert "credential" not in partial["source_results"][1]["report"]
+    assert len(state.calls) == 1
+    assert "Separate update notes" not in state.calls[0]["messages"][1]["content"]
+    notices = await repository.list_notices(user_id=state.owner.user_id)
+    assert [notice["run_id"] for notice in notices if notice["kind"] == "change"] == [partial["id"]]
+
+    assets[second_url] = b"Separate update notes."
+    recovered = await check()
+    assert recovered["outcome"] == "unchanged"
+    assert [item["outcome"] for item in recovered["source_results"]] == ["unchanged", "unchanged"]
+    assert len(state.calls) == 1
+
+
 async def test_reset_check_survives_restart_and_replaces_baseline_only_after_success(state):
     from audrey.app_state.watches import WatchesRepository
 

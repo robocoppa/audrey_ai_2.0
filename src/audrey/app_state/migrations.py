@@ -36,6 +36,72 @@ CREATE TRIGGER IF NOT EXISTS trg_app_project_files_origin_immutable
 """
 
 
+WATCH_PAGE_COLUMN_DEFINITIONS = {
+    "app_watches": {
+        "additional_urls_json": (
+            "TEXT NOT NULL DEFAULT '[]' "
+            "CHECK (length(additional_urls_json)<=25000 AND json_valid(additional_urls_json) "
+            "AND json_type(additional_urls_json)='array' AND json_array_length(additional_urls_json)<=2 "
+            "AND (source_kind='public_page' OR additional_urls_json='[]'))"
+        ),
+    },
+    "app_watch_operations": {
+        "source_index": (
+            "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(source_index)='integer' AND source_index BETWEEN 0 AND 2)"
+        ),
+    },
+}
+
+WATCH_PAGE_TABLE_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS app_watch_page_baselines (
+      watch_id TEXT NOT NULL REFERENCES app_watches(watch_id) ON DELETE CASCADE,
+      url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 4096),
+      snapshot_id TEXT NOT NULL REFERENCES app_watch_snapshots(snapshot_id)
+        DEFERRABLE INITIALLY DEFERRED,
+      PRIMARY KEY (watch_id,url)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_watch_run_sources (
+      run_id TEXT NOT NULL REFERENCES app_watch_runs(run_id) ON DELETE CASCADE,
+      source_index INTEGER NOT NULL CHECK (typeof(source_index)='integer' AND source_index BETWEEN 0 AND 2),
+      url TEXT NOT NULL CHECK (length(url) BETWEEN 1 AND 4096),
+      baseline_snapshot_id TEXT REFERENCES app_watch_snapshots(snapshot_id),
+      PRIMARY KEY (run_id,source_index),
+      UNIQUE (run_id,url)
+    );
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_app_watch_run_source_immutable
+    BEFORE UPDATE ON app_watch_run_sources BEGIN
+      SELECT RAISE(ABORT,'Watch source inputs are immutable');
+    END;
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_watch_page_results (
+      run_id TEXT NOT NULL,
+      source_index INTEGER NOT NULL,
+      snapshot_id TEXT REFERENCES app_watch_snapshots(snapshot_id),
+      outcome TEXT NOT NULL CHECK (outcome IN ('baseline','unchanged','changed','failed')),
+      significant INTEGER CHECK (significant IN (0,1)),
+      report TEXT NOT NULL CHECK (length(CAST(report AS BLOB))<=16000),
+      diff TEXT NOT NULL CHECK (length(CAST(diff AS BLOB))<=16000),
+      PRIMARY KEY (run_id,source_index),
+      FOREIGN KEY (run_id,source_index) REFERENCES app_watch_run_sources(run_id,source_index) ON DELETE CASCADE,
+      CHECK ((outcome='failed' AND snapshot_id IS NULL AND significant IS NULL AND diff='')
+          OR (outcome!='failed' AND snapshot_id IS NOT NULL))
+    );
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_app_watch_page_result_immutable
+    BEFORE UPDATE ON app_watch_page_results BEGIN
+      SELECT RAISE(ABORT,'Watch source results are immutable');
+    END;
+    """,
+)
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
         1,
@@ -1912,6 +1978,17 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         END;
         """,
     ),
+    (
+        49,
+        "\n".join((
+            *(f"ALTER TABLE {table} ADD COLUMN {column} {definition};"
+              for table, columns in WATCH_PAGE_COLUMN_DEFINITIONS.items() for column, definition in columns.items()),
+            *WATCH_PAGE_TABLE_SQL,
+        )),
+    ),
 )
 
-__all__ = ["MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL"]
+__all__ = [
+    "MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL",
+    "WATCH_PAGE_COLUMN_DEFINITIONS", "WATCH_PAGE_TABLE_SQL",
+]

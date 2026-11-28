@@ -24,6 +24,7 @@ from audrey.watch_schedule import next_occurrence, normalize_schedule
 
 DEFAULT_LIMITS = {"max_operations": 8, "max_active_seconds": 300}
 WATCH_SOURCE_MAX_BYTES = 64_000
+WATCH_PAGE_MAX_SOURCES = 3
 WATCH_SNAPSHOT_PAGE_LIMIT = 8_000
 WATCH_SNAPSHOT_QUERY_MAX_CHARS = 160
 WATCH_SNAPSHOT_MATCH_LIMIT = 200
@@ -104,7 +105,21 @@ def normalize_watch_url(value: str) -> str:
     else:
         if not _public_ip(url.host):
             raise WatchError("Watches require a public host.")
-    return str(url)
+    normalized = str(url)
+    if len(normalized.encode("utf-8")) > 4096:
+        raise WatchError("Normalized Watch URLs must fit the 4096-byte limit.")
+    return normalized
+
+
+def _additional_urls(value: Any, primary: str | None, source_kind: str) -> list[str]:
+    if not isinstance(value, list) or len(value) >= WATCH_PAGE_MAX_SOURCES:
+        raise WatchError("A Watch supports up to three public pages.")
+    if value and source_kind != "public_page":
+        raise WatchError("Additional pages require a public page Watch.")
+    result = [normalize_watch_url(url) for url in value]
+    if len(set([primary, *result])) != len(result) + 1:
+        raise WatchError("Watch page URLs must be unique.")
+    return result
 
 
 def _json(value: Any) -> str:
@@ -120,6 +135,22 @@ def _schedule(value: dict) -> dict:
         return normalize_schedule(value)
     except ValueError as exc:
         raise WatchError(str(exc)) from None
+
+
+def _definition(watch: dict, *, rebaseline: bool = False) -> dict:
+    result = {key: watch[key] for key in ("title", "url", "criterion", "schedule", "project_id")}
+    result["private_required"] = bool(watch["private_required"])
+    if watch["additional_urls"]:
+        result["additional_urls"] = list(watch["additional_urls"])
+    if watch["source_kind"] == "project_files":
+        result["source_kind"] = "project_files"
+    if watch["source_filename"] is not None:
+        result["source_filename"] = watch["source_filename"]
+    if rebaseline:
+        result["rebaseline"] = True
+    if len(_json(result).encode("utf-8")) > 20000:
+        raise WatchError("The Watch definition exceeds its saved input allowance.")
+    return result
 
 
 def normalize_watch_source_filename(value: str) -> str:
@@ -156,6 +187,7 @@ class WatchesRepository:
         self._owner(record["user_id"])
         record["schedule"] = json.loads(record["schedule_json"])
         record["limits"] = json.loads(record["limits_json"])
+        record["additional_urls"] = json.loads(record["additional_urls_json"])
         return record
 
     def _project(self, user_id: str, project_id: str | None, *, private_required: bool = False) -> dict | None:
@@ -188,7 +220,7 @@ class WatchesRepository:
             definition.pop("private_required", None)
         rebaseline = definition.pop("rebaseline", False)
         definition["project"] = self._project(record["user_id"], project_id, private_required=private_required)
-        return {
+        result = {
             "id": record["run_id"],
             "definition": definition,
             "rebaseline": rebaseline is True,
@@ -200,6 +232,16 @@ class WatchesRepository:
             "report": "" if summary else record["report"],
             "diff": "" if summary else record["diff"],
         }
+        if record["status"] == "completed" and definition.get("additional_urls"):
+            result["source_results"] = [{"url": row["url"], "outcome": row["outcome"],
+                "significant": None if row["significant"] is None else bool(row["significant"]),
+                "report": "" if summary else row["report"], "diff": "" if summary else row["diff"]}
+                for row in self._conn.execute(
+                    "SELECT s.url,p.* FROM app_watch_page_results p JOIN app_watch_run_sources s "
+                    "ON s.run_id=p.run_id AND s.source_index=p.source_index WHERE p.run_id=? ORDER BY p.source_index",
+                    (record["run_id"],),
+                ).fetchall()]
+        return result
 
     def _public(self, record: dict, *, summary: bool = False) -> dict:
         latest = self._conn.execute(
@@ -212,6 +254,7 @@ class WatchesRepository:
         ).fetchone()
         return {
             "id": record["watch_id"],
+            **({"additional_urls": record["additional_urls"]} if record["additional_urls"] else {}),
             **({"private_required": True} if record["private_required"] else {}),
             **({"source_kind": "project_files"} if record["source_kind"] == "project_files" else {}),
             **({"source_filename": record["source_filename"]} if record["source_filename"] is not None else {}),
@@ -234,10 +277,14 @@ class WatchesRepository:
 
     def _internal(self, record: dict) -> dict:
         definition = json.loads(record["definition_json"])
+        sources = self._source_baselines(record)
         return {
             **self._public_run(record), **definition,
             "id": record["run_id"], "run_id": record["run_id"],
-            "baseline": json.loads(record["baseline_json"]) if record["baseline_json"] else None,
+            "baseline": (json.loads(record["baseline_json"]) if record["baseline_json"] else None)
+                if definition.get("source_kind") == "project_files" else
+                None if definition.get("additional_urls") else sources.get(definition.get("url")),
+            **({"source_baselines": sources} if definition.get("source_kind", "public_page") == "public_page" else {}),
             "limits": json.loads(record["limits_json"]),
             **{key: record[key] for key in (
                 "user_id", "lease_token", "lease_expires_at", "fence", "operations", "active_seconds",
@@ -308,6 +355,43 @@ class WatchesRepository:
         ).fetchone()
         return json.loads(row["record_json"]) if row else None
 
+    def _seed_page_baseline(self, watch: dict) -> None:
+        if watch["source_kind"] != "public_page":
+            return
+        self._conn.execute(
+            "INSERT OR IGNORE INTO app_watch_page_baselines (watch_id,url,snapshot_id) "
+            "SELECT b.watch_id,?,b.snapshot_id FROM app_watch_baselines b JOIN app_watch_snapshots s "
+            "ON s.snapshot_id=b.snapshot_id AND s.watch_id=b.watch_id WHERE b.watch_id=?",
+            (watch["url"], watch["watch_id"]),
+        )
+
+    def _source_baselines(self, record: dict) -> dict:
+        definition = json.loads(record["definition_json"])
+        if definition.get("source_kind") == "project_files":
+            return {}
+        rows = self._conn.execute(
+            "SELECT p.url,s.record_json FROM app_watch_run_sources p LEFT JOIN app_watch_snapshots s "
+            "ON s.snapshot_id=p.baseline_snapshot_id AND s.watch_id=? WHERE p.run_id=? ORDER BY p.source_index",
+            (record["watch_id"], record["run_id"]),
+        ).fetchall()
+        if rows:
+            return {row["url"]: json.loads(row["record_json"]) for row in rows if row["record_json"] is not None}
+        return {definition["url"]: json.loads(record["baseline_json"])} if record["baseline_json"] else {}
+
+    def _sync_primary_baseline(self, watch: dict) -> None:
+        baseline = self._conn.execute(
+            "SELECT snapshot_id FROM app_watch_page_baselines WHERE watch_id=? AND url=?",
+            (watch["watch_id"], watch["url"]),
+        ).fetchone()
+        if baseline:
+            self._conn.execute(
+                "INSERT INTO app_watch_baselines (watch_id,snapshot_id) VALUES (?,?) "
+                "ON CONFLICT(watch_id) DO UPDATE SET snapshot_id=excluded.snapshot_id",
+                (watch["watch_id"], baseline["snapshot_id"]),
+            )
+        else:
+            self._conn.execute("DELETE FROM app_watch_baselines WHERE watch_id=?", (watch["watch_id"],))
+
     def _prune(self, watch_id: str) -> None:
         # Keep the open failure episode's exact run reachable until recovery.
         protected = self._conn.execute(
@@ -327,25 +411,21 @@ class WatchesRepository:
         self._conn.execute(
             "DELETE FROM app_watch_snapshots WHERE watch_id=? AND snapshot_id NOT IN "
             "(SELECT snapshot_id FROM app_watch_baselines) AND snapshot_id NOT IN "
-            "(SELECT source_snapshot_id FROM app_watch_runs WHERE source_snapshot_id IS NOT NULL)",
+            "(SELECT source_snapshot_id FROM app_watch_runs WHERE source_snapshot_id IS NOT NULL) AND snapshot_id NOT IN "
+            "(SELECT snapshot_id FROM app_watch_page_baselines) AND snapshot_id NOT IN "
+            "(SELECT snapshot_id FROM app_watch_page_results WHERE snapshot_id IS NOT NULL) AND snapshot_id NOT IN "
+            "(SELECT baseline_snapshot_id FROM app_watch_run_sources WHERE baseline_snapshot_id IS NOT NULL)",
             (watch_id,),
         )
 
     def _enqueue(self, watch: dict, *, kind: str, scheduled_at: str, rebaseline: bool = False) -> str:
         run_id, now = str(uuid.uuid4()), _stamp(self._clock())
-        definition = {key: watch[key] for key in ("title", "url", "criterion", "schedule")}
-        definition["project_id"] = watch["project_id"]
-        definition["private_required"] = bool(watch["private_required"])
-        if watch["source_kind"] == "project_files":
-            definition["source_kind"] = "project_files"
+        definition = _definition(watch, rebaseline=rebaseline)
         source_filename = watch["source_filename"]
-        if source_filename is not None:
-            definition["source_filename"] = source_filename
-        if rebaseline:
-            definition["rebaseline"] = True
         # A reset skips comparison for this check. Completion replaces the
         # baseline atomically with the new snapshot, so failure keeps the old one.
-        baseline = None if rebaseline or source_filename is not None else self._baseline(watch["watch_id"])
+        self._seed_page_baseline(watch)
+        baseline = None if rebaseline or source_filename is not None or watch["additional_urls"] else self._baseline(watch["watch_id"])
         self._conn.execute(
             "INSERT INTO app_watch_runs (run_id,watch_id,user_id,watch_revision,definition_json,"
             "limits_json,baseline_json,kind,scheduled_at,status,available_at,created_at,updated_at) "
@@ -353,6 +433,15 @@ class WatchesRepository:
             (run_id, watch["watch_id"], watch["user_id"], watch["revision"], _json(definition),
              _json(watch["limits"]), _json(baseline) if baseline else None, kind, scheduled_at, now, now, now),
         )
+        if watch["source_kind"] == "public_page":
+            for index, url in enumerate([watch["url"], *watch["additional_urls"]]):
+                previous = None if rebaseline else self._conn.execute(
+                    "SELECT snapshot_id FROM app_watch_page_baselines WHERE watch_id=? AND url=?", (watch["watch_id"], url),
+                ).fetchone()
+                self._conn.execute(
+                    "INSERT INTO app_watch_run_sources (run_id,source_index,url,baseline_snapshot_id) VALUES (?,?,?,?)",
+                    (run_id, index, url, previous["snapshot_id"] if previous else None),
+                )
         self._prune(watch["watch_id"])
         return run_id
 
@@ -362,6 +451,7 @@ class WatchesRepository:
         max_per_user: int = 20, max_global: int = 200, project_id: str | None = None,
         source_kind: str = "public_page", source_filename: str | None = None,
         private_required: bool = False,
+        additional_urls: Any = _UNSET,
     ) -> dict:
         if type(private_required) is not bool:
             raise WatchError("Invalid watch privacy scope.")
@@ -385,6 +475,7 @@ class WatchesRepository:
             criterion = _text(criterion, 2000, "criterion")
         else:
             raise WatchError("Invalid watch source.")
+        additional_urls = _additional_urls([] if additional_urls is _UNSET else additional_urls, url, source_kind)
         title, request_id = _text(title, 100, "title"), _text(request_id, 200, "request identity")
         schedule, limits = _schedule(schedule), _limits(limits)
         if type(enabled) is not bool:
@@ -393,6 +484,9 @@ class WatchesRepository:
         _integer(max_global, 1, 200)
         if project_id is not None:
             project_id = _text(project_id, 300, "Project")
+        _definition({"title": title, "url": url, "criterion": criterion, "schedule": schedule,
+                     "project_id": project_id, "private_required": private_required, "additional_urls": additional_urls,
+                     "source_kind": source_kind, "source_filename": source_filename}, rebaseline=True)
         # Keep pre-Project request identities replayable after migration.
         identity = [title, url, criterion, schedule, enabled]
         if project_id is not None:
@@ -403,6 +497,8 @@ class WatchesRepository:
             identity.append(source_filename)
         if private_required:
             identity.append(True)
+        if additional_urls:
+            identity.append(additional_urls)
         digest = hashlib.sha256(_json(identity).encode()).hexdigest()
 
         def work() -> dict:
@@ -424,11 +520,11 @@ class WatchesRepository:
             watch_id, now = str(uuid.uuid4()), self._clock()
             self._conn.execute(
                 "INSERT INTO app_watches (watch_id,user_id,request_id,request_digest,title,url,criterion,"
-                "schedule_json,limits_json,enabled,next_run_at,created_at,updated_at,project_id,source_kind,source_filename,private_required) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "schedule_json,limits_json,enabled,next_run_at,created_at,updated_at,project_id,source_kind,source_filename,private_required,additional_urls_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (watch_id, user_id, request_id, digest, title, url, criterion, _json(schedule), _json(limits),
                  int(enabled), _stamp(next_occurrence(schedule, now)) if enabled else None,
-                 _stamp(now), _stamp(now), project_id, source_kind, source_filename, int(private_required)),
+                 _stamp(now), _stamp(now), project_id, source_kind, source_filename, int(private_required), _json(additional_urls)),
             )
             return self._public(self._load(watch_id, user_id))
 
@@ -468,7 +564,7 @@ class WatchesRepository:
         self, *, user_id: str, watch_id: str, expected_revision: int,
         title: Any = _UNSET, url: Any = _UNSET, criterion: Any = _UNSET,
         schedule: Any = _UNSET, enabled: Any = _UNSET, limits: dict | None = None,
-        project_id: Any = _UNSET,
+        project_id: Any = _UNSET, additional_urls: Any = _UNSET,
     ) -> dict:
         _integer(expected_revision, 1, 2**63 - 1)
         changes = {}
@@ -492,17 +588,29 @@ class WatchesRepository:
             record = self._load(watch_id, user_id)
             if record["revision"] != expected_revision:
                 raise WatchConflictError("Watch changed. Refresh before trying again.")
+            self._seed_page_baseline(record)
+            selected_urls = _additional_urls(
+                record["additional_urls"] if additional_urls is _UNSET else additional_urls,
+                changes.get("url", record["url"]), record["source_kind"],
+            )
+            old_urls = [record["url"], *record["additional_urls"]]
             if record["source_kind"] == "project_files":
                 if "url" in changes or changes.get("criterion", record["criterion"]) != record["criterion"]:
                     raise WatchError("Project file watches use a fixed criterion and need no URL.")
                 if changes.get("project_id", record["project_id"]) != record["project_id"]:
                     raise WatchError("A Project file watch stays with its original Project.")
-            old_url, old_schedule, old_enabled = record["url"], record["schedule"], record["enabled"]
+            old_schedule, old_enabled = record["schedule"], record["enabled"]
             record.update(changes)
+            record["additional_urls"] = selected_urls
+            _definition(record, rebaseline=True)
             if record["enabled"] or "project_id" in changes:
                 self._require_project(user_id, record["project_id"], private_required=bool(record["private_required"]))
-            if record["url"] != old_url:
-                self._conn.execute("DELETE FROM app_watch_baselines WHERE watch_id=?", (watch_id,))
+            if record["source_kind"] == "public_page" and [record["url"], *selected_urls] != old_urls:
+                self._conn.execute(
+                    "DELETE FROM app_watch_page_baselines WHERE watch_id=? AND url NOT IN (SELECT value FROM json_each(?))",
+                    (watch_id, _json([record["url"], *selected_urls])),
+                )
+                self._sync_primary_baseline(record)
                 record["failure_key"] = ""
             if not record["enabled"]:
                 record["next_run_at"] = None
@@ -516,10 +624,10 @@ class WatchesRepository:
             )
             self._conn.execute(
                 "UPDATE app_watches SET title=?,url=?,criterion=?,schedule_json=?,limits_json=?,enabled=?,"
-                "revision=revision+1,next_run_at=?,failure_key=?,updated_at=?,project_id=? WHERE watch_id=?",
+                "revision=revision+1,next_run_at=?,failure_key=?,updated_at=?,project_id=?,additional_urls_json=? WHERE watch_id=?",
                 (record["title"], record["url"], record["criterion"], _json(record["schedule"]),
                  _json(record["limits"]), int(record["enabled"]), record["next_run_at"], record["failure_key"],
-                 _stamp(self._clock()), record["project_id"], watch_id),
+                 _stamp(self._clock()), record["project_id"], _json(selected_urls), watch_id),
             )
             return self._public(self._load(watch_id, user_id))
         return await asyncio.to_thread(self._transaction, work)
@@ -710,23 +818,27 @@ class WatchesRepository:
         return await asyncio.to_thread(self._transaction, work)
 
     async def reserve_operation(
-        self, *, run_id: str, lease_token: str, fence: int, kind: str,
+        self, *, run_id: str, lease_token: str, fence: int, kind: str, source_index: int = 0,
     ) -> str:
         if kind not in {"fetch", "model"}:
             raise WatchError("Invalid watch operation.")
+        _integer(source_index, 0, WATCH_PAGE_MAX_SOURCES - 1)
 
         def work() -> str:
             record = self._lease(run_id, lease_token, fence)
-            if json.loads(record["definition_json"]).get("source_kind") == "project_files":
+            definition = json.loads(record["definition_json"])
+            if definition.get("source_kind") == "project_files":
                 raise WatchError("Project file checks use local reads.")
+            if source_index >= 1 + len(definition.get("additional_urls", [])):
+                raise WatchError("Watch source index is unavailable.")
             self._account(record)
             self._budget(record)
             if record["operations"] >= json.loads(record["limits_json"])["max_operations"]:
                 raise WatchLimitError("Watch operation allowance exhausted.")
             operation_id = str(uuid.uuid4())
             self._conn.execute(
-                "INSERT INTO app_watch_operations (operation_id,run_id,fence,kind,status,created_at) "
-                "VALUES (?,?,?,?,'reserved',?)", (operation_id, run_id, fence, kind, _stamp(self._clock())),
+                "INSERT INTO app_watch_operations (operation_id,run_id,fence,kind,status,created_at,source_index) "
+                "VALUES (?,?,?,?,'reserved',?,?)", (operation_id, run_id, fence, kind, _stamp(self._clock()), source_index),
             )
             record["operations"] += 1
             self._save_run(record)
@@ -745,6 +857,13 @@ class WatchesRepository:
             "INSERT INTO app_watch_baselines (watch_id,snapshot_id) VALUES (?,?) "
             "ON CONFLICT(watch_id) DO UPDATE SET snapshot_id=excluded.snapshot_id", (watch_id, run_id),
         )
+        definition = json.loads(record["definition_json"])
+        if definition.get("source_kind", "public_page") == "public_page":
+            self._conn.execute(
+                "INSERT INTO app_watch_page_baselines (watch_id,url,snapshot_id) VALUES (?,?,?) "
+                "ON CONFLICT(watch_id,url) DO UPDATE SET snapshot_id=excluded.snapshot_id",
+                (watch_id, definition["url"], run_id),
+            )
         record.update(status="completed", outcome=outcome,
                       significant=None if significant is None else int(significant),
                       report=report, diff=diff, error="", completed_at=now, source_snapshot_id=run_id)
@@ -780,8 +899,11 @@ class WatchesRepository:
 
         def work() -> dict:
             record = self._lease(run_id, lease_token, fence)
-            if json.loads(record["definition_json"]).get("source_kind") == "project_files":
+            definition = json.loads(record["definition_json"])
+            if definition.get("source_kind") == "project_files":
                 raise WatchError("Project file checks cannot publish public page text.")
+            if definition.get("additional_urls"):
+                raise WatchError("Complete every declared Watch page together.")
             self._account(record)
             self._budget(record)
             baseline = json.loads(record["baseline_json"]) if record["baseline_json"] else None
@@ -802,6 +924,109 @@ class WatchesRepository:
             return self._commit_snapshot(
                 record, snapshot, outcome=outcome, significant=significant, report=report, diff=diff,
             )
+        return await asyncio.to_thread(self._transaction, work)
+
+    async def complete_pages(self, *, run_id: str, lease_token: str, fence: int, results: list[dict]) -> dict:
+        """Commit each usable page and its baseline together, preserving failed sources."""
+        if not isinstance(results, list) or not 2 <= len(results) <= WATCH_PAGE_MAX_SOURCES:
+            raise WatchError("Complete the declared Watch pages together.")
+        pages = []
+        success_keys = {"url", "outcome", "significant", "report", "diff", "text", "sha256", "extraction_version", "final_url"}
+        for result in results:
+            if not isinstance(result, dict):
+                raise WatchError("Invalid Watch page result.")
+            if set(result) == {"url", "error"}:
+                pages.append({"url": normalize_watch_url(result["url"]), "outcome": "failed", "significant": None,
+                              "report": _text(result["error"], 2000, "page error"), "diff": ""})
+                continue
+            if set(result) != success_keys:
+                raise WatchError("Invalid Watch page result.")
+            page = dict(result)
+            page["url"], page["final_url"] = normalize_watch_url(page["url"]), normalize_watch_url(page["final_url"])
+            page["text"] = _bytes_text(page["text"], WATCH_SOURCE_MAX_BYTES, "source text")
+            page["report"] = _bytes_text(page["report"], 16000, "report", empty=True)
+            page["diff"] = _bytes_text(page["diff"], 16000, "diff", empty=True)
+            page["extraction_version"] = _text(page["extraction_version"], 100, "extraction version")
+            if page["sha256"] != hashlib.sha256(page["text"].encode("utf-8")).hexdigest():
+                raise WatchError("Watch source digest does not match its text.")
+            if page["outcome"] not in {"baseline", "unchanged", "changed"} or type(page["significant"]) not in {bool, type(None)}:
+                raise WatchError("Invalid Watch page comparison.")
+            if page["outcome"] == "changed":
+                if type(page["significant"]) is not bool or not page["report"].strip() or not page["diff"].strip():
+                    raise WatchError("Changed pages need a judgment and complete comparison.")
+            elif page["significant"] is not None or page["diff"]:
+                raise WatchError("Baseline and unchanged pages have no judgment or diff.")
+            pages.append(page)
+        if all(page["outcome"] == "failed" for page in pages):
+            raise WatchError("No watched page could be checked successfully.")
+
+        def work() -> dict:
+            record = self._lease(run_id, lease_token, fence)
+            self._account(record)
+            self._budget(record)
+            definition = json.loads(record["definition_json"])
+            urls = [definition.get("url"), *definition.get("additional_urls", [])]
+            if definition.get("source_kind", "public_page") != "public_page" or len(urls) < 2 or urls != [page["url"] for page in pages]:
+                raise WatchConflictError("Watch page results do not match its frozen sources.")
+            baselines = self._source_baselines(record)
+            receipts = {(row["source_index"], row["kind"]) for row in self._conn.execute(
+                "SELECT source_index,kind FROM app_watch_operations WHERE run_id=? AND fence=? AND status='reserved'",
+                (run_id, fence),
+            ).fetchall()}
+            now, first_snapshot = _stamp(self._clock()), None
+            for index, page in enumerate(pages):
+                snapshot_id = None
+                if page["outcome"] != "failed":
+                    baseline = baselines.get(page["url"])
+                    compatible = baseline is not None and baseline["final_url"] == page["final_url"] and baseline["extraction_version"] == page["extraction_version"]
+                    expected = "baseline" if not compatible else "unchanged" if baseline["sha256"] == page["sha256"] else "changed"
+                    if expected != page["outcome"]:
+                        raise WatchConflictError("A Watch page comparison does not match its frozen baseline.")
+                    if (index, "fetch") not in receipts or (page["outcome"] == "changed" and (index, "model") not in receipts):
+                        raise WatchConflictError("Reserve operations for each Watch page before committing it.")
+                    snapshot_id = run_id if index == 0 else f"{run_id}:{index}"
+                    snapshot = {key: page[key] for key in ("text", "sha256", "final_url", "extraction_version")}
+                    self._conn.execute(
+                        "INSERT INTO app_watch_snapshots (snapshot_id,watch_id,record_json,created_at) VALUES (?,?,?,?)",
+                        (snapshot_id, record["watch_id"], _json({**snapshot, "run_id": run_id, "source_index": index}), now),
+                    )
+                    self._conn.execute(
+                        "INSERT INTO app_watch_page_baselines (watch_id,url,snapshot_id) VALUES (?,?,?) "
+                        "ON CONFLICT(watch_id,url) DO UPDATE SET snapshot_id=excluded.snapshot_id",
+                        (record["watch_id"], page["url"], snapshot_id),
+                    )
+                    first_snapshot = first_snapshot or snapshot_id
+                self._conn.execute(
+                    "INSERT INTO app_watch_page_results (run_id,source_index,snapshot_id,outcome,significant,report,diff) "
+                    "VALUES (?,?,?,?,?,?,?)", (run_id, index, snapshot_id, page["outcome"],
+                        None if page["significant"] is None else int(page["significant"]), page["report"], page["diff"]),
+                )
+            watch = self._load(record["watch_id"], record["user_id"])
+            self._sync_primary_baseline(watch)
+            counts = {kind: sum(page["outcome"] == kind for page in pages) for kind in ("baseline", "unchanged", "changed", "failed")}
+            outcome = None if counts["failed"] else "changed" if counts["changed"] else "baseline" if counts["baseline"] else "unchanged"
+            significant = any(page["significant"] is True for page in pages) if counts["changed"] else None
+            report = (f"Checked {len(pages) - counts['failed']} of {len(pages)} pages. "
+                      f"Baselines: {counts['baseline']}. Unchanged: {counts['unchanged']}. "
+                      f"Changed: {counts['changed']}. Failed: {counts['failed']}.")
+            record.update(status="completed", outcome=outcome, significant=None if significant is None else int(significant),
+                          report=report, diff="", error="Some watched pages could not be checked." if counts["failed"] else "",
+                          completed_at=now, source_snapshot_id=first_snapshot)
+            self._clear_lease(record)
+            self._save_run(record)
+            self._conn.execute("UPDATE app_watch_operations SET status='committed',committed_at=? WHERE run_id=? AND fence=?", (now, run_id, fence))
+            if significant:
+                self._notice(record, kind="change", body=report, dedup_key="change:" + run_id)
+            if counts["failed"]:
+                if not watch["failure_key"]:
+                    key = "failure:" + run_id
+                    self._notice(record, kind="failure", body="Some watched pages could not be checked.", dedup_key=key)
+                    self._conn.execute("UPDATE app_watches SET failure_key=? WHERE watch_id=?", (key, record["watch_id"]))
+            else:
+                self._conn.execute("UPDATE app_watches SET failure_key='' WHERE watch_id=?", (record["watch_id"],))
+            self._prune(record["watch_id"])
+            return self._public_run(record)
+
         return await asyncio.to_thread(self._transaction, work)
 
     def _project_file_check(
@@ -961,31 +1186,37 @@ class WatchesRepository:
         return await asyncio.to_thread(work)
 
     def _snapshot_row(
-        self, user_id: str, watch_id: str, run_id: str, *, include_body: bool = False,
+        self, user_id: str, watch_id: str, run_id: str, *, source_index: int = 0, include_body: bool = False,
     ) -> sqlite3.Row:
         # The same query guards the asynchronous read and its final response fence.
         row = self._conn.execute(
-            "SELECT r.updated_at,CASE WHEN ? THEN s.record_json END AS record_json "
+            "SELECT r.updated_at,p.source_index,CASE WHEN ? THEN s.record_json END AS record_json "
             "FROM app_watch_runs r JOIN app_watches w ON w.watch_id=r.watch_id "
             "JOIN app_users u ON u.user_id=w.user_id AND u.user_id=r.user_id "
-            "JOIN app_watch_snapshots s ON s.watch_id=r.watch_id AND s.snapshot_id=r.source_snapshot_id "
-            "AND s.snapshot_id=r.run_id "
+            "LEFT JOIN app_watch_page_results p ON p.run_id=r.run_id AND p.source_index=? "
+            "AND json_array_length(r.definition_json,'$.additional_urls')>0 "
+            "JOIN app_watch_snapshots s ON s.watch_id=r.watch_id AND (s.snapshot_id=p.snapshot_id OR "
+            "(?=0 AND COALESCE(json_array_length(r.definition_json,'$.additional_urls'),0)=0 "
+            "AND s.snapshot_id=r.source_snapshot_id AND s.snapshot_id=r.run_id AND r.outcome IS NOT NULL)) "
             "WHERE u.user_id=? AND u.status='active' AND r.watch_id=? AND r.run_id=? "
             "AND w.source_kind='public_page' AND r.status='completed' "
-            "AND r.completed_at IS NOT NULL AND r.outcome IS NOT NULL "
+            "AND r.completed_at IS NOT NULL "
             "AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.user_id)",
-            (include_body, user_id, watch_id, run_id),
+            (include_body, source_index, source_index, user_id, watch_id, run_id),
         ).fetchone()
         if row is None:
             raise WatchAccessError(_SNAPSHOT_UNAVAILABLE)
         return row
 
-    def _read_snapshot(self, user_id: str, watch_id: str, run_id: str) -> tuple[str, str, str]:
+    def _read_snapshot(
+        self, user_id: str, watch_id: str, run_id: str, source_index: int,
+    ) -> tuple[str, str, str, int | None]:
         with self._lock:
-            row = self._snapshot_row(user_id, watch_id, run_id, include_body=True)
+            row = self._snapshot_row(user_id, watch_id, run_id, source_index=source_index, include_body=True)
         try:
             snapshot = json.loads(row["record_json"])
-            if not isinstance(snapshot, dict) or snapshot.get("run_id") != run_id:
+            if (not isinstance(snapshot, dict) or snapshot.get("run_id") != run_id
+                    or snapshot.get("source_index") != row["source_index"]):
                 raise ValueError
             text = _bytes_text(snapshot.get("text"), WATCH_SOURCE_MAX_BYTES, "source text")
             source_url = snapshot.get("final_url")
@@ -998,17 +1229,18 @@ class WatchesRepository:
                 raise ValueError
         except (TypeError, ValueError, RecursionError):
             raise WatchAccessError(_SNAPSHOT_UNAVAILABLE) from None
-        return text, source_url, row["updated_at"]
+        return text, source_url, row["updated_at"], row["source_index"]
 
     async def get_snapshot_page(
-        self, *, user_id: str, watch_id: str, run_id: str, offset: int, limit: int,
+        self, *, user_id: str, watch_id: str, run_id: str, offset: int, limit: int, source_index: int = 0,
     ) -> tuple[dict, str]:
         # The UTF-8 storage limit also bounds the maximum Unicode character offset.
         _integer(offset, 0, WATCH_SOURCE_MAX_BYTES)
         _integer(limit, 1, WATCH_SNAPSHOT_PAGE_LIMIT)
+        _integer(source_index, 0, WATCH_PAGE_MAX_SOURCES - 1)
 
         def work() -> tuple[dict, str]:
-            text, source_url, updated_at = self._read_snapshot(user_id, watch_id, run_id)
+            text, source_url, updated_at, index = self._read_snapshot(user_id, watch_id, run_id, source_index)
             total_chars = len(text)
             if offset > total_chars:
                 raise WatchError("Watch snapshot offset is past the end.")
@@ -1017,19 +1249,21 @@ class WatchesRepository:
                 "watch_id": watch_id, "run_id": run_id, "source_url": source_url, "start": offset,
                 "end": end, "total_chars": total_chars, "next_offset": end if end < total_chars else None,
                 "text": text[offset:end],
+                **({"source_index": index} if index is not None else {}),
             }, updated_at
 
         return await asyncio.to_thread(work)
 
     async def search_snapshot(
-        self, *, user_id: str, watch_id: str, run_id: str, query: str,
+        self, *, user_id: str, watch_id: str, run_id: str, query: str, source_index: int = 0,
     ) -> tuple[dict, str]:
         query = _text(query, WATCH_SNAPSHOT_QUERY_MAX_CHARS, "snapshot search query", strip=False).strip()
         if not query or "\x00" in query:
             raise WatchError("Invalid watch snapshot search query.")
+        _integer(source_index, 0, WATCH_PAGE_MAX_SOURCES - 1)
 
         def work() -> tuple[dict, str]:
-            text, _, updated_at = self._read_snapshot(user_id, watch_id, run_id)
+            text, _, updated_at, index = self._read_snapshot(user_id, watch_id, run_id, source_index)
             found = re.finditer(re.escape(query), text, re.IGNORECASE)
             matches = [
                 {"start": match.start(), "end": match.end()}
@@ -1039,6 +1273,7 @@ class WatchesRepository:
                 "watch_id": watch_id, "run_id": run_id, "total_chars": len(text),
                 "matches": matches[:WATCH_SNAPSHOT_MATCH_LIMIT],
                 "truncated": len(matches) > WATCH_SNAPSHOT_MATCH_LIMIT,
+                **({"source_index": index} if index is not None else {}),
             }, updated_at
 
         return await asyncio.to_thread(work)
@@ -1084,7 +1319,7 @@ class WatchesRepository:
     def fence_response(
         self, *, user_id: str, watches: list[dict] | tuple = (), runs: list[dict] | tuple = (),
         notices: list[dict] | tuple = (), project_id: str | None = None,
-        snapshot: tuple[str, str, str] | None = None,
+        snapshot: tuple[str, str, str] | tuple[str, str, str, int] | None = None,
     ) -> None:
         """Recheck canonical response proofs synchronously after the last await.
 
@@ -1121,8 +1356,9 @@ class WatchesRepository:
             if snapshot is None:
                 self._owner(user_id)
             else:
-                watch_id, run_id, updated_at = snapshot
-                if self._snapshot_row(user_id, watch_id, run_id)["updated_at"] != updated_at:
+                watch_id, run_id, updated_at = snapshot[:3]
+                source_index = snapshot[3] if len(snapshot) == 4 else 0
+                if self._snapshot_row(user_id, watch_id, run_id, source_index=source_index)["updated_at"] != updated_at:
                     raise WatchAccessError(_SNAPSHOT_UNAVAILABLE)
             self._require_project(user_id, project_id, private_required=None)
             for payload in watches:

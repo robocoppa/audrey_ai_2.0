@@ -1,8 +1,8 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
 **Status:** In progress, November 27, 2026. Saved task Agents, unified lexical
-Search, Project Knowledge, public-page Watches, and ordinary and Private Project
-file Watches are implemented locally. The owner closed the recent
+Search, Project Knowledge, public-page Watches with multiple sources, and ordinary
+and Private Project file Watches are implemented locally. The owner closed the recent
 interactive acceptance work on November 13. Campaigns 1–4 remain closed.
 
 The owner selected unified search, saved background tasks, project working
@@ -42,9 +42,11 @@ and Review can reopen an Agent's saved deliverables.
   schema replay, UI and desktop/mobile browser checks passed.
 - [x] **Private file Watches.** Compare the saved text of an explicitly selected
   filename in a Private Project using local fingerprints. Local runtime,
-  migration and browser checks passed. Tower acceptance remains open.
-- [ ] **Multiple-source Watches.** Give each selected source its own coverage
-  and baseline while retaining one schedule and check history.
+  migration and browser checks passed. Tower acceptance was dropped after
+  feedback on the limited value of tracking manually uploaded revisions.
+- [x] **Multiple-source Watches.** Follow up to three public pages on one
+  schedule and criterion. Each page has its own baseline, result, and saved
+  evidence. Tower browser acceptance remains open.
 - [ ] **Adaptive Agents.** Add bounded replanning and finer checkpoints inside
   Work so a restart can pick up from a committed step.
 - [ ] **Private Agents.** Run general tasks against explicitly selected Private
@@ -52,8 +54,8 @@ and Review can reopen an Agent's saved deliverables.
 - [ ] **Semantic search.** Add owner-scoped concept matching and support deeper
   document or media navigation where stored source locations are available.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
-  checks, the Private file workflow, Find text, the Agent/Watch header refresh,
-  a controlled public-page change and alert, restart without duplicate Agent
+  checks, Find text, the Agent/Watch header refresh, a controlled public-page
+  change and alert, multiple-page coverage, restart without duplicate Agent
   outputs, and Chat responsiveness during concurrent Agent work.
 
 ## Current implementation slice
@@ -259,9 +261,8 @@ remain strict. The UI also discards catalog/detail errors from reads invalidated
 by a newer start/delete operation; genuine current failures still appear.
 
 This slice uses a fixed three-stage workflow and the existing bounded ReAct loop.
-Adaptive multi-step plans, Private agent inputs,
-semantic search,
-multiple-source watches remain implementation work. Existing Private Tax tasks keep
+Adaptive multi-step plans, Private agent inputs, and semantic search remain
+implementation work. Existing Private Tax tasks keep
 their current behavior. The remaining sections specify the intended full feature.
 
 The first unified Search slice searches native completed/incomplete user and
@@ -360,7 +361,7 @@ cadence edits retain the baseline; URL/redirect identity or extraction changes r
 History exposes each run's saved URL, criterion and schedule separately from the
 current definition. Significant changes and persistent failures create deduplicated in-app Activity
 notices linked to the exact saved check. Unchanged checks remain in history. There
-are no external notifications. Multiple-source definitions remain later work.
+are no external notifications.
 Affected hermetic checks and mocked desktop/phone browser flows pass; real public
 page changes, scheduled runtime and model-judgment acceptance remain manual.
 
@@ -423,7 +424,16 @@ source identity before updating the fingerprint. Only the current live
 attachment's fingerprint and status history persist. Updates use a generic
 Private label and open the exact owned check. The comparison needs no model,
 network request or copied file text. Deletion or detachment clears dependent
-fingerprints. See the [interactive Private file check](../../tests/manual/agent-workspace/README.md#watching-a-private-project-file).
+fingerprints.
+
+Schema 49 allows up to three public pages per Watch with a shared schedule and
+criterion. Each occurrence freezes the ordered URLs and baseline references.
+Successful pages publish their own comparisons and saved text. A failed page
+keeps its prior baseline, and the check shows partial coverage when other pages
+finish. Adding or removing URLs preserves the baselines for retained URLs.
+Relevant changes raise one Update for the check. The check opens the first
+relevant page by default, and Find text uses the selected page's saved capture.
+Use the [interactive multi-page check](../../tests/manual/agent-workspace/README.md#watching-several-public-pages-together) on Tower.
 
 Schema 30 unifies agent completion/failure notices and existing watch alerts in
 Agents' Activity inbox. Terminal agent state and its deduplicated notice commit
@@ -1361,7 +1371,7 @@ decision; then schedule a weekly check of a selected public release page.
 | Private tasks | Leases, revisions, source/model pins, budgets and committed-result delivery for Private tax reviews | General agent contracts and adapters; existing Private recovery currently pauses work |
 | Search | Local lexical API/sidebar, canonical reader and workspace links, exact message focus, bounded projection, approved notes and Project report filters | Semantic candidates and expanded native previews for retained text |
 | Projects | Compact overview with Knowledge/Agents below and a Watch row; approved knowledge in native chat and ordinary agents; selected ordinary file inputs, fixed context, Project links and saved-work lists | Private agent context, automatic proposals |
-| Scheduling | Public-page Watches, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Multiple-source Watches and deployed acceptance |
+| Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
 
 Code anchors:
 

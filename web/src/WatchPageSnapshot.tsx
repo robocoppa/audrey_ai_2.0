@@ -6,12 +6,13 @@ import {
 } from "./api";
 import "./WatchPageSnapshot.css";
 
-type SnapshotTarget = { watchId: string; runId: string };
+type SnapshotTarget = { watchId: string; runId: string; sourceIndex?: number };
 type SnapshotResult = { offset: number; page: WatchRunSnapshotPage } | { offset: number; error: string };
 type SnapshotFind = { result: WatchSnapshotSearchResult; index: number } | { error: string };
 
-function matchesRequestedPage(page: WatchRunSnapshotPage, watchId: string, runId: string, offset: number) {
+function matchesRequestedPage(page: WatchRunSnapshotPage, watchId: string, runId: string, offset: number, sourceIndex?: number) {
   if (!page || page.watch_id !== watchId || page.run_id !== runId
+      || page.source_index !== sourceIndex
       || typeof page.source_url !== "string" || typeof page.text !== "string") return false;
 
   const { start, end, total_chars: total, next_offset: next, text } = page;
@@ -22,8 +23,9 @@ function matchesRequestedPage(page: WatchRunSnapshotPage, watchId: string, runId
     && (next === null ? end === total : next === end && end < total && length === WATCH_SNAPSHOT_PAGE_SIZE);
 }
 
-function validMatches(result: WatchSnapshotSearchResult, watchId: string, runId: string, total: number, queryLength: number) {
+function validMatches(result: WatchSnapshotSearchResult, watchId: string, runId: string, total: number, queryLength: number, sourceIndex?: number) {
   if (!result || result.watch_id !== watchId || result.run_id !== runId || result.total_chars !== total
+      || result.source_index !== sourceIndex
       || typeof result.truncated !== "boolean" || !Array.isArray(result.matches)
       || result.matches.length > WATCH_SNAPSHOT_MATCH_LIMIT
       || (result.truncated && result.matches.length !== WATCH_SNAPSHOT_MATCH_LIMIT)) return false;
@@ -37,15 +39,15 @@ function validMatches(result: WatchSnapshotSearchResult, watchId: string, runId:
   return true;
 }
 
-export function WatchPageSnapshot({ watchId, runId }: SnapshotTarget) {
+export function WatchPageSnapshot({ watchId, runId, sourceIndex }: SnapshotTarget) {
   const [open, setOpen] = useState(false);
   return <details className="watch-page-snapshot" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Saved page text</summary>
-    {open ? <SnapshotReader watchId={watchId} runId={runId} /> : null}
+    {open ? <SnapshotReader key={`${watchId}:${runId}:${sourceIndex ?? 0}`} watchId={watchId} runId={runId} sourceIndex={sourceIndex} /> : null}
   </details>;
 }
 
-function SnapshotReader({ watchId, runId }: SnapshotTarget) {
+function SnapshotReader({ watchId, runId, sourceIndex }: SnapshotTarget) {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<SnapshotResult | null>(null);
   const [query, setQuery] = useState("");
@@ -59,9 +61,11 @@ function SnapshotReader({ watchId, runId }: SnapshotTarget) {
     const controller = new AbortController();
     async function readPage() {
       try {
-        const page = await getWatchRunSnapshot(watchId, runId, offset, controller.signal);
+        const page = sourceIndex === undefined
+          ? await getWatchRunSnapshot(watchId, runId, offset, controller.signal)
+          : await getWatchRunSnapshot(watchId, runId, offset, controller.signal, sourceIndex);
         if (controller.signal.aborted) return;
-        if (!matchesRequestedPage(page, watchId, runId, offset)) {
+        if (!matchesRequestedPage(page, watchId, runId, offset, sourceIndex)) {
           throw new Error("Unexpected saved page response");
         }
         setResult({ offset, page });
@@ -77,7 +81,7 @@ function SnapshotReader({ watchId, runId }: SnapshotTarget) {
     }
     void readPage();
     return () => controller.abort();
-  }, [watchId, runId, offset]);
+  }, [watchId, runId, offset, sourceIndex]);
 
   const shown = result?.offset === offset ? result : null;
   const page = shown && "page" in shown ? shown.page : null;
@@ -108,9 +112,11 @@ function SnapshotReader({ watchId, runId }: SnapshotTarget) {
     setFinding(true);
     setFind(null);
     try {
-      const foundResult = await searchWatchRunSnapshot(watchId, runId, trimmedQuery, controller.signal);
+      const foundResult = sourceIndex === undefined
+        ? await searchWatchRunSnapshot(watchId, runId, trimmedQuery, controller.signal)
+        : await searchWatchRunSnapshot(watchId, runId, trimmedQuery, controller.signal, sourceIndex);
       if (controller.signal.aborted) return;
-      if (!validMatches(foundResult, watchId, runId, lastPage.total_chars, queryLength)) {
+      if (!validMatches(foundResult, watchId, runId, lastPage.total_chars, queryLength, sourceIndex)) {
         throw new Error("Unexpected saved page match response");
       }
       selectMatch(foundResult, 0);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import {
   ApiError, actOnWatch, createWatch, deleteWatch, getWatch, getWatchRun,
   listWatchRuns, listWatches, updateWatch,
-  type AudreyProject, type PublicWatch, type WatchDefinition, type WatchProject, type WatchRun, type WatchRunSummary,
+  type AudreyProject, type PublicWatch, type WatchDefinition, type WatchProject, type WatchRun, type WatchRunSummary, type WatchSourceResult,
 } from "./api";
 import { WatchForm } from "./WatchForm";
 import { WatchChangeEvidence } from "./WatchChangeEvidence";
@@ -13,10 +13,22 @@ import { SidebarItemButton } from "./SidebarItemButton";
 import "./WatchesWorkspace.css";
 
 function messageOf(reason: unknown) { return reason instanceof Error ? reason.message : "The request could not be completed."; }
+function pageUrls(source: { url: string | null; additional_urls?: string[] }) {
+  return source.url ? [source.url, ...(source.additional_urls ?? [])] : [];
+}
+function sourceResultLabel(result?: WatchSourceResult) {
+  if (!result) return "Not checked";
+  if (result.outcome === "failed") return "Failed";
+  if (result.outcome === "baseline") return "Baseline saved";
+  if (result.outcome === "unchanged") return "Unchanged";
+  return result.significant === true ? "Relevant change" : result.significant === false ? "Other page change" : "Changed";
+}
 function runLabel(run: WatchRunSummary) {
   if (run.status !== "completed") {
     return { queued: "Queued", running: "Checking", failed: "Failed", cancelled: "Cancelled" }[run.status];
   }
+  if (run.source_results?.some((source) => source.outcome === "failed")
+      || (run.definition?.additional_urls?.length && run.outcome === null)) return "Partial coverage";
   if (run.outcome === "changed") {
     if (run.definition?.source_kind === "project_files") return run.definition.source_filename ? "File text changed" : "Files changed";
     if (run.significant === true) return "Relevant change";
@@ -419,7 +431,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
               <SidebarItemButton className="agents-task-card" aria-pressed={!formActive && selectedId === watch.id} onClick={() => selectWatch(watch.id)} aria-label={`Open watch: ${watch.title}`}>
                 <span className={`agents-status agents-status-${watch.enabled ? "running" : "paused"}`}>{watch.enabled ? "Scheduled" : "Paused"}{watch.private_required ? " · Private" : ""}</span>
                 <strong className="sidebar-item-title">{watch.title}</strong>
-                <span className="agents-task-stage sidebar-item-meta">{watch.active_run_id ? "Check in progress" : watch.latest_run ? runLabel(watch.latest_run) : "Awaiting baseline"}</span>
+                <span className="agents-task-stage sidebar-item-meta">{watch.additional_urls?.length ? `${watch.additional_urls.length + 1} pages · ` : ""}{watch.active_run_id ? "Check in progress" : watch.latest_run ? runLabel(watch.latest_run) : "Awaiting baseline"}</span>
                 <span className="agents-task-stage sidebar-item-meta">Next: {timestamp(watch.next_run_at)}</span>
               </SidebarItemButton>
             </li>)}
@@ -448,9 +460,9 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
           </header>
           <section className="agents-detail-summary watch-settings" aria-label="Watch settings">
             <div className="watch-source">
-              <h3>{selected.source_filename ? "Watched Project file" : projectFiles ? "Watched Project files" : "Watched site"}</h3>
+              <h3>{selected.source_filename ? "Watched Project file" : projectFiles ? "Watched Project files" : selected.additional_urls?.length ? `Watched sites (${selected.additional_urls.length + 1})` : "Watched site"}</h3>
               {selected.source_filename ? <p className="watch-criterion" tabIndex={0}>{selected.source_filename}</p> : null}
-              {!projectFiles && selected.url ? <a href={selected.url} title={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
+              {!projectFiles && selected.url ? selected.additional_urls?.length ? <ul className="watch-url-list">{pageUrls(selected).map((url) => <li key={url}><a href={url} title={url} target="_blank" rel="noopener noreferrer">{url}</a></li>)}</ul> : <a href={selected.url} title={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
               {selected.project ? <WatchProjectView project={selected.project} onOpenProject={onOpenProject} fixedProject={projectFiles} /> : null}
             </div>
             <div className="watch-prompt">
@@ -535,6 +547,7 @@ function WatchHistoryHeader({ disabled, onReset }: { disabled: boolean; onReset:
 
 function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { run: WatchRun; timestamp: (value: string | null) => string; onOpenProject?: (id: string) => void; snapshotVisible: boolean }) {
   const projectFiles = run.definition?.source_kind === "project_files";
+  const multiplePages = !projectFiles && Boolean(run.definition?.additional_urls?.length);
   const reportTitle = run.outcome === "changed" ? (projectFiles ? "File changes" : "Local model assessment") : "Check result";
   return <section className="watch-run" aria-labelledby="watch-run-title">
     <h3 id="watch-run-title">{runLabel(run)}</h3>
@@ -547,7 +560,7 @@ function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { ru
         <summary>Saved check inputs</summary>
         <dl>
           <dt>Title</dt><dd>{run.definition.title}</dd>
-          {projectFiles ? <><dt>Source</dt><dd>{run.definition.private_required ? "Private · " : ""}{run.definition.source_filename ? "Project file text" : "Project files"}</dd></> : <><dt>Public page URL</dt><dd>{run.definition.url}</dd></>}
+          {projectFiles ? <><dt>Source</dt><dd>{run.definition.private_required ? "Private · " : ""}{run.definition.source_filename ? "Project file text" : "Project files"}</dd></> : multiplePages ? <><dt>Public page URLs</dt><dd><ol className="watch-url-list">{pageUrls(run.definition).map((url) => <li key={url}>{url}</li>)}</ol></dd></> : <><dt>Public page URL</dt><dd>{run.definition.url}</dd></>}
           {run.definition.source_filename ? <><dt>Filename</dt><dd>{run.definition.source_filename}</dd></> : null}
           <dt>Change criterion</dt><dd>{run.definition.criterion}</dd>
           <dt>Schedule</dt><dd>{scheduleLabel(run.definition)}</dd>
@@ -556,6 +569,7 @@ function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { ru
       </details> : null}
       {run.error ? <p className="agents-error" role="alert">{run.error}</p> : null}
       {run.status === "queued" || run.status === "running" ? <p role="status">This check is {run.status === "queued" ? "queued" : "in progress"}. Saved results will appear here.</p> : null}
+      {multiplePages ? <MultiPageResults key={`${run.watch_id}:${run.id}`} run={run} snapshotVisible={snapshotVisible} /> : <>
       {!projectFiles && run.outcome === "changed" ? <p>{run.significant === true ? "The local model found a change relevant to your criterion." : run.significant === false ? "The page changed; the local model did not find a change relevant to your criterion." : "The page changed."}</p> : null}
       {run.report ? <section><h4>{reportTitle}</h4><p className="watch-plain-text">{run.report}</p></section> : null}
       {!projectFiles && run.diff ? <WatchChangeEvidence key={run.id} diff={run.diff} /> : !projectFiles && run.status === "completed" ? <section>
@@ -565,6 +579,38 @@ function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { ru
           : <p>Comparison excerpts are unavailable for this saved check.</p>}
       </section> : null}
       {!projectFiles && run.status === "completed" && snapshotVisible ? <WatchPageSnapshot key={`${run.watch_id}:${run.id}:${run.updated_at}`} watchId={run.watch_id} runId={run.id} /> : null}
+      </>}
+    </div>
+  </section>;
+}
+
+function MultiPageResults({ run, snapshotVisible }: { run: WatchRun; snapshotVisible: boolean }) {
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const urls = run.definition ? pageUrls(run.definition) : [];
+  // Match both the frozen order and URL. A mismatched result cannot lend another page its report.
+  const results = urls.map((url, index) => run.source_results?.[index]?.url === url ? run.source_results[index] : undefined);
+  const relevantIndex = results.findIndex((result) => result?.outcome === "changed" && result.significant === true);
+  const sourceIndex = selectedIndex ?? (relevantIndex >= 0 ? relevantIndex : Math.max(0, results.findIndex((result) => result?.outcome === "changed")));
+  const source = results[sourceIndex];
+  const monitored = results.filter((result) => result && result.outcome !== "failed").length;
+  const failed = results.filter((result) => result?.outcome === "failed").length;
+  const terminal = run.status === "completed" || run.status === "failed" || run.status === "cancelled";
+  return <section className="watch-source-results" aria-label="Results by page">
+    {terminal ? <p className="watch-coverage" role="status">{monitored} of {urls.length} pages checked.{failed ? ` ${failed} ${failed === 1 ? "page failed" : "pages failed"}; changes on those pages are unknown.` : monitored < urls.length ? " Results are unavailable for the remaining pages." : " All pages were checked."}</p> : null}
+    <label className="watch-source-picker">Page to inspect<select value={sourceIndex} onChange={(event) => setSelectedIndex(Number(event.target.value))}>
+      {urls.map((url, index) => <option key={url} value={index}>{index + 1}. {url} · {sourceResultLabel(results[index])}</option>)}
+    </select></label>
+    <div className="watch-source-result" key={sourceIndex}>
+      <h4>Page {sourceIndex + 1}: {sourceResultLabel(source)}</h4>
+      <a href={urls[sourceIndex]} target="_blank" rel="noopener noreferrer">{urls[sourceIndex]}</a>
+      {!source ? <p>{terminal ? "No result was saved for this page." : "This page has no saved result yet."}</p> : <>
+        {source.report ? <section><h4>{source.outcome === "failed" ? "Page check failure" : source.outcome === "changed" ? "Local model assessment" : "Check result"}</h4><p className="watch-plain-text">{source.report}</p></section> : null}
+        {source.outcome === "failed" ? <p>This page was not checked successfully. Its changes are unknown.</p> : <>
+          {source.outcome === "changed" ? <p>{source.significant === true ? "The local model found a change relevant to your criterion." : source.significant === false ? "The page changed; the local model did not find a change relevant to your criterion." : "The page changed."}</p> : null}
+          {source.diff ? <WatchChangeEvidence diff={source.diff} /> : <section><h4>Page changes</h4><p>{source.outcome === "baseline" ? `This successful check saved ${run.rebaseline ? "a new baseline" : "the baseline"} for this page.` : source.outcome === "unchanged" ? "The normalized page text is unchanged. No repeated notification was created." : "Comparison excerpts are unavailable for this saved page."}</p></section>}
+          {snapshotVisible && run.status === "completed" ? <WatchPageSnapshot key={`${run.id}:${run.updated_at}:${sourceIndex}`} watchId={run.watch_id} runId={run.id} sourceIndex={sourceIndex} /> : null}
+        </>}
+      </>}
     </div>
   </section>;
 }

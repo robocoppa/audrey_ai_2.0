@@ -39,6 +39,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
   const fixedProject = Boolean(watch && projectFiles);
   const [title, setTitle] = useState(watch?.title ?? "");
   const [url, setUrl] = useState(watch?.url ?? "");
+  const [additionalUrls, setAdditionalUrls] = useState<string[]>(watch?.additional_urls ?? []);
   const [criterion, setCriterion] = useState(watch?.criterion ?? "");
   const [cadence, setCadence] = useState<WatchCadence>(
     watch?.schedule.kind === "interval" && watch.schedule.interval_minutes === 60
@@ -84,7 +85,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
   const fileReady = fixedProject ? Boolean(sourceFilename) : filenames.includes(sourceFilename);
   const sourceReady = projectFiles
     ? Boolean(projectId) && projectEligible && !projectUnavailable && (!fileText || fileReady)
-    : Boolean(criterion.trim() && url.trim()) && projectEligible;
+    : Boolean(criterion.trim() && url.trim()) && additionalUrls.every((value) => value.trim()) && projectEligible;
   useEffect(() => {
     if (visible) return;
     previewRequest.current?.abort();
@@ -176,22 +177,31 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
       }, baseRevision);
       return;
     }
-    const enteredUrl = url.trim();
-    const pageUrl = /^[a-z][a-z\d+.-]*:/i.test(enteredUrl) ? enteredUrl : `https://${enteredUrl}`;
+    let pageUrls: string[];
     try {
-      const address = new URL(pageUrl);
-      if (!/^https?:\/\/[^/]/i.test(pageUrl) || !["http:", "https:"].includes(address.protocol) || address.username || address.password || /[?#]/.test(pageUrl)) {
-        throw new Error("Use a public HTTP or HTTPS page without credentials, a query string or a fragment.");
+      pageUrls = [url, ...additionalUrls].map((value) => {
+        const enteredUrl = value.trim();
+        const pageUrl = /^[a-z][a-z\d+.-]*:/i.test(enteredUrl) ? enteredUrl : `https://${enteredUrl}`;
+        const address = new URL(pageUrl);
+        if (!/^https?:\/\/[^/]/i.test(pageUrl) || !["http:", "https:"].includes(address.protocol) || address.username || address.password || /[?#]/.test(pageUrl)) {
+          throw new Error("Use a public HTTP or HTTPS page without credentials, a query string or a fragment.");
+        }
+        return pageUrl;
+      });
+      if (new Set(pageUrls.map((value) => new URL(value).href)).size !== pageUrls.length) {
+        throw new Error("Use a different public page for each source.");
       }
     } catch (reason) {
-      setError(reason instanceof Error && reason.message.startsWith("Use a public") ? reason.message : "Enter a valid public HTTP or HTTPS URL.");
+      setError(reason instanceof Error && reason.message.startsWith("Use a ") ? reason.message : "Enter a valid public HTTP or HTTPS URL.");
       return;
     }
     if (projectUnavailable) {
       setError("Choose an available Project or None before saving.");
       return;
     }
-    if (sourceReady) void onSave({ ...settings, url: pageUrl, criterion: criterion.trim(), ...(projectId ? { project_id: projectId } : watch?.project ? { project_id: null } : {}) }, baseRevision);
+    if (sourceReady) void onSave({ ...settings, url: pageUrls[0],
+      ...(additionalUrls.length || watch?.additional_urls?.length || conflict?.additional_urls?.length ? { additional_urls: pageUrls.slice(1) } : {}),
+      criterion: criterion.trim(), ...(projectId ? { project_id: projectId } : watch?.project ? { project_id: null } : {}) }, baseRevision);
   }
 
   return <form className="watch-form" onSubmit={submit} aria-label={watch ? "Edit watch" : "Create watch"}>
@@ -208,7 +218,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
     </select></label>
     <p>{fileText ? "Audrey checks the newest Project attachment with the exact filename you choose. Keep the previous copy attached to compare versions. If that copy is removed, the next successful check starts a new baseline."
       : projectFiles ? "Audrey compares the Project’s attachment list and flags added or removed files."
-      : "Audrey checks one public page. Local models assess changes against your criterion."}</p>
+      : "Audrey checks up to three public pages on one schedule. Local models assess each page against the same criterion."}</p>
     {fileText ? <p className="watch-help">TXT, MD, CSV, TSV, or JSON files up to 64,000 bytes. Checks run locally without a model, web access or saving file contents in watch history.</p> : null}
     <label>Project<select value={projectEligible ? projectId : ""} disabled={busy || fixedProject} required={projectFiles} onChange={(event) => {
       const chosen = eligibleProjects.find((project) => project.id === event.target.value);
@@ -232,6 +242,11 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
     <label>Title<input required maxLength={100} value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} /></label>
     {!projectFiles ? <>
       <label>Public page URL<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={url} disabled={busy} placeholder="example.com/releases" onChange={(event) => setUrl(event.target.value)} /></label>
+      {additionalUrls.map((value, index) => <div className="watch-url-row" key={index}>
+        <label>Additional page URL {index + 2}<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={value} disabled={busy} placeholder="example.com/announcements" onChange={(event) => setAdditionalUrls((current) => current.map((saved, position) => position === index ? event.target.value : saved))} /></label>
+        <button className="agents-secondary" type="button" aria-label={`Remove page ${index + 2}`} disabled={busy} onClick={() => setAdditionalUrls((current) => current.filter((_, position) => position !== index))}>Remove</button>
+      </div>)}
+      {additionalUrls.length < 2 ? <button className="agents-secondary watch-add-page" type="button" disabled={busy} onClick={() => setAdditionalUrls((current) => current.length < 2 ? [...current, ""] : current)}>Add another page</button> : null}
       <p className="watch-help">A domain like example.com uses HTTPS by default. Use a public page without sign-in, a query string or a fragment.</p>
       <label>What changes matter?<textarea required maxLength={2000} rows={4} value={criterion} disabled={busy} placeholder="Tell me when a new stable release is announced." onChange={(event) => setCriterion(event.target.value)} /></label>
     </> : null}
@@ -249,7 +264,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
       <button className="agents-secondary" type="button" disabled={previewing || !zone.trim()} onClick={() => void showPreview()}>{previewing ? "Previewing…" : "Preview next checks"}</button>
       {previewCurrent ? <div className="watch-schedule-preview" role="status"><strong>Next three checks (UTC)</strong><ol>{preview.occurrences.map((value) => <li key={value}><time dateTime={value}>{new Date(value).toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></li>)}</ol></div> : <p className="watch-help">Preview the schedule before saving. Local times follow this time zone, including daylight saving changes.</p>}
     </fieldset>
-    {needsRebase ? <section className="watch-conflict" role="status"><strong>This watch changed in another session.</strong><p>Your draft is preserved. Compare the latest saved definition before applying your draft.</p><details><summary>Latest saved definition</summary><p>{conflict?.title}</p><p>{conflict?.source_filename ?? conflict?.url}</p><p>{conflict?.criterion}</p><p>Project: {conflict?.project?.name ?? (conflict?.project ? "Unavailable Project" : "None")}</p><p>{conflict?.enabled ? "Scheduled" : "Paused"}</p><pre>{JSON.stringify(conflict?.schedule, null, 2)}</pre></details><button type="button" className="agents-secondary" onClick={() => { setBaseRevision(conflict?.revision); setEnabled(conflict?.enabled ?? enabled); }}>Use latest revision with my draft</button></section> : null}
+    {needsRebase ? <section className="watch-conflict" role="status"><strong>This watch changed in another session.</strong><p>Your draft is preserved. Compare the latest saved definition before applying your draft.</p><details><summary>Latest saved definition</summary><p>{conflict?.title}</p><p>{conflict?.source_filename ?? conflict?.url}</p>{conflict?.additional_urls?.map((value) => <p key={value}>{value}</p>)}<p>{conflict?.criterion}</p><p>Project: {conflict?.project?.name ?? (conflict?.project ? "Unavailable Project" : "None")}</p><p>{conflict?.enabled ? "Scheduled" : "Paused"}</p><pre>{JSON.stringify(conflict?.schedule, null, 2)}</pre></details><button type="button" className="agents-secondary" onClick={() => { setBaseRevision(conflict?.revision); setEnabled(conflict?.enabled ?? enabled); }}>Use latest revision with my draft</button></section> : null}
     {error ? <p className="agents-error" role="alert">{error}</p> : null}
     <div className="watch-form-actions"><button className="agents-primary" type="submit" disabled={busy || !previewCurrent || needsRebase || !title.trim() || !sourceReady}>{busy ? "Saving…" : watch ? "Save watch" : "Create watch"}</button><button className="agents-secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
   </form>;

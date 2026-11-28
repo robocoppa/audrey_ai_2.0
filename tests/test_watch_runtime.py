@@ -8,12 +8,15 @@ import hashlib
 import pytest
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.app_state.watches import WatchLimitError
+from audrey.models.ollama import OllamaError
 from audrey.watch_executor import WatchCheckError
 from audrey.watch_runtime import WatchRuntime
 
 
 class Repository:
-    def __init__(self):
+    def __init__(self, **definition):
+        self.definition = definition
         self.status = "queued"
         self.attempts = 0
         self.fence = 0
@@ -34,6 +37,7 @@ class Repository:
         self.attempts += 1
         self.fence += 1
         return {
+            **self.definition,
             "run_id": "run", "lease_token": "lease", "fence": self.fence,
             "limits": {"max_active_seconds": self.remaining}, "active_seconds": 0,
         }
@@ -50,6 +54,9 @@ class Repository:
         self.saved = result
         self.status = "completed"
         self.fence += 1
+
+    async def complete_pages(self, *, results, **lease):
+        await self.complete(**lease, results=results)
 
     async def fail(self, *, error, retry=False, **lease):
         await self.validate_lease(**lease)
@@ -73,6 +80,107 @@ def _result():
 
 def _runtime(repository, executor, **kwargs):
     return WatchRuntime(repository, executor, poll_seconds=0.01, **kwargs)
+
+
+_PAGES = ["https://example.org/releases", "https://www.example.com/news", "https://example.net/updates"]
+
+
+def _pages_repository(baselines=None):
+    return Repository(url=_PAGES[0], additional_urls=_PAGES[1:], source_baselines=baselines or {})
+
+
+async def test_public_pages_use_separate_saved_baselines_and_commit_partial_coverage_together():
+    baselines = {_PAGES[0]: {"text": "Release notes"}, _PAGES[2]: {"text": "Old updates"}}
+    repository = _pages_repository(baselines)
+    seen = []
+
+    async def execute(page):
+        assert page["baseline"] == baselines.get(page["url"])
+        assert repository.saved is None
+        seen.append((page["source_index"], page["url"]))
+        if page["source_index"] == 1:
+            raise OllamaError("provider error with a credential")
+        return {**_result(), "final_url": page["url"]}
+
+    assert await _runtime(repository, execute).run_once()
+    assert repository.status == "completed"
+    assert seen == list(enumerate(_PAGES))
+    assert repository.saved["results"] == [
+        {"url": _PAGES[0], **_result()},
+        {"url": _PAGES[1], "error": "The local model could not assess this page change."},
+        {"url": _PAGES[2], **_result(), "final_url": _PAGES[2]},
+    ]
+
+
+async def test_timed_out_page_leaves_time_for_later_pages_and_rejects_late_results():
+    repository = _pages_repository()
+    cancelled = asyncio.Event()
+
+    async def execute(page):
+        if page["source_index"] == 1:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+        return _result()
+
+    assert await _runtime(repository, execute, check_timeout_seconds=0.3).run_once()
+    assert cancelled.is_set() and repository.status == "completed"
+    results = repository.saved["results"]
+    assert [result.get("outcome") for result in results] == ["baseline", None, "baseline"]
+    assert results[1] == {"url": _PAGES[1], "error": "This page check exceeded its time limit."}
+
+
+@pytest.mark.parametrize("revoke_at", ["second page", "publication"])
+async def test_revoked_page_group_cannot_publish_earlier_successes(revoke_at):
+    repository = _pages_repository()
+    seen = []
+
+    async def authorize(run):
+        assert run["url"] == _PAGES[0] and "source_index" not in run
+        if revoke_at == "publication":
+            raise AgentDispatchStoppedError("Watch access is unavailable.")
+
+    async def execute(page):
+        seen.append(page["source_index"])
+        if page["source_index"] == 1 and revoke_at == "second page":
+            raise AgentDispatchStoppedError("Watch access is unavailable.")
+        return _result()
+
+    assert await _runtime(repository, execute, public_authorizer=authorize).run_once()
+    assert repository.saved is None and repository.status == "failed"
+    assert repository.failures == [("Watch access is unavailable.", False)]
+    assert seen == ([0, 1] if revoke_at == "second page" else [0, 1, 2])
+
+
+async def test_all_page_failures_retry_the_shared_check_with_a_generic_error():
+    repository = _pages_repository()
+
+    async def execute(_page):
+        raise WatchCheckError("Public page check incomplete.")
+
+    runtime = _runtime(repository, execute)
+    assert [await runtime.run_once() for _ in range(4)] == [True, True, True, False]
+    assert repository.attempts == 3 and repository.saved is None
+    assert repository.failures == [("None of the public pages could be checked successfully.", True)] * 3
+
+
+async def test_shared_allowance_blocks_remaining_pages_and_retains_successful_pages():
+    repository = _pages_repository()
+    seen = []
+
+    async def execute(page):
+        seen.append(page["source_index"])
+        if page["source_index"] == 1:
+            raise WatchLimitError("Watch operation allowance exhausted.")
+        return _result()
+
+    assert await _runtime(repository, execute).run_once()
+    assert seen == [0, 1] and repository.status == "completed"
+    assert repository.saved["results"] == [
+        {"url": _PAGES[0], **_result()},
+        *[{"url": url, "error": "The watch check reached its execution allowance."} for url in _PAGES[1:]],
+    ]
 
 
 async def test_one_cycle_claims_and_commits_one_fenced_snapshot_with_current_limits():

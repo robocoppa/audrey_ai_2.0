@@ -434,8 +434,10 @@ export function ProjectHome({
     <div className="project-home" data-private={isPrivate ? "true" : undefined}>
       <header className="project-home-header">
         <div className="project-home-title-line">
-          <h1 className="workspace-page-title">{project.name}</h1>
-          {isPrivate ? <span className="project-private-label">Private</span> : null}
+          <div className="project-home-name">
+            <h1 className="workspace-page-title">{project.name}</h1>
+            {isPrivate ? <span className="project-private-label">Private</span> : null}
+          </div>
           {project.instructions?.trim() ? <p title={project.instructions}>{project.instructions}</p> : null}
         </div>
         <div className="project-home-actions">
@@ -518,18 +520,21 @@ export function ProjectHome({
           chats={
             <section className="project-panel project-conversations" aria-labelledby="project-conversations-title">
               <header>
-                <div>
+                <div className="project-panel-heading">
                   <h2 id="project-conversations-title">Project conversations</h2>
+                  <small className="project-panel-count">{conversations.length}</small>
                 </div>
                 <div className="project-conversation-actions">
-                  <small>{conversations.length}</small>
                   <button
                     className="project-primary-button"
                     type="button"
                     aria-label={creatingConversation ? "Creating…" : "New conversation in project"}
                     onClick={() => void startConversation()}
                     disabled={creatingConversation || deleting}
-                  >{creatingConversation ? "Creating…" : "New conversation"}</button>
+                  >{creatingConversation ? "Creating…" : <>
+                    <span className="project-conversation-label-full">New conversation</span>
+                    <span className="project-conversation-label-compact" aria-hidden="true">New chat</span>
+                  </>}</button>
                 </div>
               </header>
               {conversations.length ? (
@@ -550,7 +555,7 @@ export function ProjectHome({
                   ))}
                 </ul>
               ) : (
-                <p className="project-empty">No conversations in this view.</p>
+                <p className="project-empty">No conversations yet.</p>
               )}
             </section>
           }
@@ -559,16 +564,11 @@ export function ProjectHome({
           <ProjectKnowledgeSection project={project} visible={visible} />
           <section className="project-panel project-files" aria-labelledby="project-files-title">
             <header>
-              <div>
+              <div className="project-panel-heading">
                 <h2 id="project-files-title">Project files</h2>
+                <small className="project-panel-count" title={`${files.length} of ${limits.max_files} file slots used`}>{files.length}/{limits.max_files}</small>
               </div>
-              <small>{files.length}/{limits.max_files}</small>
             </header>
-            <p className="project-panel-copy">
-              {isPrivate
-                ? "Local models use this project's instructions and ready Private documents. Upload a text document or choose from your Private files."
-                : "Upload here or select Ready files already in My Files. Processing uploads become shared context when Ready."}
-            </p>
             <div className="project-file-actions">
               <input
                 ref={projectUploadRef}
@@ -598,7 +598,7 @@ export function ProjectHome({
             {uploadNotice ? <p className="project-upload-notice" role="status">{uploadNotice}</p> : null}
             {filesLoading ? <p className="project-empty" role="status">Loading project files…</p> : null}
             {!filesLoading && files.length === 0 ? (
-              <p className="project-empty">No files selected.</p>
+              <p className="project-empty">{isPrivate ? "No Private files attached yet." : "No files attached yet."}</p>
             ) : null}
             {files.length ? (
               <ul className="project-file-summary">

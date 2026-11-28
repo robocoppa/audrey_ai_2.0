@@ -249,25 +249,41 @@ class WatchExecutor:
         except (WatchAccessError, WatchConflictError) as error:
             raise WatchCheckError(str(error)) from None
 
-    async def __call__(self, run: dict[str, Any]) -> dict[str, Any]:
+    async def authorize_public_run(self, run: dict[str, Any]) -> Principal:
         if run.get("private_required") is True:
             raise AgentDispatchStoppedError(_PRIVATE_WATCH_UNAVAILABLE)
         repository = self.app.state.application_store.watches
         lease = {key: run[key] for key in ("run_id", "lease_token", "fence")}
+        await repository.validate_lease(**lease)
+        principal = await watch_authority(self.app, run["user_id"])
+        # Catalog/identity reads await worker I/O. A pause or edit during
+        # those reads must fence the socket opened immediately afterward.
+        await repository.validate_lease(**lease)
+        repository.fence_execution(**lease)
+        return principal
+
+    async def __call__(self, run: dict[str, Any]) -> dict[str, Any]:
+        if run.get("private_required") is True:
+            raise AgentDispatchStoppedError(_PRIVATE_WATCH_UNAVAILABLE)
+        repository = self.app.state.application_store.watches
         settings = watch_settings(self.app)
+        operation_scope = {key: run[key] for key in ("run_id", "lease_token", "fence")}
+        if "source_index" in run:
+            operation_scope["source_index"] = run["source_index"]
+        source_deadline = run.get("source_deadline")
+
+        def check_source_time():
+            if source_deadline is not None and asyncio.get_running_loop().time() >= source_deadline:
+                raise TimeoutError
 
         async def authorize():
-            await repository.validate_lease(**lease)
-            principal = await watch_authority(self.app, run["user_id"])
-            # Catalog/identity reads await worker I/O. A pause or edit during
-            # those reads must fence the socket opened immediately afterward.
-            await repository.validate_lease(**lease)
-            repository.fence_execution(**lease)
+            principal = await self.authorize_public_run(run)
+            check_source_time()
             return principal
 
         principal = await authorize()
         url = validate_watch_url(run["url"])
-        await repository.reserve_operation(**lease, kind="fetch")
+        await repository.reserve_operation(**operation_scope, kind="fetch")
         try:
             resolved = await self.resolver(url, authorize=authorize, no_query=True)
             await authorize()
@@ -319,7 +335,8 @@ class WatchExecutor:
                     await authorize()
                     raise WatchCheckError("Local qwen3.8 could not be verified; cloud fallback is disabled.") from None
                 await authorize()
-                await repository.reserve_operation(**lease, kind="model")
+                await repository.reserve_operation(**operation_scope, kind="model")
+                check_source_time()
                 return settings.max_tokens_per_call
 
             async def record_generation(_count):

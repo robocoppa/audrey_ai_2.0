@@ -11,11 +11,13 @@ from typing import Any
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.app_state.watches import WatchLimitError
+from audrey.models.ollama import OllamaError
 from audrey.watch_executor import WatchCheckError
 
 logger = logging.getLogger(__name__)
 WatchCheckExecutor = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 WatchProjectFilesExecutor = Callable[[dict[str, Any]], Awaitable[None]]
+WatchPublicAuthorizer = Callable[[dict[str, Any]], Awaitable[Any]]
 
 
 class WatchRuntime:
@@ -24,6 +26,7 @@ class WatchRuntime:
     def __init__(
         self, repository: Any, executor: WatchCheckExecutor, *,
         project_files_executor: WatchProjectFilesExecutor | None = None,
+        public_authorizer: WatchPublicAuthorizer | None = None,
         poll_seconds: float = 10.0, lease_seconds: int = 60, max_attempts: int = 3,
         check_timeout_seconds: float = 100.0, run_limits: dict[str, int] | None = None,
     ) -> None:
@@ -46,6 +49,7 @@ class WatchRuntime:
             raise ValueError("Invalid watch run limits.")
         self.repository, self.executor = repository, executor
         self.project_files_executor = project_files_executor
+        self.public_authorizer = public_authorizer
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.max_attempts, self.check_timeout_seconds = max_attempts, check_timeout_seconds
         self.run_limits = dict(run_limits) if run_limits is not None else None
@@ -106,13 +110,14 @@ class WatchRuntime:
 
     async def _run_claim(self, run: dict[str, Any]) -> None:
         lease = self._lease(run)
-        work = asyncio.create_task(self._execute(run), name="audrey-watch-check")
+        remaining = run["limits"]["max_active_seconds"] - run.get("active_seconds", 0)
+        deadline = asyncio.get_running_loop().time() + min(remaining, self.check_timeout_seconds)
+        work = asyncio.create_task(self._execute(run, deadline=deadline), name="audrey-watch-check")
         watchdog = asyncio.create_task(self._heartbeat(lease), name="audrey-watch-lease")
         try:
-            remaining = run["limits"]["max_active_seconds"] - run.get("active_seconds", 0)
             if remaining <= 0:
                 raise WatchCheckError("The watch check reached its active-time limit.")
-            async with asyncio.timeout(min(remaining, self.check_timeout_seconds)):
+            async with asyncio.timeout_at(deadline):
                 done, _ = await asyncio.wait((work, watchdog), return_when=asyncio.FIRST_COMPLETED)
                 if watchdog in done:
                     await watchdog
@@ -131,7 +136,7 @@ class WatchRuntime:
         finally:
             await self._cancel_tasks(work, watchdog)
 
-    async def _execute(self, run: dict[str, Any]) -> None:
+    async def _execute(self, run: dict[str, Any], *, deadline: float) -> None:
         lease = self._lease(run)
         await self.repository.validate_lease(**lease)
         if run.get("source_kind") == "project_files":
@@ -139,14 +144,65 @@ class WatchRuntime:
                 raise AgentDispatchStoppedError("Project file watches are unavailable.")
             await self.project_files_executor(run)
             return
+        if run.get("additional_urls"):
+            await self._execute_pages(run, deadline=deadline)
+            return
+        result = await self._compare_page(run)
+        await self.repository.validate_lease(**lease)
+        await self.repository.complete(**lease, **result)
+
+    async def _compare_page(self, run: dict[str, Any]) -> dict[str, Any]:
         result = await self.executor(run)
         if not isinstance(result, dict) or result.keys() != {
             "outcome", "significant", "report", "diff", "text", "sha256",
             "extraction_version", "final_url",
         }:
             raise WatchCheckError("The watch check returned an invalid result.")
+        return result
+
+    async def _execute_pages(self, run: dict[str, Any], *, deadline: float) -> None:
+        lease = self._lease(run)
+        urls = [run["url"], *run["additional_urls"]]
+        baselines = run["source_baselines"]
+        loop = asyncio.get_running_loop()
+        # Reallocate time left by quick pages and leave time to authorize and
+        # save the group, so one slow page does not force the whole run to fail.
+        pages_deadline = deadline - min(1, max(0.0, deadline - loop.time()) / 10)
+        results = []
+        has_success = False
+        for index, url in enumerate(urls):
+            await self.repository.validate_lease(**lease)
+            now = loop.time()
+            page_deadline = now + max(0.0, pages_deadline - now) / (len(urls) - index)
+            try:
+                async with asyncio.timeout_at(page_deadline) as timeout:
+                    result = await self._compare_page({
+                        **run, "url": url, "baseline": baselines.get(url),
+                        "source_index": index, "source_deadline": page_deadline,
+                    })
+                if timeout.expired() or loop.time() >= page_deadline:
+                    raise TimeoutError
+            except TimeoutError:
+                result = {"error": "This page check exceeded its time limit."}
+            except WatchCheckError as error:
+                result = {"error": str(error)}
+            except OllamaError:
+                result = {"error": "The local model could not assess this page change."}
+            except WatchLimitError:
+                if not has_success:
+                    raise
+                results.extend({"url": remaining, "error": "The watch check reached its execution allowance."}
+                               for remaining in urls[index:])
+                break
+            else:
+                has_success = True
+            results.append({"url": url, **result})
+        if self.public_authorizer is not None:
+            await self.public_authorizer(run)
         await self.repository.validate_lease(**lease)
-        await self.repository.complete(**lease, **result)
+        if not has_success:
+            raise WatchCheckError("None of the public pages could be checked successfully.")
+        await self.repository.complete_pages(**lease, results=results)
 
     async def _heartbeat(self, lease: dict[str, Any]) -> None:
         while True:

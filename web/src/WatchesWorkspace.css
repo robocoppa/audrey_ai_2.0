@@ -21,6 +21,18 @@
 .watch-settings h3 { margin: 0 0 var(--space-1); color: var(--muted); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); line-height: var(--line-height-ui); }
 .watch-source > a { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-body-sm); line-height: var(--line-height-ui); color: var(--accent); }
 .watch-source > .watch-project { margin: var(--space-1) 0 0; }
+.watch-url-list { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-4); font-size: var(--font-size-body-sm); line-height: var(--line-height-ui); }
+.watch-url-list li { min-width: 0; }
+.watch-url-list a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.watch-source-results, .watch-source-result { display: grid; gap: var(--space-2); min-width: 0; }
+.watch-source-result > a { color: var(--accent); font-size: var(--font-size-body-sm); overflow-wrap: anywhere; }
+.watch-source-picker { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--font-size-sm); }
+.watch-source-picker select { width: 100%; min-width: 0; min-height: var(--control-height-md); padding: var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; }
+.watch-run-body .watch-coverage { color: var(--muted); }
+.watch-url-row { display: flex; align-items: flex-end; gap: var(--space-2); }
+.watch-url-row label { flex: 1; }
+.watch-url-row > button { flex: none; min-height: var(--control-height-md); }
+.watch-add-page { justify-self: start; }
 .watch-prompt { padding-block-start: var(--space-2); border-block-start: 1px solid var(--border); }
 .watch-criterion { max-height: 3lh; overflow-y: auto; margin: 0; color: var(--text-soft); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-size-body); line-height: var(--line-height-ui); }
 .watch-project { display: flex; align-items: center; flex-wrap: wrap; gap: 0.55rem; margin: 0.65rem 0; color: var(--text-soft); font-size: var(--font-size-body-sm); }

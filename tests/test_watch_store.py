@@ -99,6 +99,53 @@ async def test_create_does_not_dispatch_idempotency_survives_edit_and_reopen(sta
     second.close()
 
 
+async def test_group_edits_and_partial_reset_retain_the_correct_page_baseline(state):
+    repository = state.store.watches
+    watch = await _create(state, enabled=False)
+    first_url, second_url = watch["url"], "https://example.org/updates"
+    await _complete(state, await _claim(state, watch))
+    watch = await repository.update(**_key(state, watch), additional_urls=[second_url])
+    initial = await _claim(state, watch)
+    assert initial["source_baselines"][first_url]["text"] == "Version one."
+    assert second_url not in initial["source_baselines"]
+
+    def result(url, text, outcome):
+        return {"url": url, "text": text, "final_url": url, "extraction_version": "public-text-v1",
+                "outcome": outcome, "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "significant": None, "report": "Saved comparison.", "diff": ""}
+
+    group = [result(first_url, "Version one.", "unchanged"),
+             result(second_url, "Other site baseline.", "baseline")]
+    await repository.reserve_operation(**_lease(initial), kind="fetch", source_index=0)
+    with pytest.raises(WatchConflictError, match="each Watch page"):
+        await repository.complete_pages(**_lease(initial), results=group)
+    await repository.reserve_operation(**_lease(initial), kind="fetch", source_index=1)
+    await repository.complete_pages(**_lease(initial), results=group)
+    watch = await repository.update(**_key(state, watch), url=second_url, additional_urls=[first_url])
+    reset_watch = await repository.run_now(**_key(state, watch), rebaseline=True)
+    reset = await repository.claim()
+    assert reset["source_baselines"] == {}
+    await repository.reserve_operation(**_lease(reset), kind="fetch", source_index=1)
+    await repository.complete_pages(**_lease(reset), results=[
+        {"url": second_url, "error": "The source was unavailable."},
+        result(first_url, "New version.", "baseline"),
+    ])
+
+    watch = await repository.update(**_key(state, reset_watch), additional_urls=[])
+    resumed = await _claim(state, watch)
+    assert resumed["baseline"]["text"] == "Other site baseline."
+    await _complete(state, resumed, text="Other site baseline.", outcome="unchanged")
+    saved, _ = await repository.get_snapshot_page(
+        user_id=state.owner.user_id, watch_id=watch["id"], run_id=initial["id"],
+        offset=0, limit=100, source_index=1,
+    )
+    assert saved["source_index"] == 1 and saved["text"] == "Other site baseline."
+    await repository.delete(**_key(state, watch))
+    with state.store._lock:
+        assert state.store._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert state.store._conn.execute("SELECT COUNT(*) FROM app_watch_snapshots").fetchone()[0] == 0
+
+
 async def test_project_file_text_retains_only_a_live_attachment_fingerprint(state):
     repository = state.store.watches
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Delivery plans")
@@ -320,7 +367,7 @@ async def test_schema48_preserves_ordinary_file_baseline_and_queued_run(state):
     upgraded = ApplicationStore(state.store.path)
     upgraded.watches._clock = state.clock
     try:
-        assert upgraded.schema_version == 48
+        assert upgraded.schema_version == 49
         assert upgraded._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded._conn.execute("SELECT digest FROM app_watch_file_text_baselines").fetchone()[0] == digest
         saved = await upgraded.watches.get(user_id=state.owner.user_id, watch_id=watch["id"])
@@ -399,7 +446,7 @@ async def test_schema46_preserves_public_watch_history_baseline_and_queued_check
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 48
+        assert upgraded.schema_version == 49
         assert upgraded._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded._conn.execute(
             "SELECT status FROM app_watch_operations WHERE operation_id='completed-op'",

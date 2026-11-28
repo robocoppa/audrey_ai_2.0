@@ -29,6 +29,8 @@ from audrey.app_state.migrations import (
     MIGRATIONS,
     PRIVATE_PROCESSING_GUARDS_SQL,
     PROJECT_FILE_ORIGIN_GUARD_SQL,
+    WATCH_PAGE_COLUMN_DEFINITIONS,
+    WATCH_PAGE_TABLE_SQL,
 )
 from audrey.app_state.notifications import NotificationsRepository
 from audrey.app_state.private_tasks import PrivateTasksRepository
@@ -82,6 +84,7 @@ _ADDITIVE_COLUMN_MIGRATIONS = {
     28: {"app_agent_tasks": ("title", "title_attempted")},
     33: {"app_watches": ("project_id",)},
     40: {"app_agent_tasks": ("attempt_base",)},
+    49: {table: tuple(columns) for table, columns in WATCH_PAGE_COLUMN_DEFINITIONS.items()},
 }
 
 
@@ -210,7 +213,9 @@ class ApplicationStore:
                 for column in columns:
                     if column in existing:
                         continue
-                    if column == "private_required":
+                    if version == 49:
+                        definition = WATCH_PAGE_COLUMN_DEFINITIONS[table][column]
+                    elif column == "private_required":
                         definition = (
                             "INTEGER NOT NULL DEFAULT 0 CHECK "
                             "(typeof(private_required) = 'integer' "
@@ -249,6 +254,9 @@ class ApplicationStore:
                     "CREATE INDEX IF NOT EXISTS idx_app_watches_project "
                     "ON app_watches(user_id,project_id,created_at DESC,watch_id)"
                 )
+            if version == 49:
+                for statement in WATCH_PAGE_TABLE_SQL:
+                    self._conn.execute(statement)
             self._conn.execute(
                 "INSERT INTO app_schema_migrations(version, applied_at) VALUES (?, ?)",
                 (version, stamp),

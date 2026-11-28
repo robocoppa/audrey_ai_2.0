@@ -9,23 +9,34 @@
 }
 
 .project-home .project-home-header {
-  align-items: flex-start;
-  gap: 0.6rem;
-  padding-bottom: 0.55rem;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
 }
 
 .project-home-title-line {
-  display: flex;
+  display: grid;
   flex: 1;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.project-home-name {
+  display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.3rem var(--space-3);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
 
 .project-private-label {
-  color: var(--muted);
+  padding: 0.15rem var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--private) 30%, transparent);
+  border-radius: var(--radius-segment);
+  background: color-mix(in srgb, var(--private) 9%, transparent);
+  color: var(--private);
   font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
 }
 
 .project-home .project-home-header h1 {
@@ -36,7 +47,6 @@
 }
 
 .project-home .project-home-header p {
-  flex: 1 1 12rem;
   min-width: 0;
   overflow: hidden;
   margin: 0;
@@ -76,6 +86,11 @@
 .project-home .project-management-actions button {
   flex: none;
   min-width: 6.3rem;
+  transition: background var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.project-home .project-management-actions button:hover:not(:disabled) {
+  box-shadow: var(--focus-glow);
 }
 
 .project-home .project-conversations > header {
@@ -85,13 +100,21 @@
 .project-conversation-actions {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
   margin-left: auto;
 }
 
-.project-conversation-actions > small {
-  color: var(--accent);
-  font-size: 0.72rem;
+.project-panel-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.project-panel-count {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .project-conversation-actions > button {
@@ -102,6 +125,10 @@
   white-space: nowrap;
 }
 
+.project-conversation-label-compact {
+  display: none;
+}
+
 .project-home > :is(.project-home-header, .project-edit-form, .project-error, .tax-project) {
   flex: none;
 }
@@ -110,25 +137,28 @@
   display: grid;
   flex: 1;
   min-height: 28rem;
-  grid-template-columns: minmax(0, 1.5fr) minmax(18rem, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(16rem, 1fr);
   gap: var(--space-3);
   margin-top: var(--space-3);
 }
 
 .project-home .project-panel {
   min-width: 0;
-  padding: 0.8rem;
-  border-radius: var(--radius-button);
+  padding: var(--space-3);
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--surface-panel) 38%, var(--surface-overlay));
 }
 
 .project-home .project-panel > header {
   flex: none;
-  gap: 0.55rem;
-  padding-bottom: 0.55rem;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
 }
 
 .project-home .project-panel h2 {
-  font-size: 0.95rem;
+  margin: 0;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-ui);
 }
 
 .project-home .project-panel-copy,
@@ -143,7 +173,7 @@
   display: flex;
   min-height: 0;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
 .project-activity-tabs {
@@ -151,10 +181,8 @@
   flex: none;
   min-width: 0;
   gap: var(--sidebar-section-gap);
-  padding: var(--sidebar-section-padding);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--surface-panel) 60%, transparent);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
 }
 
 .project-activity-tabs > button {
@@ -174,7 +202,7 @@
 }
 
 .project-activity-tabs > button[aria-selected="true"] {
-  background: color-mix(in srgb, var(--accent-soft) 16%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 15%, var(--surface-deep));
   color: var(--text);
 }
 
@@ -197,7 +225,7 @@
   min-height: 0;
 }
 
-.project-activity-panel > .project-panel {
+.project-home .project-activity-panel > .project-panel {
   display: flex;
   flex: 1;
   min-height: 0;
@@ -225,6 +253,15 @@
   padding-right: var(--space-3);
 }
 
+.project-home .project-home-conversation.sidebar-item {
+  display: grid;
+  min-height: 2.7rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
 .project-home .project-home-conversation .sidebar-item-title {
   display: -webkit-box;
   overflow-wrap: anywhere;
@@ -233,11 +270,15 @@
   -webkit-box-orient: vertical;
 }
 
+.project-home .project-home-conversation .sidebar-item-meta {
+  white-space: nowrap;
+}
+
 .project-context {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: minmax(14rem, 1fr) minmax(12rem, 1fr);
+  grid-template-rows: minmax(11rem, 0.8fr) minmax(13rem, 1.2fr);
   gap: var(--space-3);
 }
 
@@ -253,6 +294,7 @@
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  margin-top: var(--space-2);
 }
 
 .project-home .project-knowledge-form > :not(textarea),
@@ -264,6 +306,7 @@
   flex: 1;
   min-height: 4rem;
   resize: none;
+  border-radius: var(--radius-control);
 }
 
 /* Recovery controls grow the layout instead of being clipped by a fixed card. */
@@ -291,8 +334,9 @@
 
 .project-home .project-file-actions {
   flex: none;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.4rem;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 .project-home .project-file-actions button {
@@ -311,15 +355,23 @@
   align-content: start;
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin-top: 0.55rem;
+  gap: 0;
+  margin-top: var(--space-2);
   margin-bottom: 0;
   padding: 0.4rem;
   scrollbar-gutter: stable;
 }
 
 .project-home .project-file-summary li {
-  gap: 0.4rem;
-  padding: 0.4rem var(--space-2);
+  min-height: var(--control-height-sm);
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: 0;
+  background: transparent;
+}
+
+.project-home .project-file-summary li + li {
+  border-top: 1px solid var(--border);
 }
 
 @container (max-width: 42rem) {
@@ -346,7 +398,7 @@
   }
 }
 
-@container (max-width: 44rem) {
+@container (max-width: 40rem) {
   .project-home-layout {
     flex: none;
     min-height: 0;
@@ -354,7 +406,7 @@
   }
 
   .project-home .project-activity {
-    height: clamp(22rem, 60dvh, 36rem);
+    height: clamp(20rem, 51dvh, 34rem);
     min-height: 0;
   }
 
@@ -376,11 +428,17 @@
   }
 }
 
-@media (max-width: 560px) {
-  .project-home .project-file-actions {
-    grid-template-columns: minmax(0, 1fr);
+@container (max-width: 30rem) {
+  .project-conversation-label-full {
+    display: none;
   }
 
+  .project-conversation-label-compact {
+    display: inline;
+  }
+}
+
+@media (max-width: 560px) {
   .project-home .project-management-actions button {
     min-width: 0;
   }

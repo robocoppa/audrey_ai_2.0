@@ -810,6 +810,14 @@ export interface WatchProject {
 
 export type WatchSourceKind = "public_page" | "project_files";
 
+export interface WatchSourceResult {
+  url: string;
+  outcome: "baseline" | "unchanged" | "changed" | "failed";
+  significant: boolean | null;
+  report: string;
+  diff: string;
+}
+
 export interface WatchRunSummary {
   id: string;
   definition?: {
@@ -818,6 +826,7 @@ export interface WatchRunSummary {
     source_filename?: string;
     private_required?: true;
     url: string | null;
+    additional_urls?: string[];
     criterion: string;
     schedule: WatchSchedule;
     project?: WatchProject | null;
@@ -833,6 +842,7 @@ export interface WatchRunSummary {
   diff: string;
   significant: boolean | null;
   error: string;
+  source_results?: WatchSourceResult[];
 }
 
 export interface WatchRun extends WatchRunSummary {
@@ -846,6 +856,7 @@ export interface WatchRunSnapshotPage {
   watch_id: string;
   run_id: string;
   source_url: string;
+  source_index?: number;
   start: number;
   end: number;
   total_chars: number;
@@ -865,6 +876,7 @@ export interface WatchSnapshotMatch {
 export interface WatchSnapshotSearchResult {
   watch_id: string;
   run_id: string;
+  source_index?: number;
   total_chars: number;
   matches: WatchSnapshotMatch[];
   truncated: boolean;
@@ -877,6 +889,7 @@ export interface PublicWatch {
   source_filename?: string;
   private_required?: true;
   url: string | null;
+  additional_urls?: string[];
   criterion: string;
   project?: WatchProject | null;
   schedule: WatchSchedule;
@@ -890,7 +903,7 @@ export interface PublicWatch {
 }
 
 export type WatchDefinition = Pick<PublicWatch, "title" | "schedule" | "enabled"> & (
-  { source_kind?: "public_page"; url: string; criterion: string; project_id?: string | null }
+  { source_kind?: "public_page"; url: string; additional_urls?: string[]; criterion: string; project_id?: string | null }
   | { source_kind: "project_files"; project_id: string; source_filename?: string; private_required?: true }
 );
 
@@ -972,13 +985,15 @@ export function getWatchRun(watchId: string, runId: string, signal?: AbortSignal
   return apiJson(`/api/watches/${encodeURIComponent(watchId)}/runs/${encodeURIComponent(runId)}`, { signal, cache: "no-store" });
 }
 
-export function getWatchRunSnapshot(watchId: string, runId: string, offset: number, signal?: AbortSignal): Promise<WatchRunSnapshotPage> {
+export function getWatchRunSnapshot(watchId: string, runId: string, offset: number, signal?: AbortSignal, sourceIndex?: number): Promise<WatchRunSnapshotPage> {
   const query = new URLSearchParams({ offset: String(offset), limit: String(WATCH_SNAPSHOT_PAGE_SIZE) });
+  if (sourceIndex !== undefined) query.set("source_index", String(sourceIndex));
   return apiJson(`/api/watches/${encodeURIComponent(watchId)}/runs/${encodeURIComponent(runId)}/snapshot?${query}`, { signal, cache: "no-store" });
 }
 
-export function searchWatchRunSnapshot(watchId: string, runId: string, text: string, signal?: AbortSignal): Promise<WatchSnapshotSearchResult> {
+export function searchWatchRunSnapshot(watchId: string, runId: string, text: string, signal?: AbortSignal, sourceIndex?: number): Promise<WatchSnapshotSearchResult> {
   const query = new URLSearchParams({ q: text });
+  if (sourceIndex !== undefined) query.set("source_index", String(sourceIndex));
   return apiJson(`/api/watches/${encodeURIComponent(watchId)}/runs/${encodeURIComponent(runId)}/snapshot/search?${query}`, { signal, cache: "no-store" });
 }
 

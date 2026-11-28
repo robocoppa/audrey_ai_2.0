@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.app_state.watches import (
+    WATCH_PAGE_MAX_SOURCES,
     WATCH_SNAPSHOT_PAGE_LIMIT,
     WATCH_SOURCE_MAX_BYTES,
     WatchAccessError,
@@ -29,6 +30,7 @@ router = APIRouter(tags=["application-watches"])
 _access = require_scope("compat:full")
 logger = logging.getLogger(__name__)
 WatchSourceKind = Literal["public_page", "project_files"]
+WatchPageURL = Annotated[str, StringConstraints(min_length=1, max_length=4096, strip_whitespace=True)]
 
 
 class WatchProject(BaseModel):
@@ -44,9 +46,18 @@ class WatchRunInputs(BaseModel):
     source_filename: str | None = Field(default=None, exclude_if=lambda value: value is None)
     private_required: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     url: str | None
+    additional_urls: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     criterion: str
     schedule: dict[str, Any]
     project: WatchProject | None = None
+
+
+class WatchPageResult(BaseModel):
+    url: str
+    outcome: Literal["baseline", "unchanged", "changed", "failed"]
+    significant: bool | None
+    report: str
+    diff: str
 
 
 class WatchRunSummary(BaseModel):
@@ -63,6 +74,7 @@ class WatchRunSummary(BaseModel):
     report: str
     diff: str
     definition: WatchRunInputs
+    source_results: list[WatchPageResult] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class WatchRunResponse(WatchRunSummary):
@@ -76,6 +88,7 @@ class WatchSnapshotPage(BaseModel):
     watch_id: str
     run_id: str
     source_url: str
+    source_index: int | None = Field(default=None, exclude_if=lambda value: value is None)
     start: int
     end: int
     total_chars: int
@@ -91,6 +104,7 @@ class WatchSnapshotMatch(BaseModel):
 class WatchSnapshotSearch(BaseModel):
     watch_id: str
     run_id: str
+    source_index: int | None = Field(default=None, exclude_if=lambda value: value is None)
     total_chars: int
     matches: list[WatchSnapshotMatch]
     truncated: bool
@@ -103,6 +117,7 @@ class WatchResponse(BaseModel):
     source_filename: str | None = Field(default=None, exclude_if=lambda value: value is None)
     private_required: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     url: str | None
+    additional_urls: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     criterion: str
     schedule: dict[str, Any]
     enabled: bool
@@ -132,7 +147,8 @@ class WatchCreate(BaseModel):
     source_kind: WatchSourceKind = "public_page"
     source_filename: Annotated[str, StringConstraints(min_length=1, max_length=255, strip_whitespace=False)] | None = None
     private_required: bool = Field(default=False, strict=True)
-    url: str | None = Field(default=None, min_length=1, max_length=4096)
+    url: WatchPageURL | None = None
+    additional_urls: list[WatchPageURL] = Field(default_factory=list, max_length=WATCH_PAGE_MAX_SOURCES - 1)
     criterion: str | None = Field(default=None, min_length=1, max_length=2000)
     schedule: dict[str, Any]
     enabled: bool = Field(default=True, strict=True)
@@ -144,7 +160,8 @@ class WatchUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     expected_revision: int = Field(ge=1, strict=True)
     title: str | None = Field(default=None, min_length=1, max_length=100)
-    url: str | None = Field(default=None, min_length=1, max_length=4096)
+    url: WatchPageURL | None = None
+    additional_urls: list[WatchPageURL] | None = Field(default=None, max_length=WATCH_PAGE_MAX_SOURCES - 1)
     criterion: str | None = Field(default=None, min_length=1, max_length=2000)
     schedule: dict[str, Any] | None = None
     enabled: bool | None = Field(default=None, strict=True)
@@ -382,14 +399,16 @@ async def get_watch_snapshot(
     watch_id: str, run_id: str, request: Request, response: Response,
     offset: int = Query(default=0, ge=0, le=WATCH_SOURCE_MAX_BYTES),
     limit: int = Query(default=4000, ge=1, le=WATCH_SNAPSHOT_PAGE_LIMIT),
+    source_index: int = Query(default=0, ge=0, lt=WATCH_PAGE_MAX_SOURCES),
     principal: Principal = Depends(_access),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
         page, updated_at = await _repository(request).get_snapshot_page(
             user_id=principal.user_id, watch_id=watch_id, run_id=run_id, offset=offset, limit=limit,
+            source_index=source_index,
         )
-        _fence(request, principal, snapshot=(watch_id, run_id, updated_at))
+        _fence(request, principal, snapshot=(watch_id, run_id, updated_at, source_index))
         return page
     except WatchError as error:
         raise _error(error) from None
@@ -400,14 +419,15 @@ async def get_watch_snapshot(
 @router.get("/watches/{watch_id}/runs/{run_id}/snapshot/search", response_model=WatchSnapshotSearch)
 async def search_watch_snapshot(
     watch_id: str, run_id: str, request: Request, response: Response,
-    q: str = Query(default=""), principal: Principal = Depends(_access),
+    q: str = Query(default=""), source_index: int = Query(default=0, ge=0, lt=WATCH_PAGE_MAX_SOURCES),
+    principal: Principal = Depends(_access),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
         results, updated_at = await _repository(request).search_snapshot(
-            user_id=principal.user_id, watch_id=watch_id, run_id=run_id, query=q,
+            user_id=principal.user_id, watch_id=watch_id, run_id=run_id, query=q, source_index=source_index,
         )
-        _fence(request, principal, snapshot=(watch_id, run_id, updated_at))
+        _fence(request, principal, snapshot=(watch_id, run_id, updated_at, source_index))
         return results
     except WatchError as error:
         raise _error(error) from None

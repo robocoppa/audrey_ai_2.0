@@ -13,8 +13,9 @@ from fastapi import FastAPI, HTTPException
 
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
+from audrey.net.public_fetch import PublicAsset
 from audrey.routes.app import router
-from audrey.watch_executor import evidence_diff
+from audrey.watch_executor import WatchExecutor, evidence_diff
 from audrey.watch_runtime import WatchRuntime
 
 
@@ -249,6 +250,83 @@ async def test_create_rejects_unsupported_scope_and_untrusted_limits(watches, ex
 ])
 async def test_saved_watch_url_has_no_private_or_credential_scope(watches, url):
     assert (await _create(watches, url=url)).status_code == 422
+
+
+@pytest.mark.parametrize("changes", [
+    {"additional_urls": ["https://EXAMPLE.com/releases"]},
+    {"additional_urls": ["https://example.org/news", "https://EXAMPLE.org/news"]},
+    {"additional_urls": ["https://example.org/?token=secret"]},
+    {"additional_urls": ["http://127.0.0.1/"]},
+    {"additional_urls": ["https://example.org/a", "https://example.org/b", "https://example.org/c"]},
+    {"source_kind": "project_files", "url": None, "additional_urls": ["https://example.org/news"]},
+])
+async def test_additional_page_urls_use_the_same_scope_and_bounds(watches, changes):
+    assert (await _create(watches, **changes)).status_code == 422
+    assert (await watches.client.get("/api/watches")).json() == {"items": []}
+
+
+async def test_group_history_and_saved_text_are_scoped_to_each_page(watches):
+    additional = ["https://example.org/news", "https://example.net/updates"]
+    created = await _create(watches, additional_urls=additional, enabled=False)
+    assert created.status_code == 201, created.text
+    watch = created.json()
+    assert watch["additional_urls"] == additional
+    assert (await _create(watches, additional_urls=additional, enabled=False)).json() == watch
+    assert (await _create(watches, additional_urls=additional[::-1], enabled=False)).status_code == 409
+    queued = (await _action(watches, watch, "run")).json()
+    urls = [watch["url"], *additional]
+    texts = ["First source only.", "Second source only."]
+    sources = {url: PublicAsset(text.encode(), "text/plain", url)
+               for url, text in zip(urls[:2], texts, strict=True)}
+    sources[urls[2]] = PublicAsset(b"PNG data", "image/png", urls[2])
+    requested = []
+
+    async def resolve(url, *, authorize, no_query):
+        await authorize()
+        assert no_query
+        return url
+
+    async def fetch(url, *, authorize, **_):
+        await authorize()
+        requested.append(url)
+        return sources[url]
+
+    executor = WatchExecutor(watches.app, resolver=resolve, fetcher=fetch)
+    runtime = WatchRuntime(watches.store.watches, executor, public_authorizer=executor.authorize_public_run)
+    assert await runtime.run_once()
+    assert requested == urls
+
+    path = f"/api/watches/{watch['id']}"
+    history = f"{path}/runs/{queued['active_run_id']}"
+    response = await watches.client.get(history)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "completed" and result["outcome"] is None
+    assert result["definition"]["additional_urls"] == additional
+    assert [(page["url"], page["outcome"]) for page in result["source_results"]] == list(zip(
+        urls, ["baseline", "baseline", "failed"], strict=True,
+    ))
+    assert all(text not in response.text for text in texts)
+    assert result["source_results"][2]["report"] == "The page is not supported HTML or plain text."
+    assert (await watches.client.get(f"{path}/runs")).json()["items"] == [result]
+
+    removed = await watches.client.patch(path, json={
+        "expected_revision": watch["revision"], "additional_urls": [],
+    })
+    assert removed.status_code == 200, removed.text
+    assert "additional_urls" not in removed.json()
+    snapshot = f"{history}/snapshot"
+    page = (await watches.client.get(snapshot, params={"source_index": 1})).json()
+    assert page["source_index"] == 1 and page["source_url"] == urls[1] and page["text"] == texts[1]
+    assert (await watches.client.get(snapshot)).json()["text"] == texts[0]
+    search = (await watches.client.get(f"{snapshot}/search", params={"q": "Second", "source_index": 1})).json()
+    assert search["source_index"] == 1 and search["matches"] == [{"start": 0, "end": 6}]
+    for route, params in ((snapshot, {}), (f"{snapshot}/search", {"q": "source"})):
+        assert (await watches.client.get(route, params={**params, "source_index": 2})).status_code == 404
+        assert (await watches.client.get(route, params={**params, "source_index": 3})).status_code == 422
+    watches.current[0] = watches.owners[1]
+    assert (await watches.client.get(history)).status_code == 404
+    assert (await watches.client.get(snapshot, params={"source_index": 1})).status_code == 404
 
 
 @pytest.mark.parametrize("schedule", [

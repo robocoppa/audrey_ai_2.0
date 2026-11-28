@@ -262,32 +262,46 @@ docker compose up -d --build audrey audrey-ui
    fresh **Baseline saved** for the earlier copy. The Watch stays paused
    throughout the manual checks.
 
-## Watching a Private Project file
+## Watching several public pages together
 
-After syncing, rebuild the backend and UI on Tower. Schema 48 applies at
-backend startup.
+After syncing, rebuild the backend and UI on **Tower**. Schema 49 applies at
+backend startup. Use the browser on your laptop for the steps below.
 
 ```bash
 cd /mnt/user/appdata/audrey_ai_2.0
 docker compose up -d --build audrey audrey-ui
 ```
 
-1. In Audrey, create a disposable **Private** Project named `Private Watch Test`.
-   On the laptop, make two small UTF-8 files in separate folders. Name both
-   `private-status.txt` and give them the contents `Review status: Draft` and
-   `Review status: Approved`, respectively.
-2. Upload the Draft copy from the Private Project's **Files** box. Wait for it
-   to be ready. In the Project's **Watches** tab, click **New watch**. Confirm
-   that **Project file text** and the Private Project are selected. Choose
-   `private-status.txt`, title it `Private status check`, select **Hourly**,
-   click **Preview next checks**, then **Create watch**.
-3. Pause the Watch and click **Run now**. Expect **Baseline saved**. Upload the
-   Approved copy to the same Project, keeping the first copy attached. When it
-   is ready, click **Run now**. Expect **File text changed** and a generic
-   **Private file watch** notice under **Updates**. Open that notice and
-   confirm it opens the changed check. Its result should show only the status
-   of the comparison. Neither file phrase should appear in the check.
-4. Run the Watch again. Expect **Unchanged** and no new change notice. Remove
-   the Approved attachment from the Project and run it once more. Expect
-   **Baseline saved** for the remaining attachment. Verify the Watch stays
-   **Paused** and that **Open Project** leads back to the Private Project.
+1. In Audrey, open **Agents → Watches → New watch**. Choose **Public page**,
+   enter `Python releases and support` as the title, and set the first page to
+   `https://www.python.org/downloads/`. Click **Add another page**, then enter
+   `https://devguide.python.org/versions/` in the new field.
+2. For the Watch prompt, enter `Notify me about new stable Python releases or
+   changes to which versions receive security support. Ignore navigation and
+   styling changes.` Select **Hourly**, click **Preview next checks**, then
+   **Create watch**. Verify the Watch shows **Watched sites (2)**.
+3. Click **Pause**, then **Run now**. Both pages should show **Baseline
+   saved** in the same check. Use **Page to inspect** to switch between them.
+   Open **Saved page text** on each and use **Find text** to search for
+   `Active Python releases` on the first page and `Release manager` on the
+   second page.
+4. Edit the Watch and add a third page using
+   `https://www.python.org/static/img/python-logo.png`. Save and click **Run
+   now**. Select the newest check. Expect **Partial coverage** with two
+   successful page results and one **Failed** result for the image. Unless
+   the text changed between runs, the original pages should show **Unchanged**.
+5. Open the earlier check again and confirm it still shows its original two
+   pages and their captures. Remove the image from the current Watch and
+   run it again. Verify both original pages complete using their existing
+   baselines. The Watch stays **Paused** throughout.
+
+## Checking the Project layout
+
+Use the laptop browser after rebuilding `audrey-ui` on Tower. Open a Project
+that already has several chats and files. At laptop width, verify that Chats,
+Agents and Watches share the left panel and that Project knowledge and Project
+files are on the right. Scroll the chat and file lists and check that their
+actions stay within reach. Narrow the window to phone width and confirm the
+panels stack, the **New chat** button stays in Conversations, and **Upload file**
+stays on one line. Open **Edit** and confirm the form shows the saved Project
+name and instructions. Exit with **Cancel**.
