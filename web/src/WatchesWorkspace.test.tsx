@@ -133,19 +133,18 @@ describe("watch creation and schedules", () => {
   it.each([
     ["www.example.com/releases", "https://www.example.com/releases"],
     ["http://example.com/releases", "http://example.com/releases"],
-  ])("saves %s with a current UTC preview and never runs at creation", async (input, expectedUrl) => {
+  ])("automatically previews %s and saves without requiring a preview or immediate check", async (input, expectedUrl) => {
     const create = vi.spyOn(api, "createWatch").mockResolvedValue(watch({ latest_run: null }));
     const run = vi.spyOn(api, "actOnWatch");
     workspace();
     fireEvent.click(await screen.findByRole("button", { name: "New watch" }));
     fillNewWatch(input);
-    expect(screen.getByRole("button", { name: "Create watch" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
+    expect(screen.getByRole("button", { name: "Create watch" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Preview next checks" })).not.toBeInTheDocument();
     expect(await screen.findByText("Next three checks (UTC)")).toBeVisible();
     expect(screen.getByText("2026-11-01 16:00:00 UTC")).toBeVisible();
     fireEvent.change(screen.getByRole("textbox", { name: "Time zone" }), { target: { value: "UTC" } });
-    expect(screen.getByRole("button", { name: "Create watch" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
+    expect(screen.getByRole("button", { name: "Create watch" })).toBeEnabled();
     await waitFor(() => expect(screen.getByRole("button", { name: "Create watch" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
@@ -161,7 +160,6 @@ describe("watch creation and schedules", () => {
     const create = vi.spyOn(api, "createWatch").mockRejectedValueOnce(new TypeError("Connection lost")).mockResolvedValueOnce(watch());
     workspace();
     fireEvent.click(await screen.findByRole("button", { name: "New watch" })); fillNewWatch();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
@@ -185,7 +183,6 @@ describe("watch creation and schedules", () => {
     expect(within(cadence).getByRole("option", { name: "Hourly" })).toBeVisible();
     fireEvent.change(cadence, { target: { value: "hourly" } });
     expect(screen.queryByRole("spinbutton", { name: "Interval in minutes" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     expect(api.previewWatchSchedule).toHaveBeenCalledWith(schedule, expect.any(AbortSignal));
     fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
@@ -202,21 +199,126 @@ describe("watch creation and schedules", () => {
     expect(minutes).toHaveAttribute("min", "60");
     expect(minutes).toHaveAttribute("max", "10080");
     fireEvent.change(minutes, { target: { value: "90" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await waitFor(() => expect(api.previewWatchSchedule).toHaveBeenCalledWith({ kind: "interval", timezone: "UTC", interval_minutes: 90 }, expect.any(AbortSignal)));
     fireEvent.change(screen.getByRole("combobox", { name: "Cadence" }), { target: { value: "weekly" } });
     fireEvent.change(screen.getByRole("combobox", { name: "Day" }), { target: { value: "6" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await waitFor(() => expect(api.previewWatchSchedule).toHaveBeenLastCalledWith({ kind: "weekly", timezone: "UTC", time: "09:00", weekday: 6 }, expect.any(AbortSignal)));
   });
 
   it("rejects credentials/query/fragment URLs without sending a create request", async () => {
     const save = vi.fn();
     render(<WatchForm busy={false} onSave={save} onCancel={vi.fn()} />); fillNewWatch();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" })); await screen.findByText("Next three checks (UTC)");
+    await screen.findByText("Next three checks (UTC)");
     fireEvent.change(screen.getByRole("textbox", { name: "Public page URL" }), { target: { value: "https://user:secret@example.com/page?token=x#private" } });
     fireEvent.submit(screen.getByRole("form", { name: "Create watch" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("without credentials, a query string or a fragment"); expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each(["create", "edit"] as const)("automatically previews the visible %s schedule and debounces quick changes", async (mode) => {
+    vi.useFakeTimers();
+    render(<WatchForm watch={mode === "edit" ? watch() : undefined} busy={false} timezone="UTC" onSave={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Preview next checks" })).not.toBeInTheDocument();
+    expect(api.previewWatchSchedule).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.previewWatchSchedule).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(api.previewWatchSchedule).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Next three checks (UTC)")).toBeVisible();
+    const time = screen.getByLabelText("Local time");
+    fireEvent.change(time, { target: { value: "10:30" } });
+    expect(screen.queryByText("Next three checks (UTC)")).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    fireEvent.change(time, { target: { value: "10:45" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(api.previewWatchSchedule).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(api.previewWatchSchedule).toHaveBeenCalledTimes(2);
+    expect(api.previewWatchSchedule).toHaveBeenLastCalledWith({ kind: "daily", time: "10:45", timezone: mode === "edit" ? "America/Denver" : "UTC" }, expect.any(AbortSignal));
+  });
+
+  it("aborts changed schedule reads and ignores a late response after the newer preview completes", async () => {
+    vi.useFakeTimers();
+    let finishFirst!: (value: { occurrences: string[] }) => void;
+    const upcoming = ["2026-12-01T10:30:00Z", "2026-12-02T10:30:00Z", "2026-12-03T10:30:00Z"];
+    vi.mocked(api.previewWatchSchedule).mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce({ occurrences: upcoming });
+    render(<WatchForm busy={false} timezone="UTC" onSave={vi.fn()} onCancel={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const firstSignal = vi.mocked(api.previewWatchSchedule).mock.calls[0][1];
+    fireEvent.change(screen.getByLabelText("Local time"), { target: { value: "10:30" } });
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(screen.getByText("2026-12-01 10:30:00 UTC")).toBeVisible();
+    await act(async () => finishFirst({ occurrences }));
+    expect(screen.queryByText("2026-11-01 16:00:00 UTC")).not.toBeInTheDocument();
+    expect(screen.getByText("2026-12-01 10:30:00 UTC")).toBeVisible();
+  });
+
+  it("cancels hidden preview reads, ignores their late results, and refreshes when reopened", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: { occurrences: string[] }) => void;
+    vi.mocked(api.previewWatchSchedule).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; })).mockResolvedValue({ occurrences });
+    const props = { busy: false, timezone: "UTC", onSave: vi.fn(), onCancel: vi.fn() };
+    const view = render(<WatchForm {...props} visible />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const signal = vi.mocked(api.previewWatchSchedule).mock.calls[0][1];
+    view.rerender(<WatchForm {...props} visible={false} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish({ occurrences }));
+    expect(screen.queryByText("Next three checks (UTC)")).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(api.previewWatchSchedule).toHaveBeenCalledTimes(1);
+    view.rerender(<WatchForm {...props} visible />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(api.previewWatchSchedule).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Next three checks (UTC)")).toBeVisible();
+  });
+
+  it.each(["create", "edit"] as const)("lets a valid %s save while preview is loading and after preview failure", async (mode) => {
+    vi.useFakeTimers();
+    let failPreview!: (reason: Error) => void;
+    vi.mocked(api.previewWatchSchedule).mockImplementation(() => new Promise((_resolve, reject) => { failPreview = reject; }));
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(<WatchForm watch={mode === "edit" ? watch() : undefined} busy={false} timezone="UTC" onSave={save} onCancel={vi.fn()} />);
+    if (mode === "create") fillNewWatch();
+    const button = screen.getByRole("button", { name: mode === "edit" ? "Save watch" : "Create watch" });
+    expect(button).toBeEnabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => failPreview(new Error("Schedule preview unavailable")));
+    expect(screen.getByText(/Schedule preview unavailable|Could not preview upcoming checks\./)).toBeVisible();
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["59", "10081", "90.5", ""])("keeps invalid interval %s from previewing or saving", async (value) => {
+    vi.useFakeTimers();
+    const save = vi.fn();
+    render(<WatchForm busy={false} timezone="UTC" onSave={save} onCancel={vi.fn()} />);
+    fillNewWatch();
+    fireEvent.change(screen.getByRole("combobox", { name: "Cadence" }), { target: { value: "interval" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Interval in minutes" }), { target: { value } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(api.previewWatchSchedule).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Create watch" })).toBeDisabled();
+    fireEvent.submit(screen.getByRole("form", { name: "Create watch" }));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("requires a time zone even though saving is independent of preview success", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn();
+    render(<WatchForm busy={false} timezone="UTC" onSave={save} onCancel={vi.fn()} />);
+    fillNewWatch();
+    fireEvent.change(screen.getByRole("textbox", { name: "Time zone" }), { target: { value: "   " } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(api.previewWatchSchedule).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Create watch" })).toBeDisabled();
+    fireEvent.submit(screen.getByRole("form", { name: "Create watch" }));
+    expect(save).not.toHaveBeenCalled();
   });
 });
 
@@ -412,7 +514,7 @@ describe("saved watch controls and history", () => {
     vi.mocked(api.getWatch).mockResolvedValue(watch({ revision: 2, enabled: false })); workspace();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByRole("textbox", { name: "What changes matter?" }), { target: { value: "My unsaved criterion" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" })); await screen.findByText("Next three checks (UTC)");
+    await screen.findByText("Next three checks (UTC)");
     fireEvent.click(screen.getByRole("button", { name: "Save watch" }));
     expect(await screen.findByText("This watch changed in another session.")).toBeVisible(); expect(screen.getByRole("textbox", { name: "What changes matter?" })).toHaveValue("My unsaved criterion"); expect(screen.getByRole("button", { name: "Save watch" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Use latest revision with my draft" })); fireEvent.click(screen.getByRole("button", { name: "Save watch" }));
@@ -679,7 +781,6 @@ describe("Project watch navigation and drafts", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: saved.title } });
     expect(screen.queryByRole("textbox", { name: "Public page URL" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "What changes matter?" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     const save = screen.getByRole("button", { name: "Create watch" });
     expect(save).toBeDisabled();
@@ -738,7 +839,6 @@ describe("Project watch navigation and drafts", () => {
     expect(screen.queryByRole("textbox", { name: "Public page URL" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "What changes matter?" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: saved.title } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     const save = screen.getByRole("button", { name: "Create watch" });
     expect(save).toBeDisabled();
@@ -798,7 +898,6 @@ describe("Project watch navigation and drafts", () => {
     const selector = await screen.findByRole("combobox", { name: "Project" });
     await waitFor(() => expect(selector).toHaveValue("project-1"));
     fillNewWatch();
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     view.rerender(<WatchesWorkspace visible composerProjectRequest={{ project: project({ id: "project-2", name: "Another Project" }), serial: 2 }} />);
     await waitFor(() => expect(selector).toHaveValue("project-2"));
@@ -878,7 +977,7 @@ describe("Project watch navigation and drafts", () => {
     expect(screen.getByRole("button", { name: "Delete watch" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" })); await screen.findByText("Next three checks (UTC)");
+    await screen.findByText("Next three checks (UTC)");
     fireEvent.click(screen.getByRole("button", { name: "Save watch" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith("watch-1", expect.objectContaining({ project_id: null, enabled: false }), 1));
     expect(action).not.toHaveBeenCalled();

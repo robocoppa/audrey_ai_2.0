@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { listProjectFiles, listProjects, previewWatchSchedule, type AudreyProject, type AudreyProjectFile, type PublicWatch, type WatchDefinition, type WatchSchedule, type WatchSourceKind } from "./api";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ApiError, listProjectFiles, listProjects, previewWatchSchedule, type AudreyProject, type AudreyProjectFile, type PublicWatch, type WatchDefinition, type WatchSchedule, type WatchSourceKind } from "./api";
 
 type WatchCadence = WatchSchedule["kind"] | "hourly";
 type WatchFormSource = WatchSourceKind | "project_file_text";
 type FileChoices = { projectId: string; filenames: string[] } | { projectId: string; error: true };
+type SchedulePreview = { schedule: WatchSchedule } & ({ occurrences: string[] } | { error: string });
 const maxWatchedTextBytes = 64_000;
+const minIntervalMinutes = 60;
+const maxIntervalMinutes = 10_080;
+const schedulePreviewDelayMs = 200;
 
 function eligibleTextFilenames(files: AudreyProjectFile[]): string[] {
   const seen = new Set<string>();
@@ -65,15 +69,20 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
   const [projectRefresh, setProjectRefresh] = useState(0);
   const projectRead = useRef<AbortController | null>(null);
   const appliedProject = useRef<number | null>(null);
-  const [preview, setPreview] = useState<{ key: string; occurrences: string[] } | null>(null);
-  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<SchedulePreview | null>(null);
   const [error, setError] = useState("");
-  const previewRequest = useRef<AbortController | null>(null);
-  const schedule: WatchSchedule = cadence === "hourly" || cadence === "interval"
-    ? { kind: "interval", timezone: zone.trim(), interval_minutes: cadence === "hourly" ? 60 : Number(minutes) }
-    : { kind: cadence, timezone: zone.trim(), time, ...(cadence === "weekly" ? { weekday } : {}) };
-  const scheduleKey = JSON.stringify(schedule);
-  const previewCurrent = preview?.key === scheduleKey;
+  const timezoneName = zone.trim();
+  const schedule = useMemo<WatchSchedule>(() => cadence === "hourly" || cadence === "interval"
+    ? { kind: "interval", timezone: timezoneName, interval_minutes: cadence === "hourly" ? 60 : Number(minutes) }
+    : { kind: cadence, timezone: timezoneName, time, ...(cadence === "weekly" ? { weekday } : {}) },
+  [cadence, minutes, time, timezoneName, weekday]);
+  const intervalMinutes = schedule.interval_minutes ?? 0;
+  const scheduleReady = timezoneName.length > 0 && timezoneName.length <= 100 && (
+    schedule.kind === "interval"
+      ? Number.isInteger(intervalMinutes) && intervalMinutes >= minIntervalMinutes && intervalMinutes <= maxIntervalMinutes
+      : /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
+  );
+  const currentPreview = preview?.schedule === schedule ? preview : null;
   const needsRebase = Boolean(conflict && conflict.revision !== baseRevision);
   const projectPrivate = selectedProjectPrivate || Boolean(projects.find((project) => project.id === projectId)?.private_required);
   const eligibleProjects = projects.filter((project) => fileText || !project.private_required);
@@ -87,11 +96,28 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
     ? Boolean(projectId) && projectEligible && !projectUnavailable && (!fileText || fileReady)
     : Boolean(criterion.trim() && url.trim()) && additionalUrls.every((value) => value.trim()) && projectEligible;
   useEffect(() => {
-    if (visible) return;
-    previewRequest.current?.abort();
-    queueMicrotask(() => setPreviewing(false));
-  }, [visible]);
-  useEffect(() => () => previewRequest.current?.abort(), []);
+    if (!visible || !scheduleReady) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void previewWatchSchedule(schedule, controller.signal).then(({ occurrences }) => {
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(occurrences) || occurrences.length !== 3
+          || occurrences.some((value) => typeof value !== "string" || !Number.isFinite(Date.parse(value)))) {
+          throw new Error("Invalid schedule preview.");
+        }
+        setPreview({ schedule, occurrences });
+      }).catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        const error = reason instanceof ApiError && reason.status === 422
+          ? reason.message : "Could not preview upcoming checks.";
+        setPreview({ schedule, error });
+      });
+    }, schedulePreviewDelayMs);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [schedule, scheduleReady, visible]);
 
   useEffect(() => {
     if (!visible || fixedProject) return;
@@ -148,29 +174,13 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
     finally { if (!controller.signal.aborted) setProjectsLoading(false); }
   }
 
-  async function showPreview() {
-    previewRequest.current?.abort();
-    const controller = new AbortController();
-    previewRequest.current = controller;
-    setPreviewing(true);
-    setError("");
-    try {
-      const result = await previewWatchSchedule(schedule, controller.signal);
-      if (!controller.signal.aborted) setPreview({ key: scheduleKey, occurrences: result.occurrences });
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not preview this schedule.");
-    } finally {
-      if (!controller.signal.aborted) setPreviewing(false);
-    }
-  }
-
   function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    if (!previewCurrent || needsRebase || !title.trim()) return;
+    if (busy || !scheduleReady || !sourceReady || needsRebase || !title.trim()) return;
     const settings = { title: title.trim(), schedule, enabled };
     if (projectFiles) {
-      if (sourceReady) void onSave({
+      void onSave({
         ...settings, source_kind: "project_files", project_id: projectId,
         ...(fileText ? { source_filename: sourceFilename } : {}),
         ...(projectPrivate ? { private_required: true as const } : {}),
@@ -199,7 +209,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
       setError("Choose an available Project or None before saving.");
       return;
     }
-    if (sourceReady) void onSave({ ...settings, url: pageUrls[0],
+    void onSave({ ...settings, url: pageUrls[0],
       ...(additionalUrls.length || watch?.additional_urls?.length || conflict?.additional_urls?.length ? { additional_urls: pageUrls.slice(1) } : {}),
       criterion: criterion.trim(), ...(projectId ? { project_id: projectId } : watch?.project ? { project_id: null } : {}) }, baseRevision);
   }
@@ -255,17 +265,21 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
       <label>Cadence<select value={cadence} onChange={(event) => setCadence(event.target.value as WatchCadence)}>
         <option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="interval">Custom interval</option>
       </select></label>
-      {cadence === "interval" ? <label>Interval in minutes<input type="number" required min={60} max={10080} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} /></label> : null}
+      {cadence === "interval" ? <label>Interval in minutes<input type="number" required min={minIntervalMinutes} max={maxIntervalMinutes} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} /></label> : null}
       {cadence === "daily" || cadence === "weekly" ? <>
         {cadence === "weekly" ? <label>Day<select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label> : null}
         <label>Local time<input type="time" required value={time} onChange={(event) => setTime(event.target.value)} /></label>
       </> : null}
       <label>Time zone<input required maxLength={100} value={zone} onChange={(event) => setZone(event.target.value)} placeholder="America/Denver" /></label>
-      <button className="agents-secondary" type="button" disabled={previewing || !zone.trim()} onClick={() => void showPreview()}>{previewing ? "Previewing…" : "Preview next checks"}</button>
-      {previewCurrent ? <div className="watch-schedule-preview" role="status"><strong>Next three checks (UTC)</strong><ol>{preview.occurrences.map((value) => <li key={value}><time dateTime={value}>{new Date(value).toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></li>)}</ol></div> : <p className="watch-help">Preview the schedule before saving. Local times follow this time zone, including daylight saving changes.</p>}
+      <div className="watch-schedule-preview" role="status">
+        {currentPreview && "occurrences" in currentPreview ? <>
+          <strong>Next three checks (UTC)</strong>
+          <ol>{currentPreview.occurrences.map((value) => <li key={value}><time dateTime={value}>{new Date(value).toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></li>)}</ol>
+        </> : <p className="watch-help">{currentPreview?.error ?? (scheduleReady ? "Loading upcoming checks…" : "Complete the schedule to see upcoming checks.")}</p>}
+      </div>
     </fieldset>
     {needsRebase ? <section className="watch-conflict" role="status"><strong>This watch changed in another session.</strong><p>Your draft is preserved. Compare the latest saved definition before applying your draft.</p><details><summary>Latest saved definition</summary><p>{conflict?.title}</p><p>{conflict?.source_filename ?? conflict?.url}</p>{conflict?.additional_urls?.map((value) => <p key={value}>{value}</p>)}<p>{conflict?.criterion}</p><p>Project: {conflict?.project?.name ?? (conflict?.project ? "Unavailable Project" : "None")}</p><p>{conflict?.enabled ? "Scheduled" : "Paused"}</p><pre>{JSON.stringify(conflict?.schedule, null, 2)}</pre></details><button type="button" className="agents-secondary" onClick={() => { setBaseRevision(conflict?.revision); setEnabled(conflict?.enabled ?? enabled); }}>Use latest revision with my draft</button></section> : null}
     {error ? <p className="agents-error" role="alert">{error}</p> : null}
-    <div className="watch-form-actions"><button className="agents-primary" type="submit" disabled={busy || !previewCurrent || needsRebase || !title.trim() || !sourceReady}>{busy ? "Saving…" : watch ? "Save watch" : "Create watch"}</button><button className="agents-secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
+    <div className="watch-form-actions"><button className="agents-primary" type="submit" disabled={busy || !scheduleReady || needsRebase || !title.trim() || !sourceReady}>{busy ? "Saving…" : watch ? "Save watch" : "Create watch"}</button><button className="agents-secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
   </form>;
 }

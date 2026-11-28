@@ -193,7 +193,8 @@ their labelled tint through local state-token overrides.
 
 Project details use one larger activity panel on the left, with Chats, Agents and
 Watches as accessible tabs integrated into the panel header. Show one activity
-panel at a time and keep action controls above the scrolling list. Conversation
+panel at a time and keep creation controls above the scrolling list. Put
+conversation pagination at the end of the Chats list. Conversation
 rows keep the shared card shape and place the date or archive label beside the
 title. Inactive tabs pause their reads and pending navigation. Switching tabs
 preserves the Knowledge draft. Private Projects
@@ -203,13 +204,13 @@ The right column contains separate Knowledge and Files panels. Start with a
 60/40 activity/context split. Give long lists their own scrolling area and
 prioritize file rows beneath the plain Knowledge editor. Grow the Knowledge
 panel when validation or conflict controls appear. Stack activity above
-Knowledge and Files when the Project content container is at most 40rem wide.
+Knowledge and Files when the Project content container is at most 36rem wide.
 The compact Project header places saved instructions below the title and
 aligns management actions at the right on wider screens.
 
 Selected workspace titles use `workspace-page-title` at the common content
-inset, with actions alongside. Project instructions remain inline beside its
-title. Agent details share Chat's header divider, title and action styling.
+inset, with actions alongside. Agent details share Chat's header divider,
+title and action styling.
 Keep the Agent status beside its title and scroll the workflow below the
 header. Use Chat's Markdown styling and reading width for the result, with
 compact text in saved steps. Framed Watch panels split

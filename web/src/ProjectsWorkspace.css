@@ -22,7 +22,6 @@
 .projects-workspace-empty p { color: var(--muted); font-size: 0.88rem; }
 .projects-workspace-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0.8rem var(--space-4) 0; color: var(--danger); font-size: 0.82rem; }
 .projects-workspace-error p { margin: 0; }
-.projects-more-conversations { align-self: flex-start; margin: 0 1.2rem var(--space-4); }
 
 @media (max-width: 900px) {
   .projects-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

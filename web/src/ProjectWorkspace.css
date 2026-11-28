@@ -5,13 +5,13 @@
 .project-home.project-home {
   display: flex;
   flex-direction: column;
-  padding: var(--workspace-content-inset);
+  padding: min(var(--workspace-content-inset), max(var(--space-3), 2dvh)) var(--workspace-content-inset);
 }
 
 .project-home .project-home-header {
   align-items: center;
   gap: var(--space-3);
-  padding-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
 }
 
 .project-home-title-line {
@@ -136,10 +136,10 @@
 .project-home-layout {
   display: grid;
   flex: 1;
-  min-height: 28rem;
+  min-height: 23rem;
   grid-template-columns: minmax(0, 1.55fr) minmax(16rem, 1fr);
   gap: var(--space-3);
-  margin-top: var(--space-3);
+  margin-top: var(--space-2);
 }
 
 .project-home .project-panel {
@@ -274,12 +274,38 @@
   white-space: nowrap;
 }
 
+.project-conversation-more {
+  min-height: var(--control-height-sm);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.project-conversation-more:hover:not(:disabled) {
+  background: var(--surface-active);
+}
+
+.project-conversation-more:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.project-conversation-more:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: wait;
+}
+
 .project-context {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: minmax(11rem, 0.8fr) minmax(13rem, 1.2fr);
-  gap: var(--space-3);
+  grid-template-rows: minmax(11rem, 0.8fr) minmax(11.5rem, 1.2fr);
+  gap: var(--space-2);
 }
 
 .project-home .project-knowledge,
@@ -374,7 +400,7 @@
   border-top: 1px solid var(--border);
 }
 
-@container (max-width: 42rem) {
+@container (max-width: 36rem) {
   .project-home .project-home-header {
     flex-wrap: wrap;
   }
@@ -396,9 +422,6 @@
   .project-action-label-compact {
     display: inline;
   }
-}
-
-@container (max-width: 40rem) {
   .project-home-layout {
     flex: none;
     min-height: 0;

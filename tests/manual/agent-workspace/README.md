@@ -220,7 +220,7 @@ docker compose up -d --build audrey audrey-ui
 1. Create an ordinary Project named `Attachment Watch Test` and leave it empty.
    In **Agents → Watches → New watch**, set **Watch source** to **Project files**,
    choose the Project, and enter `Attachment changes` as the title. Select
-   **Hourly**, click **Preview next checks**, then **Create watch**.
+   **Hourly**, then click **Create watch**. Upcoming checks preview automatically.
 2. Open the new Watch and click **Pause**, then **Run now**. The check should
    finish with **Baseline saved** and **Attached files: 0**.
 3. In the Project's **Files** box, use **Choose from My Files** to attach one
@@ -250,8 +250,7 @@ docker compose up -d --build audrey audrey-ui
    Project using **Upload file**. Wait for it to be ready.
 2. Go to **Agents → Watches → New watch**. Set **Watch source** to **Project file
    text**, choose the Project and select `release-notes.txt` under **Filename**.
-   Enter a title, select **Hourly**, click **Preview next checks**, then
-   **Create watch**.
+   Enter a title, select **Hourly**, then click **Create watch**.
 3. Click **Pause** and **Run now**. Expect **Baseline saved** and the result
    **A saved text baseline was recorded.**
 4. Upload the revised `release-notes.txt` into the same Project, keeping the
@@ -278,8 +277,8 @@ docker compose up -d --build audrey audrey-ui
    `https://devguide.python.org/versions/` in the new field.
 2. For the Watch prompt, enter `Notify me about new stable Python releases or
    changes to which versions receive security support. Ignore navigation and
-   styling changes.` Select **Hourly**, click **Preview next checks**, then
-   **Create watch**. Verify the Watch shows **Watched sites (2)**.
+   styling changes.` Select **Hourly**, then click **Create watch**. Verify
+   the Watch shows **Watched sites (2)**.
 3. Click **Pause**, then **Run now**. Both pages should show **Baseline
    saved** in the same check. Use **Page to inspect** to switch between them.
    Open **Saved page text** on each and use **Find text** to search for
@@ -300,8 +299,21 @@ docker compose up -d --build audrey audrey-ui
 Use the laptop browser after rebuilding `audrey-ui` on Tower. Open a Project
 that already has several chats and files. At laptop width, verify that Chats,
 Agents and Watches share the left panel and that Project knowledge and Project
-files are on the right. Scroll the chat and file lists and check that their
-actions stay within reach. Narrow the window to phone width and confirm the
-panels stack, the **New chat** button stays in Conversations, and **Upload file**
+files are on the right. Shrink the browser viewport to about 1024 by 600 pixels. The
+Project page should still fit without an outer scrollbar. Scroll the Chats and
+Files lists independently. If the Project has another page of chats, use
+**More conversations** at the end of the Chats list. At phone width, confirm
+the panels stack, **New chat** stays in Conversations, and **Upload file**
 stays on one line. Open **Edit** and confirm the form shows the saved Project
 name and instructions. Exit with **Cancel**.
+
+## Checking the automatic Watch schedule preview
+
+Rebuild `audrey-ui` on **Tower** and open Audrey on your laptop. Go to
+**Agents → Watches → New watch**. Enter a title, a public page such as
+`https://www.python.org/downloads/`, and a criterion like `Notify me about
+new stable Python releases.` Select **Hourly** and verify that the three UTC
+times appear automatically. Switch to **Custom interval**, set it to 90 minutes,
+and verify that the times update with 90 minutes between checks. Click
+**Create watch** as soon as the form is ready. Expect **Scheduled** and a
+next check roughly 90 minutes ahead. This check needs no file uploads.

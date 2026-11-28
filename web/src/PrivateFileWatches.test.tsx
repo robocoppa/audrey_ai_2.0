@@ -30,7 +30,6 @@ it("prefills an exact Private filename watch and sends only its explicitly chose
   expect(screen.getByText(/Checks run locally without a model, web access/)).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "Public page URL" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: "What changes matter?" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
   await screen.findByText("Next three checks (UTC)");
   fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
   expect(save).toHaveBeenCalledExactlyOnceWith({ title: saved.title, schedule, enabled: true, source_kind: "project_files", project_id: privateProject.id, source_filename: filename, private_required: true }, undefined);
@@ -46,7 +45,6 @@ it.each(["public_page", "project_files"])("clears Private scope when changing to
   expect(screen.queryByRole("option", { name: /Private accounts/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "Filename" })).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "A fresh watch" } });
-  fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
   await screen.findByText("Next three checks (UTC)");
   if (nextSource === "public_page") {
     fireEvent.change(screen.getByRole("textbox", { name: "Public page URL" }), { target: { value: "example.com/releases" } });

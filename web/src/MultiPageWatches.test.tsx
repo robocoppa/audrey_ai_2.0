@@ -26,10 +26,6 @@ function form(watch?: api.PublicWatch) {
   render(<WatchForm watch={watch} timezone="UTC" busy={false} onSave={save} onCancel={vi.fn()} />);
   return save;
 }
-async function preview() {
-  fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
-  await screen.findByText("Next three checks (UTC)");
-}
 beforeEach(() => {
   vi.spyOn(api, "listProjects").mockResolvedValue({ items: [], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 10000, max_files: 100 } });
   vi.spyOn(api, "previewWatchSchedule").mockResolvedValue({ occurrences: ["2026-11-28T09:00:00Z", "2026-11-29T09:00:00Z", "2026-11-30T09:00:00Z"] });
@@ -48,7 +44,6 @@ it("creates up to three ordered pages with a shared criterion and schedule", asy
   fireEvent.change(screen.getByRole("textbox", { name: "Additional page URL 2" }), { target: { value: "devguide.python.org/versions/" } });
   fireEvent.click(screen.getByRole("button", { name: "Add another page" }));
   expect(screen.queryByRole("button", { name: "Add another page" })).not.toBeInTheDocument();
-  await preview();
   expect(screen.getByRole("button", { name: "Create watch" })).toBeDisabled();
   fireEvent.change(screen.getByRole("textbox", { name: "Additional page URL 3" }), { target: { value: urls[2] } });
   fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
@@ -59,14 +54,12 @@ it("sends an empty additional list when removing the last extra page on edit", a
   const save = form(saved);
   fireEvent.click(screen.getByRole("button", { name: "Remove page 3" }));
   fireEvent.click(screen.getByRole("button", { name: "Remove page 2" }));
-  await preview();
   fireEvent.click(screen.getByRole("button", { name: "Save watch" }));
   expect(save).toHaveBeenCalledExactlyOnceWith({ title: saved.title, url: urls[0], additional_urls: [], criterion: saved.criterion, schedule, enabled: true }, 1);
 });
 
 it.each(["https://www.python.org/downloads/", "https://user:secret@example.com/page", "https://example.com/page?secret=value"])("rejects an invalid or duplicate extra source: %s", async (url) => {
   const save = form({ ...saved, additional_urls: [url] });
-  await preview();
   fireEvent.click(screen.getByRole("button", { name: "Save watch" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(/Use a (different|public)/);
   expect(save).not.toHaveBeenCalled();
@@ -82,7 +75,7 @@ it("omits additional URLs when a new draft switches to file scope", async () => 
   await screen.findByRole("option", { name: project.name });
   fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: project.id } });
   fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Files" } });
-  await preview(); fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
   expect(save).toHaveBeenCalledExactlyOnceWith({ title: "Files", source_kind: "project_files", project_id: project.id, schedule, enabled: true }, undefined);
 });
 

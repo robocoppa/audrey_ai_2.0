@@ -772,7 +772,6 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Watches" }));
     fireEvent.click(await screen.findByRole("button", { name: "New watch" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Unsaved release watch" } });
-    fireEvent.click(screen.getByRole("button", { name: "Preview next checks" }));
     await screen.findByText("Next three checks (UTC)");
     await openUpdates();
     await screen.findByText("No updates yet.");
@@ -780,7 +779,7 @@ describe("AgentsWorkspace", () => {
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Title" })).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "New watch" }));
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Unsaved release watch");
-    expect(screen.getByText("Next three checks (UTC)")).toBeVisible();
+    expect(await screen.findByText("Next three checks (UTC)")).toBeVisible();
   });
 
   it("uses the saved model title and keeps the unchanged original prompt expandable", async () => {

@@ -199,11 +199,12 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
           if (active.current) onOpenConversation(conversation);
         }}
         onConversationSelected={onOpenConversation}
+        onLoadMoreConversations={conversationCursor ? loadMoreConversations : undefined}
+        loadingMoreConversations={detailLoading}
         onFilesChange={(updated) => { if (selection.current === project.id) setFiles(updated); }}
         onNewProjectAgent={onNewProjectAgent} onOpenProjectAgent={onOpenProjectAgent}
         onNewProjectWatch={onNewProjectWatch} onOpenProjectWatch={onOpenProjectWatch} />
         : <div className="projects-workspace-empty"><h1 className="workspace-page-title">{detailLoading ? "Opening project…" : "Your projects"}</h1><p>{detailLoading ? "Loading saved conversations and files." : "Choose a project or create one to keep related work together."}</p></div>}
-      {conversationCursor ? <button className="projects-more-conversations" type="button" disabled={detailLoading} onClick={() => void loadMoreConversations()}>More conversations</button> : null}
     </section>
     {creating ? <NewProjectDialog limits={limits} privateAvailable={models.some(({ id }) => id === "private")}
       onClose={() => setCreating(false)} onCreated={(created) => {

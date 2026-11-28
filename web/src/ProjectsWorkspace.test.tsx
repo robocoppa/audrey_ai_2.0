@@ -38,6 +38,20 @@ it("opens Projects without creating work, and uses canonical Project conversatio
   await waitFor(() => expect(within(screen.getByRole("button", { name: project.name })).getByText("8 chats")).toBeVisible());
 });
 
+it("loads more conversations from inside the Chats list", async () => {
+  vi.mocked(api.listProjectConversations)
+    .mockResolvedValueOnce({ items: [conversation], next_cursor: "older" })
+    .mockResolvedValueOnce({ items: [{ ...conversation, id: "older-thread", title: "Older discussion" }], next_cursor: null });
+  render(<ProjectsWorkspace {...props()} />);
+  fireEvent.click(await screen.findByRole("button", { name: project.name }));
+  const chats = await screen.findByRole("tabpanel", { name: "Chats" });
+  const list = await within(chats).findByRole("list");
+  fireEvent.click(within(list).getByRole("button", { name: "More conversations" }));
+  expect(api.listProjectConversations).toHaveBeenLastCalledWith(project.id, { cursor: "older" });
+  expect(await within(list).findByRole("button", { name: /Older discussion/ })).toBeVisible();
+  expect(within(list).queryByRole("button", { name: "More conversations" })).not.toBeInTheDocument();
+});
+
 it("shows canonical chat totals and local activity labels without fetching every Project", async () => {
   const privateProject = { ...project, private_required: true };
   vi.mocked(api.listProjects).mockResolvedValue({ items: [privateProject, { ...other, conversation_count: 0 }], next_cursor: null, limits });

@@ -203,6 +203,7 @@ export function ProjectHome({
   visible = true,
   project,
   conversations,
+  loadingMoreConversations,
   files,
   filesLoading,
   limits,
@@ -211,6 +212,7 @@ export function ProjectHome({
   onProjectDeleted,
   onConversationCreated,
   onConversationSelected,
+  onLoadMoreConversations,
   onFilesChange,
   onNewProjectAgent,
   onOpenProjectAgent,
@@ -220,6 +222,7 @@ export function ProjectHome({
   visible?: boolean;
   project: AudreyProject;
   conversations: Conversation[];
+  loadingMoreConversations?: boolean;
   files: AudreyProjectFile[];
   filesLoading: boolean;
   limits: ProjectLimits;
@@ -228,6 +231,7 @@ export function ProjectHome({
   onProjectDeleted: (projectId: string) => void;
   onConversationCreated: (conversation: Conversation) => void;
   onConversationSelected: (conversation: Conversation) => void;
+  onLoadMoreConversations?: () => void;
   onFilesChange: (files: AudreyProjectFile[]) => void;
   onNewProjectAgent?: (project: AudreyProject, signal?: AbortSignal) => void | Promise<void>;
   onResearchProjectKnowledge?: (project: AudreyProject, entry: KnowledgeEntry, signal?: AbortSignal) => void | Promise<void>;
@@ -537,7 +541,7 @@ export function ProjectHome({
                   </>}</button>
                 </div>
               </header>
-              {conversations.length ? (
+              {conversations.length || onLoadMoreConversations ? (
                 <ul className="project-home-conversations">
                   {conversations.map((conversation) => (
                     <li className="conversation-row" key={conversation.id}>
@@ -553,6 +557,14 @@ export function ProjectHome({
                       </SidebarItemButton>
                     </li>
                   ))}
+                  {onLoadMoreConversations ? (
+                    <li>
+                      <button className="project-conversation-more" type="button" disabled={loadingMoreConversations}
+                        onClick={onLoadMoreConversations}>
+                        {loadingMoreConversations ? "Loading conversations…" : "More conversations"}
+                      </button>
+                    </li>
+                  ) : null}
                 </ul>
               ) : (
                 <p className="project-empty">No conversations yet.</p>
