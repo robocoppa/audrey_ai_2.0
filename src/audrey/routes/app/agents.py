@@ -12,7 +12,13 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_dispatch import (
+    MAX_WORK_CHECKPOINTS,
+    WORK_CHECKPOINT_LABEL_BYTES,
+    WORK_CHECKPOINT_NEXT_STEP_BYTES,
+    WORK_CHECKPOINT_SUMMARY_BYTES,
+    AgentDispatchStoppedError,
+)
 from audrey.agent_executor import agent_settings, research_authority
 from audrey.agent_knowledge_drafts import DraftError, ReportKnowledgeDrafts
 from audrey.app_state.agents import AgentTaskAccessError, AgentTaskConflictError, AgentTaskError
@@ -22,6 +28,15 @@ from audrey.identity import Principal
 router = APIRouter(tags=["application-agents"])
 _agents_access = require_scope("compat:full")
 logger = logging.getLogger(__name__)
+
+
+def _saved_work_time(value: str) -> None:
+    try:
+        timestamp = dt.datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Invalid saved Work timestamp.") from None
+    if timestamp.utcoffset() != dt.timedelta(0) or value != timestamp.isoformat():
+        raise ValueError("Invalid saved Work timestamp.")
 
 
 class AgentWorkProgressResponse(BaseModel):
@@ -35,12 +50,31 @@ class AgentWorkProgressResponse(BaseModel):
                 raise ValueError("Invalid saved Work progress.")
         except UnicodeEncodeError:
             raise ValueError("Invalid saved Work progress.") from None
+        _saved_work_time(self.saved_at)
+        return self
+
+
+class AgentWorkCheckpointResponse(BaseModel):
+    number: int = Field(ge=1, le=MAX_WORK_CHECKPOINTS, strict=True)
+    label: str = Field(min_length=1, max_length=WORK_CHECKPOINT_LABEL_BYTES)
+    summary: str = Field(min_length=1, max_length=WORK_CHECKPOINT_SUMMARY_BYTES)
+    next_step: str = Field(min_length=1, max_length=WORK_CHECKPOINT_NEXT_STEP_BYTES)
+    replanned: bool = Field(strict=True)
+    saved_at: str = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def bounded_checkpoint(self):
         try:
-            timestamp = dt.datetime.fromisoformat(self.saved_at)
-        except ValueError:
-            raise ValueError("Invalid saved Work progress timestamp.") from None
-        if timestamp.tzinfo is None or timestamp.utcoffset() != dt.timedelta(0) or self.saved_at != timestamp.isoformat():
-            raise ValueError("Invalid saved Work progress timestamp.")
+            for text, limit in (
+                (self.label, WORK_CHECKPOINT_LABEL_BYTES),
+                (self.summary, WORK_CHECKPOINT_SUMMARY_BYTES),
+                (self.next_step, WORK_CHECKPOINT_NEXT_STEP_BYTES),
+            ):
+                if not text.strip() or len(text.encode("utf-8")) > limit:
+                    raise ValueError("Invalid saved Work checkpoint.")
+        except UnicodeEncodeError:
+            raise ValueError("Invalid saved Work checkpoint.") from None
+        _saved_work_time(self.saved_at)
         return self
 
 
@@ -50,11 +84,18 @@ class AgentStepResponse(BaseModel):
     status: Literal["pending", "running", "completed"]
     result: str
     progress: AgentWorkProgressResponse | None = Field(default=None, exclude_if=lambda value: value is None)
+    work_checkpoints: list[AgentWorkCheckpointResponse] = Field(
+        default_factory=list, max_length=MAX_WORK_CHECKPOINTS, exclude_if=lambda value: not value,
+    )
 
     @model_validator(mode="after")
     def work_progress_only(self):
         if self.progress is not None and self.id != "research":
             raise ValueError("Saved progress belongs to Work only.")
+        if self.work_checkpoints and self.id != "research":
+            raise ValueError("Saved Work checkpoints belong to Work only.")
+        if any(checkpoint.number != index for index, checkpoint in enumerate(self.work_checkpoints, 1)):
+            raise ValueError("Saved Work checkpoints are out of order.")
         return self
 
 

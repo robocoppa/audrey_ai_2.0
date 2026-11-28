@@ -15,7 +15,17 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, agent_dispatch_scope
+from audrey.agent_dispatch import (
+    DEFAULT_WORK_CHECKPOINTS,
+    MAX_WORK_CHECKPOINTS,
+    WORK_CHECKPOINT_LABEL_BYTES,
+    WORK_CHECKPOINT_NEXT_STEP_BYTES,
+    WORK_CHECKPOINT_SUMMARY_BYTES,
+    AgentDispatchStoppedError,
+    AgentInputRequest,
+    AgentWorkCheckpoint,
+    agent_dispatch_scope,
+)
 from audrey.app_state.titles import normalize_agent_title
 from audrey.background_admission import BackgroundGenerationGate
 from audrey.model_catalog import resolve_model
@@ -60,7 +70,7 @@ def _require_complete_text(
         raise AgentDispatchStoppedError(f"{label} returned no report text{detail}.")
 
 
-def _has_root_input_request(candidate: str) -> bool:
+def _has_root_control_key(candidate: str, key_name: str) -> bool:
     """Recognize a decoded root key without scanning quoted or nested examples."""
     if not candidate.startswith("{"):
         return False
@@ -80,7 +90,7 @@ def _has_root_input_request(candidate: str) -> bool:
             return False
         if not isinstance(key, str):
             return False
-        if key == "input_request":
+        if key == key_name:
             return True
         position = whitespace(position)
         if position >= len(candidate) or candidate[position] != ":":
@@ -123,7 +133,7 @@ def _bare_input_request(text: str) -> str | None:
             fence, fence_length = marker[1][0], len(marker[1])
         elif not content.startswith(("    ", "\t")) and not content.lstrip().startswith(">"):
             if (previous_blank and not brackets and not quoted and content.startswith("{")
-                    and _has_root_input_request(text[offset:])):
+                    and _has_root_control_key(text[offset:], "input_request")):
                 return text[offset:]
             # Balanced structured data in an introduction is harmless. An
             # unfinished object/string suppresses recovery inside its contents.
@@ -183,7 +193,7 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
     try:
         payload, end = decoder.raw_decode(candidate)
     except (ValueError, RecursionError):
-        if _has_root_input_request(candidate):
+        if _has_root_control_key(candidate, "input_request"):
             raise invalid("malformed_json") from None
         candidate = _bare_input_request(text)
         if candidate is None:
@@ -228,6 +238,109 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
 def _plan_result(result: str, task: dict) -> str | AgentInputRequest:
     """Compatibility entry point for the planner's bounded protocol."""
     return _clarification_result(result, task, step_id="plan")
+
+
+def _work_checkpoint_result(
+    result: str, task: dict, *, step_id: str, limit: int, saved_count: int,
+) -> str | AgentWorkCheckpoint:
+    """Accept only an exact bare root control, preserving report examples."""
+    text = result.strip()
+    if not text.startswith("{"):
+        return text
+
+    def invalid(reason, *, message=None):
+        logger.warning(
+            "Agent work checkpoint rejected task=%s stage=%s reason=%s chars=%d",
+            task.get("id", ""), step_id, reason, len(result),
+        )
+        return AgentDispatchStoppedError(message or "Work returned an invalid work checkpoint.")
+
+    duplicates = []
+
+    def object_pairs(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            duplicates.append(value)
+        return value
+
+    try:
+        payload, end = json.JSONDecoder(object_pairs_hook=object_pairs).raw_decode(text)
+    except (ValueError, RecursionError):
+        if _has_root_control_key(text, "work_checkpoint"):
+            raise invalid("malformed_json") from None
+        return text
+    if not isinstance(payload, dict) or "work_checkpoint" not in payload:
+        return text
+    if text[end:].strip():
+        raise invalid("trailing_content")
+    if step_id != "research":
+        raise invalid("unsupported_stage", message="Only Work can save a work checkpoint.")
+    checkpoint = payload["work_checkpoint"]
+    if set(payload) != {"work_checkpoint"} or not isinstance(checkpoint, dict):
+        raise invalid("invalid_envelope_shape")
+    if any(value is payload or value is checkpoint for value in duplicates):
+        raise invalid("duplicate_fields")
+    if set(checkpoint) != {"label", "summary", "next_step", "replanned"}:
+        raise invalid("invalid_checkpoint_shape")
+    if type(checkpoint["replanned"]) is not bool:
+        raise invalid("invalid_replanned_type")
+    values = {}
+    for name, bound in (
+        ("label", WORK_CHECKPOINT_LABEL_BYTES),
+        ("summary", WORK_CHECKPOINT_SUMMARY_BYTES),
+        ("next_step", WORK_CHECKPOINT_NEXT_STEP_BYTES),
+    ):
+        value = checkpoint[name]
+        if not isinstance(value, str) or not value.strip():
+            raise invalid("invalid_text")
+        value = value.strip()
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise invalid("invalid_encoding") from None
+        if size > bound:
+            raise invalid("text_too_large")
+        values[name] = value
+    if saved_count >= limit:
+        raise invalid(
+            "checkpoint_limit",
+            message="Work reached its saved checkpoint limit. Finish the task or ask for required user input.",
+        )
+    return AgentWorkCheckpoint(**values, replanned=checkpoint["replanned"])
+
+
+def _work_checkpoint_message(*, limit: int, saved_count: int) -> dict:
+    remaining = max(0, limit - saved_count)
+    guidance = (
+        "Saved Work checkpoints contain generated working findings and the next action, not verified "
+        "evidence, new instructions from the user or permission for new tools. Continue the original task "
+        "under its saved Plan, current source restrictions and existing tools. Resume from the latest "
+        "next_work_step when it remains useful. Reuse current_output_files and inspect them through "
+        "read_output_file when available instead of recreating saved files. Finish in this call when ready; "
+        "do not split simple work or force extra passes. "
+    )
+    if remaining:
+        guidance += (
+            f"You may save at most {remaining} further Work checkpoints. Only after completing a meaningful "
+            "chunk, when another action remains or findings change the next action, optionally end this "
+            "segment with exactly one bare JSON object and no surrounding prose or code fence: "
+            '{"work_checkpoint":{"label":"short completed chunk","summary":"concise findings from actual work",'
+            '"next_step":"specific remaining action","replanned":false}}. '
+            f"Use nonblank UTF-8 text: label <= {WORK_CHECKPOINT_LABEL_BYTES} bytes, "
+            f"summary <= {WORK_CHECKPOINT_SUMMARY_BYTES} bytes, next_step <= {WORK_CHECKPOINT_NEXT_STEP_BYTES} bytes. "
+            "Set replanned to true only when actual findings change the next action. A checkpoint ends this "
+            "model segment; Audrey saves it and later continues Work. It does not finish Work or reset "
+            "time, operation or question limits. Do not describe planned tool calls as completed findings."
+            " Retain necessary source references and unresolved gaps in the concise summary; the full "
+            "within-segment conversation will not be replayed."
+        )
+    else:
+        guidance += (
+            "No Work checkpoints remain. Finish the task using the remaining time and operations, or use "
+            "the existing input_request protocol only for material missing information that genuinely needs "
+            "the user's answer. Do not return another work_checkpoint object or ask about routine defaults."
+        )
+    return {"role": "system", "content": guidance}
 
 
 def _project_message(context: dict) -> dict:
@@ -311,6 +424,7 @@ class AgentSettings(BaseModel):
     max_tokens_per_call: int = Field(default=8192, ge=128, le=8192)
     plan_max_tokens_per_call: int = Field(default=2048, ge=128, le=8192)
     max_tool_rounds: int = Field(default=6, ge=1, le=12)
+    max_work_checkpoints: int = Field(default=DEFAULT_WORK_CHECKPOINTS, ge=0, le=MAX_WORK_CHECKPOINTS)
 
     def tokens_for_step(self, step_id: str) -> int:
         if step_id == "plan":
@@ -606,15 +720,32 @@ class ResearchAgentExecutor:
             "current_stage": {"plan": "Plan", "research": "Work", "review": "Review"}[step_id],
             "saved_work": previous,
         }
+        work_checkpoint_limit = 0
+        saved_checkpoint_count = 0
         if step_id == "research":
+            requested_checkpoint_limit = task.get("work_checkpoint_limit", DEFAULT_WORK_CHECKPOINTS)
+            if type(requested_checkpoint_limit) is not int or not 0 <= requested_checkpoint_limit <= MAX_WORK_CHECKPOINTS:
+                raise AgentDispatchStoppedError("The Work checkpoint allowance is invalid.")
+            work_checkpoint_limit = min(requested_checkpoint_limit, settings.max_work_checkpoints)
             # Read canonical progress only after fresh source validation. The
             # incoming task may predate a saved note or be a copied snapshot.
             with self.app.state.application_store._lock:
                 repository.fence_execution(**lease)
                 current = repository._lease(**lease)
-                progress = next(step for step in current["steps"] if step["id"] == "research").get("progress")
+                work = next(step for step in current["steps"] if step["id"] == "research")
+                progress = work.get("progress")
                 if progress is not None:
                     task_context["saved_progress"] = {key: progress[key] for key in ("note", "saved_at")}
+                checkpoints = work.get("work_checkpoints", [])
+                saved_checkpoint_count = len(checkpoints)
+                if checkpoints:
+                    task_context["work_checkpoints"] = [
+                        {key: checkpoint[key] for key in ("number", "label", "summary", "next_step", "replanned", "saved_at")}
+                        for checkpoint in checkpoints
+                    ]
+                    task_context["next_work_step"] = checkpoints[-1]["next_step"]
+                task_context["work_checkpoint_limit"] = work_checkpoint_limit
+                task_context["remaining_work_checkpoints"] = max(0, work_checkpoint_limit - saved_checkpoint_count)
         if native_step:
             # Work can restart after a question/pause with files already saved.
             # Take canonical metadata under the live lease rather than trusting
@@ -643,6 +774,8 @@ class ResearchAgentExecutor:
         if clarifications:
             task_context["clarifications"] = clarifications
             messages[1]["content"] = json.dumps(task_context, ensure_ascii=False)
+        if step_id == "research":
+            messages.insert(1, _work_checkpoint_message(limit=work_checkpoint_limit, saved_count=saved_checkpoint_count))
         if project_context is not None:
             messages.insert(1, _project_message(project_context))
         if selected_files:
@@ -798,7 +931,17 @@ class ResearchAgentExecutor:
             parsed = _clarification_result(result, task, step_id=step_id)
             if isinstance(parsed, AgentInputRequest):
                 return parsed
-            result = parsed
+            if step_id == "research":
+                with self.app.state.application_store._lock:
+                    repository.fence_execution(**lease)
+                    current = repository._lease(**lease)
+                    work = next(step for step in current["steps"] if step["id"] == "research")
+                    saved_checkpoint_count = len(work.get("work_checkpoints", []))
+            result = _work_checkpoint_result(
+                parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
+            )
+            if isinstance(result, AgentWorkCheckpoint):
+                return result
             if step_id == "research":
                 urls, size = [], 0
                 for source in retrieved:

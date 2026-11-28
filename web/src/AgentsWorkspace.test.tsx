@@ -111,6 +111,28 @@ describe("AgentsWorkspace", () => {
     expect(screen.getAllByLabelText("View saved Work progress")).toHaveLength(1);
   });
 
+  it.each(["paused", "completed"] as const)("shows committed Work checkpoints on a %s Agent", async (status) => {
+    const saved = task({ status, steps: task().steps.map((step) => step.id === "research" ? {
+      ...step, status: status === "completed" ? "completed" : "pending",
+      work_checkpoints: [{
+        number: 1, label: "Subtotal verified", summary: "Saved subtotal: **131.00**.",
+        next_step: "Ask for the approved ceiling.", replanned: true, saved_at: workProgress.saved_at,
+      }],
+    } : step) });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace timezone="UTC" />);
+    const disclosure = await screen.findByLabelText("Work checkpoints");
+    expect(disclosure).toHaveTextContent("1 saved");
+    expect(screen.getByText("Subtotal verified")).not.toBeVisible();
+    fireEvent.click(disclosure);
+    expect(screen.getByText("Subtotal verified")).toBeVisible();
+    expect(screen.getByText("131.00")).toBeVisible();
+    expect(screen.getByText("Next action revised")).toBeVisible();
+    if (status === "completed") expect(screen.queryByText("Proposed next action")).not.toBeInTheDocument();
+    else expect(screen.getByText(/Ask for the approved ceiling/)).toBeVisible();
+  });
+
   it("drops an old Work note when a newer rerun summary arrives before its full detail", async () => {
     const saved = task({ status: "completed", steps: task().steps.map((step) => step.id === "research" ? { ...step, status: "completed", result: "Saved Work result.", progress: workProgress } : step) });
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });

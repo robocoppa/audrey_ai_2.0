@@ -1,6 +1,6 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** In progress, November 27, 2026. Saved task Agents, unified lexical
+**Status:** In progress, November 28, 2026. Saved task Agents, unified lexical
 Search, Project Knowledge, public-page Watches with multiple sources, and ordinary
 and Private Project file Watches are implemented locally. The owner closed the recent
 interactive acceptance work on November 13. Campaigns 1–4 remain closed.
@@ -47,8 +47,9 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Multiple-source Watches.** Follow up to three public pages on one
   schedule and criterion. Each page has its own baseline, result, and saved
   evidence. Tower browser acceptance remains open.
-- [ ] **Adaptive Agents.** Add bounded replanning and finer checkpoints inside
-  Work so a restart can pick up from a committed step.
+- [x] **Adaptive Agents.** Work can save bounded checkpoints and revise its
+  next action as it learns. Resume from the last saved checkpoint after a
+  pause, question or worker restart. Tower acceptance remains open.
 - [ ] **Private Agents.** Run general tasks against explicitly selected Private
   Project files with verified local processing.
 - [ ] **Semantic search.** Add owner-scoped concept matching and support deeper
@@ -261,8 +262,8 @@ remain strict. The UI also discards catalog/detail errors from reads invalidated
 by a newer start/delete operation; genuine current failures still appear.
 
 This slice uses a fixed three-stage workflow and the existing bounded ReAct loop.
-Adaptive multi-step plans, Private agent inputs, and semantic search remain
-implementation work. Existing Private Tax tasks keep
+Private agent inputs and semantic search remain implementation work.
+Existing Private Tax tasks keep
 their current behavior. The remaining sections specify the intended full feature.
 
 The first unified Search slice searches native completed/incomplete user and
@@ -1028,6 +1029,25 @@ External actions such as purchases or messages remain outside the implemented to
 Retained `research` checkpoint IDs keep saved
 Plans/results and Run again compatible while their displayed stage reads Work.
 
+### Resumable Work
+
+For longer tasks, Work can commit a completed chunk, its findings and the
+proposed next action, then continue under the same task. Findings can revise
+that action within the saved objective and source scope. The top-level Plan
+remains available, and Review still checks the finished Work. Short tasks can
+finish Work in one pass.
+
+The existing SQLite task record saves each checkpoint together with its
+operation receipts. Resume reads those checkpoints and current file versions
+before calling the local model. A worker restart can repeat an uncommitted
+chunk. A finished task's **Run again** starts fresh Work and Review with the
+same Plan. Unfinished reruns preserve their checkpoints. The Work view shows
+the saved checkpoints and marks a revised next action.
+
+`agent_tasks.max_work_checkpoints` defaults to three. The supported range is
+zero to five per Work stage. The existing operation and active-time limits
+cover all passes. See the [interactive restart check](../../tests/manual/agent-workspace/README.md#resuming-an-agent-from-a-work-checkpoint).
+
 The focused [installed smoke](../reference/live-smoke-testing.md#installed-knowledge-agent-smoke)
 uses a separate ASGI application and temporary canonical data, plus the real task
 runtime/executor with mocked verified local-Qwen replies and no web tools. Its seven
@@ -1366,7 +1386,7 @@ decision; then schedule a weekly check of a selected public release page.
 
 | Area | Already present | Work required |
 | --- | --- | --- |
-| Native runs | Saved agent objectives, three-stage plans/checkpoints, recent activity, Plan/Work questions, native local calculations, a saved Work draft, owned downloadable files, leases and restart dispatch | Adaptive steps and execution replay within a step |
+| Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
 | Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
 | Private tasks | Leases, revisions, source/model pins, budgets and committed-result delivery for Private tax reviews | General agent contracts and adapters; existing Private recovery currently pauses work |
 | Search | Local lexical API/sidebar, canonical reader and workspace links, exact message focus, bounded projection, approved notes and Project report filters | Semantic candidates and expanded native previews for retained text |

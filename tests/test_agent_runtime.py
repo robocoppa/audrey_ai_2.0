@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
 
@@ -330,6 +330,113 @@ async def test_lost_checkpoint_acknowledgement_does_not_repeat_committed_work(st
     await runtime.run_once()
     assert seen == ["plan", "research", "review"]
     assert (await _get(state, task))["status"] == "completed"
+
+
+async def test_work_checkpoint_acknowledgement_loss_recovers_after_restart_and_question(state, monkeypatch):
+    task = await _create(state)
+    commit = state.store.agents.commit_work_checkpoint
+    chunk = AgentWorkCheckpoint("Outline complete", "Saved the outline", "Write the message", replanned=True)
+    seen = []
+
+    async def committed_then_disconnected(**kwargs):
+        await commit(**kwargs)
+        raise RuntimeError("Simulated lost checkpoint acknowledgement")
+
+    async def execute(current, step_id):
+        seen.append(step_id)
+        if step_id != "research":
+            return f"Saved {step_id}"
+        assert current["work_checkpoint_limit"] == 1
+        checkpoints = current["steps"][1].get("work_checkpoints", [])
+        if not checkpoints:
+            return chunk
+        assert [(entry["label"], entry["next_step"], entry["replanned"]) for entry in checkpoints] == [
+            (chunk.label, chunk.next_step, True),
+        ]
+        if not current.get("input_requests"):
+            return AgentInputRequest("What is the required subject line?")
+        assert current["input_requests"][0]["answer"] == "Welcome"
+        return "Finished Work"
+
+    monkeypatch.setattr(state.store.agents, "commit_work_checkpoint", committed_then_disconnected)
+    assert await _runtime(state, execute, max_work_checkpoints=1).run_once()
+    assert (await _get(state, task))["status"] == "queued"
+    state.store.close()
+    state.store = ApplicationStore(state.path)
+    state.store.agents._clock = state.clock
+    runtime = _runtime(state, execute, max_work_checkpoints=1)
+    assert await runtime.run_once()
+    waiting = await _get(state, task)
+    assert waiting["status"] == "waiting_for_input"
+    assert waiting["steps"][1]["work_checkpoints"][0]["summary"] == chunk.summary
+    assert "operation_id" not in waiting["steps"][1]["work_checkpoints"][0]
+    await state.store.agents.answer_input(
+        user_id=state.owner.user_id, task_id=task["id"], request_id=waiting["input_requests"][0]["id"],
+        expected_revision=waiting["revision"], answer="Welcome",
+    )
+    assert await runtime.run_once()
+    saved = await _get(state, task)
+    assert seen == ["plan", "research", "research", "research", "review"]
+    assert saved["status"] == "completed" and saved["result"] == "Saved review"
+    assert saved["steps"][0]["result"] == "Saved plan" and saved["steps"][1]["result"] == "Finished Work"
+    assert len(saved["steps"][1]["work_checkpoints"]) == 1
+    operations = state.store._conn.execute(
+        "SELECT operations FROM app_agent_tasks WHERE task_id=?", (task["id"],),
+    ).fetchone()[0]
+    assert operations == 5
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+async def test_work_checkpoint_limit_stops_unfinished_work_without_completing_it(state, limit):
+    task = await _create(state)
+    seen = []
+
+    async def execute(current, step_id):
+        seen.append(step_id)
+        if step_id == "plan":
+            return "Saved plan"
+        assert current["work_checkpoint_limit"] == limit
+        return AgentWorkCheckpoint("Outline complete", "Saved the outline", "Write the message")
+
+    runtime = _runtime(state, execute, max_work_checkpoints=limit)
+    assert await runtime.run_once() and not await runtime.run_once()
+    saved = await _get(state, task)
+    assert seen == ["plan", *(["research"] * (limit + 1))]
+    assert saved["status"] == "failed" and saved["attempts"] == 1 and saved["result"] == ""
+    assert saved["error"] == "Work reached its checkpoint limit before finishing."
+    assert len(saved["steps"][1].get("work_checkpoints", [])) == limit
+
+
+@pytest.mark.parametrize("step_that_returns_checkpoint", ["plan", "review"])
+async def test_checkpoint_results_are_rejected_outside_work(state, step_that_returns_checkpoint):
+    task = await _create(state)
+
+    async def execute(_current, step_id):
+        if step_id == step_that_returns_checkpoint:
+            return AgentWorkCheckpoint("Outline complete", "Saved the outline", "Write the message")
+        return f"Saved {step_id}"
+
+    assert await _runtime(state, execute).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "failed" and saved["error"] == "Only Work can save a checkpoint."
+    assert all(not step.get("work_checkpoints") for step in saved["steps"])
+
+
+async def test_pause_during_work_preserves_the_last_checkpoint_and_fences_the_next(state):
+    task = await _create(state)
+
+    async def execute(current, step_id):
+        if step_id == "plan":
+            return "Saved plan"
+        if not current["steps"][1].get("work_checkpoints"):
+            return AgentWorkCheckpoint("Outline complete", "Saved the outline", "Write the message")
+        await _control(state, task, "pause")
+        return AgentWorkCheckpoint("Revoked late result", "Late text", "Continue late work")
+
+    assert await _runtime(state, execute).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "paused"
+    assert [entry["label"] for entry in saved["steps"][1]["work_checkpoints"]] == ["Outline complete"]
 
 
 async def test_lost_completion_acknowledgement_preserves_the_completed_result(state, monkeypatch):

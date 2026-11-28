@@ -103,6 +103,8 @@ agent_tasks:
   # A saved Plan is concise and reused when the same agent runs again.
   plan_max_tokens_per_call: 2048
   max_tool_rounds: 6
+  # Saved boundaries inside Work. Set to 0 for a single Work pass.
+  max_work_checkpoints: 3
 
 # Explicitly created public-page watches. Saving a definition schedules its first
 # future check; Run now is separate. All model comparison stays local.

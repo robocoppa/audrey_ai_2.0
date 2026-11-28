@@ -573,6 +573,15 @@ export interface AgentWorkProgress {
   saved_at: string;
 }
 
+export interface AgentWorkCheckpoint {
+  number: number;
+  label: string;
+  summary: string;
+  next_step: string;
+  replanned: boolean;
+  saved_at: string;
+}
+
 export interface AgentTask {
   title?: string;
   summary?: boolean;
@@ -588,6 +597,7 @@ export interface AgentTask {
     status: "pending" | "running" | "completed";
     result: string;
     progress?: AgentWorkProgress;
+    work_checkpoints?: AgentWorkCheckpoint[];
   }>;
   result: string;
   error: string;
@@ -684,9 +694,23 @@ function utcProgressTime(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.getUTCFullYear() >= 1 && date.toISOString().slice(0, 19) === value.slice(0, 19);
 }
 
+function checkpointText(value: unknown, bytes: number): value is string {
+  return typeof value === "string" && Boolean(value.trim()) && new TextEncoder().encode(value).byteLength <= bytes;
+}
+
 function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (Array.isArray(task?.steps)) {
     task = { ...task, steps: task.steps.map((step) => {
+      const checkpoints = step?.work_checkpoints;
+      if (checkpoints !== undefined && (
+        task.summary === true || step.id !== "research" || !Array.isArray(checkpoints)
+        || checkpoints.length < 1 || checkpoints.length > 5 || checkpoints.some((entry, index) => (
+          !entry || typeof entry !== "object" || Object.keys(entry).length !== 6 || entry.number !== index + 1
+          || !checkpointText(entry.label, 120) || !checkpointText(entry.summary, 1600)
+          || !checkpointText(entry.next_step, 400) || typeof entry.replanned !== "boolean"
+          || !utcProgressTime(entry.saved_at)
+        ))
+      )) throw new ApiError(502, "The saved Work checkpoints could not be read. Refresh this agent.");
       if (step?.progress === undefined) return step;
       const progress = step.progress;
       if (task.summary === true || step.id !== "research" || !progress || typeof progress !== "object"

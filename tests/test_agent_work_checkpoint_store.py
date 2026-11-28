@@ -1,0 +1,258 @@
+"""Bounded adaptive Work state uses the canonical task and existing lease fences."""
+
+import asyncio
+import json
+import sqlite3
+
+import pytest
+from test_agent_store import _create, _lease, _step
+from test_agent_store import state as state
+
+from audrey.app_state import ApplicationStore
+from audrey.app_state.agents import (
+    AgentTaskAccessError,
+    AgentTaskConflictError,
+    AgentTaskContextError,
+    AgentTaskError,
+)
+
+
+async def _work(state, **changes):
+    await _create(state, **changes)
+    task = await state.store.agents.claim()
+    task = await _step(state, task, "plan", result="The original saved Plan.")
+    operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    return task, operation
+
+
+async def _commit(state, task, operation, **changes):
+    values = dict(**_lease(task), operation_id=operation, label="Source comparison",
+                  summary="Compared the inspected public sources; two gaps remain.",
+                  next_step="Resolve the two gaps and prepare the result.")
+    values.update(changes)
+    return await state.store.agents.commit_work_checkpoint(**values)
+
+
+async def _get(state, task):
+    return await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+
+
+async def _act(state, task, action):
+    current = await _get(state, task)
+    return await state.store.agents.control(user_id=state.owner.user_id, task_id=task["id"],
+        expected_revision=current["revision"], action=action)
+
+
+async def test_checkpoint_commits_work_receipts_atomically_without_completing_stage_or_publishing_result(state):
+    task, operation = await _work(state)
+    second_operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    progress = await state.store.agents.save_work_progress(**_lease(task), note="A separate generated draft.")
+    before = await _get(state, task)
+    saved = await _commit(state, task, operation, replanned=True)
+    checkpoint = saved["steps"][1]["work_checkpoints"][0]
+    assert checkpoint == {"number": 1, "label": "Source comparison",
+        "summary": "Compared the inspected public sources; two gaps remain.",
+        "next_step": "Resolve the two gaps and prepare the result.", "replanned": True,
+        "saved_at": state.clock().isoformat(), "operation_id": operation}
+    assert saved["status"] == "running" and saved["current_step"] == "research"
+    assert saved["steps"][0] == task["steps"][0]
+    assert saved["steps"][1]["status"] == "running" and saved["steps"][1]["result"] == ""
+    assert saved["steps"][1]["progress"] == progress and saved["result"] == ""
+    assert saved["revision"] == before["revision"] + 1 and saved["operations"] == 3
+    receipts = state.store._conn.execute(
+        "SELECT operation_id,status FROM app_agent_operations WHERE step_id='research'",
+    ).fetchall()
+    assert {tuple(row) for row in receipts} == {(operation, "committed"), (second_operation, "committed")}
+    stages = [tuple(row) for row in state.store._conn.execute(
+        "SELECT stage,state FROM app_agent_events WHERE kind='stage' ORDER BY seq",
+    )]
+    assert stages == [("plan", "completed"), ("research", "started")]
+    with pytest.raises(AgentTaskConflictError):
+        await state.store.agents.checkpoint(**_lease(saved), step_id="research", result="No fresh final reservation.")
+    final_operation = await state.store.agents.reserve_operation(**_lease(saved), step_id="research")
+    completed = await state.store.agents.checkpoint(**_lease(saved), step_id="research", result="The final Work result.")
+    assert final_operation != operation and completed["steps"][1]["work_checkpoints"] == [checkpoint]
+    assert [tuple(row) for row in state.store._conn.execute(
+        "SELECT stage,state FROM app_agent_events WHERE kind='stage' ORDER BY seq",
+    )] == [("plan", "completed"), ("research", "completed")]
+
+
+async def test_public_details_strip_receipts_and_summary_paths_omit_checkpoint_bodies(state):
+    task, operation = await _work(state)
+    saved = await _commit(state, task, operation)
+    public = await _get(state, task)
+    checkpoint = public["steps"][1]["work_checkpoints"][0]
+    assert "operation_id" not in checkpoint and "operation_id" in saved["steps"][1]["work_checkpoints"][0]
+    assert "work_checkpoints" not in public["steps"][0] and "work_checkpoints" not in public["steps"][2]
+    assert operation not in repr(public)
+    full_list = await state.store.agents.list(user_id=state.owner.user_id)
+    assert full_list == [public]
+    summaries = await state.store.agents.list(user_id=state.owner.user_id, summary=True)
+    assert "work_checkpoints" not in repr(summaries) and checkpoint["summary"] not in repr(summaries)
+    assert "work_checkpoints" not in repr(state.store.agents.response_snapshot(user_id=state.owner.user_id, tasks=summaries))
+    assert state.store.agents.response_snapshot(user_id=state.owner.user_id, tasks=[public]) == [public]
+
+
+async def test_identical_operation_retry_is_idempotent_but_changed_payload_or_other_committed_operation_is_rejected(state):
+    task, operation = await _work(state)
+    other = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    first, second = await asyncio.gather(_commit(state, task, operation), _commit(state, task, operation))
+    assert first == second and len(first["steps"][1]["work_checkpoints"]) == 1
+    row = dict(state.store._conn.execute("SELECT * FROM app_agent_tasks").fetchone())
+    state.clock.advance(1)
+    repeated = await _commit(state, task, operation, max_checkpoints=0)
+    assert repeated["steps"][1]["work_checkpoints"] == first["steps"][1]["work_checkpoints"]
+    assert dict(state.store._conn.execute("SELECT * FROM app_agent_tasks").fetchone()) == row
+    with pytest.raises(AgentTaskConflictError, match="already committed"):
+        await _commit(state, task, operation, summary="A different result for the same operation.")
+    with pytest.raises(AgentTaskConflictError, match="new Work operation"):
+        await _commit(state, task, other)
+
+
+async def test_checkpoint_history_is_ordered_and_respects_current_configured_cap(state):
+    task, operation = await _work(state)
+    for number in range(1, 4):
+        if number > 1:
+            operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+        task = await _commit(state, task, operation, label=f"Checkpoint {number}", replanned=number == 2)
+    checkpoints = task["steps"][1]["work_checkpoints"]
+    assert [item["number"] for item in checkpoints] == [1, 2, 3]
+    assert [item["replanned"] for item in checkpoints] == [False, True, False]
+    operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    for cap in (0, 2, 3):
+        with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+            await _commit(state, task, operation, max_checkpoints=cap)
+    task = await _commit(state, task, operation, max_checkpoints=5)
+    assert len(task["steps"][1]["work_checkpoints"]) == 4
+    operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    task = await _commit(state, task, operation, max_checkpoints=5)
+    assert len(task["steps"][1]["work_checkpoints"]) == 5
+    operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+        await _commit(state, task, operation, max_checkpoints=5)
+
+
+@pytest.mark.parametrize("changes", [
+    {"label": ""}, {"label": "é" * 61}, {"summary": " "}, {"summary": "é" * 801},
+    {"next_step": ""}, {"next_step": "é" * 201}, {"summary": "\ud800"}, {"operation_id": ""},
+    {"replanned": 1}, {"replanned": None}, {"replanned": "false"},
+    {"max_checkpoints": -1}, {"max_checkpoints": 6}, {"max_checkpoints": True}, {"max_checkpoints": 2.0},
+])
+async def test_checkpoint_payload_is_nonempty_bounded_utf8_and_strictly_typed(state, changes):
+    task, operation = await _work(state)
+    before = await _get(state, task)
+    with pytest.raises(AgentTaskError):
+        await _commit(state, task, operation, **changes)
+    assert await _get(state, task) == before
+
+
+async def test_checkpoint_accepts_exact_utf8_boundaries_and_keeps_operation_internal(state):
+    task, operation = await _work(state)
+    task = await _commit(state, task, operation, label="é" * 60, summary="é" * 800, next_step="é" * 200)
+    value = task["steps"][1]["work_checkpoints"][0]
+    assert [len(value[key].encode()) for key in ("label", "summary", "next_step")] == [120, 1600, 400]
+
+
+async def test_checkpoint_requires_active_work_and_a_reserved_identity_from_same_task_fence_and_stage(state):
+    await _create(state)
+    task = await state.store.agents.claim()
+    plan_operation = await state.store.agents.reserve_operation(**_lease(task), step_id="plan")
+    with pytest.raises(AgentTaskConflictError, match="active Work"):
+        await _commit(state, task, plan_operation)
+    task = await state.store.agents.checkpoint(**_lease(task), step_id="plan", result="Saved Plan.")
+    with pytest.raises(AgentTaskConflictError):
+        await _commit(state, task, plan_operation)
+    with pytest.raises(AgentTaskConflictError):
+        await _commit(state, task, "foreign-operation")
+    work_operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
+    task = await state.store.agents.checkpoint(**_lease(task), step_id="research", result="Saved Work.")
+    with pytest.raises(AgentTaskConflictError, match="active Work"):
+        await _commit(state, task, work_operation)
+
+
+async def test_committed_checkpoints_survive_actual_reopen_pause_question_and_unfinished_rerun_then_clear_after_completion(state):
+    task, operation = await _work(state)
+    saved = await _commit(state, task, operation)
+    checkpoints = saved["steps"][1]["work_checkpoints"]
+    await _act(state, task, "pause")
+    second = ApplicationStore(state.store.path)
+    second.agents._clock = state.clock
+    try:
+        paused = await second.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+        assert paused["steps"][1]["work_checkpoints"][0]["summary"] == checkpoints[0]["summary"]
+        await second.agents.control(user_id=state.owner.user_id, task_id=task["id"], expected_revision=paused["revision"], action="resume")
+        task = await second.agents.claim()
+        assert task["steps"][1]["work_checkpoints"] == checkpoints
+        waiting = await second.agents.request_input(**_lease(task), step_id="research", question="Which date range is required?")
+        await second.agents.answer_input(user_id=state.owner.user_id, task_id=task["id"],
+            expected_revision=waiting["revision"], request_id=waiting["input_requests"][0]["id"], answer="Use 2026.")
+        task = await second.agents.claim()
+        failed = await second.agents.fail(**_lease(task), error="Interrupted during unfinished Work.")
+        await second.agents.control(user_id=state.owner.user_id, task_id=task["id"], expected_revision=failed["revision"], action="rerun")
+        task = await second.agents.claim()
+        assert task["steps"][1]["work_checkpoints"] == checkpoints and task["current_step"] == "research"
+        for stage in ("research", "review"):
+            await second.agents.reserve_operation(**_lease(task), step_id=stage)
+            task = await second.agents.checkpoint(**_lease(task), step_id=stage, result=f"Saved {stage} result.")
+        finished = await second.agents.complete(**_lease(task), result="Final result.")
+        assert finished["steps"][1]["work_checkpoints"][0]["label"] == checkpoints[0]["label"]
+        queued = await second.agents.control(user_id=state.owner.user_id, task_id=task["id"], expected_revision=finished["revision"], action="rerun")
+        assert queued["steps"][0] == finished["steps"][0]
+        assert "work_checkpoints" not in queued["steps"][1]
+    finally:
+        second.close()
+
+
+@pytest.mark.parametrize("revocation", ["pause", "purge", "expired", "context", "file_inputs"])
+async def test_checkpoint_publication_and_identical_retries_recheck_live_authority(state, revocation):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Work context", instructions="Use public sources.")
+    task, operation = await _work(state, project_id=project.project_id)
+    await _commit(state, task, operation)
+    if revocation == "pause":
+        await _act(state, task, "pause")
+    elif revocation == "purge":
+        await state.store.purge_local_user_data(user_id=state.owner.user_id)
+    elif revocation == "expired":
+        state.clock.advance(61)
+    elif revocation == "context":
+        await state.store.projects.update(user_id=state.owner.user_id, project_id=project.project_id, instructions="A changed source scope.")
+    else:
+        def revoked(_record):
+            raise AgentTaskContextError("Selected files changed.")
+        state.store.agents._fence_file_inputs = revoked
+    with pytest.raises(AgentTaskAccessError if revocation == "purge" else AgentTaskConflictError):
+        await _commit(state, task, operation)
+
+
+async def test_checkpoint_active_time_and_saved_step_allowances_roll_back_receipts_and_metadata(state):
+    task, operation = await _work(state)
+    with state.store._lock, state.store._conn:
+        row = state.store._conn.execute("SELECT steps_json FROM app_agent_tasks").fetchone()
+        steps = json.loads(row[0])
+        steps[1]["bounded_existing_metadata"] = "x" * 198900
+        encoded = json.dumps(steps, ensure_ascii=False)
+        assert len(encoded.encode()) < 200000
+        state.store._conn.execute("UPDATE app_agent_tasks SET steps_json=?", (encoded,))
+    before = state.store._conn.execute("SELECT steps_json FROM app_agent_tasks").fetchone()[0]
+    with pytest.raises(AgentTaskError, match="saved step storage"):
+        await _commit(state, task, operation, summary="s" * 1600, next_step="n" * 400)
+    assert state.store._conn.execute("SELECT steps_json FROM app_agent_tasks").fetchone()[0] == before
+    assert state.store._conn.execute("SELECT status FROM app_agent_operations WHERE operation_id=?", (operation,)).fetchone()[0] == "reserved"
+    with state.store._lock, state.store._conn:
+        state.store._conn.execute("UPDATE app_agent_tasks SET active_seconds=1800")
+    with pytest.raises(AgentTaskError, match="active execution allowance"):
+        await _commit(state, task, operation)
+
+
+async def test_checkpoint_write_failure_rolls_back_operation_publication_and_keeps_stage_event_active(state):
+    task, operation = await _work(state)
+    before = await _get(state, task)
+    with state.store._lock, state.store._conn:
+        state.store._conn.execute("CREATE TRIGGER reject_checkpoint BEFORE UPDATE ON app_agent_tasks "
+                                 "BEGIN SELECT RAISE(ABORT,'simulated task save failure'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        await _commit(state, task, operation)
+    assert await _get(state, task) == before
+    assert state.store._conn.execute("SELECT status FROM app_agent_operations WHERE operation_id=?", (operation,)).fetchone()[0] == "reserved"
+    assert state.store._conn.execute("SELECT state FROM app_agent_events WHERE stage='research' AND kind='stage'").fetchone()[0] == "started"
+    assert not state.store._conn.in_transaction

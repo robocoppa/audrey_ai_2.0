@@ -981,6 +981,8 @@ function AgentStepProgress({ step, timestamp }: { step: AgentTask["steps"][numbe
   const saved = step.id === "plan" ? "plan" : step.id === "research" ? "work" : "review";
   const progress = <><span className="agents-step-mark" aria-hidden="true">{step.status === "completed" ? "✓" : step.status === "running" ? "●" : "○"}</span><strong>{label}</strong><span className="agents-step-status">{status}</span></>;
   const workingDraft = step.id === "research" ? step.progress : undefined;
+  const checkpoints = step.id === "research" ? (step.work_checkpoints ?? []) : [];
+  const lastCheckpoint = checkpoints.at(-1);
   return <li className={`agents-step agents-step-${step.status}`}>
     {step.result ? <details className="agents-step-details">
       <summary className="agents-step-summary" aria-label={`View saved ${saved}`} aria-description={`${label} · ${status}`}>{progress}<span className="agents-step-save-action">View</span></summary>
@@ -989,6 +991,22 @@ function AgentStepProgress({ step, timestamp }: { step: AgentTask["steps"][numbe
     {workingDraft ? <details className="agents-work-progress">
       <summary aria-label="View saved Work progress"><span>Saved progress</span><time dateTime={workingDraft.saved_at} title={workingDraft.saved_at}>{timestamp(workingDraft.saved_at)}</time></summary>
       <div className="agents-step-saved-text"><p className="agents-work-progress-caption">Unverified working draft</p><AgentMarkdown text={workingDraft.note} /></div>
+    </details> : null}
+    {lastCheckpoint ? <details className="agents-work-progress">
+      <summary aria-label="Work checkpoints"><span>Work checkpoints</span><small>{checkpoints.length} saved</small></summary>
+      <div className="agents-step-saved-text">
+        <ol className="agents-work-checkpoints">
+          {checkpoints.map(({ number, label, summary, replanned, saved_at }) => <li key={number}>
+            <div className="agents-work-checkpoint-header">
+              <strong>{label}</strong>
+              <time dateTime={saved_at} title={saved_at}>{timestamp(saved_at)}</time>
+              {replanned ? <span>Next action revised</span> : null}
+            </div>
+            <AgentMarkdown text={summary} />
+          </li>)}
+        </ol>
+        {step.status !== "completed" ? <p className="agents-work-checkpoint-next"><strong>Proposed next action</strong> {lastCheckpoint.next_step}</p> : null}
+      </div>
     </details> : null}
   </li>;
 }

@@ -403,6 +403,7 @@ async def lifespan(app: FastAPI):
         lease_seconds=saved_agent_settings.lease_seconds,
         max_attempts=saved_agent_settings.max_attempts,
         step_timeout_seconds=saved_agent_settings.step_timeout_seconds,
+        max_work_checkpoints=saved_agent_settings.max_work_checkpoints,
     )
     app.state.agent_runtime = agent_runtime
 

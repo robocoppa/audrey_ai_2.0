@@ -364,6 +364,25 @@ describe("saved agent task requests", () => {
   const progress = { note: "**Supply count:** six rows.", saved_at: "2026-11-16T20:01:00.123456+00:00" };
   const work = { id: "research", label: "Work", status: "pending", result: "" };
 
+  it("reads ordered Work checkpoints without accepting operation receipts or summary bodies", async () => {
+    const entry = { number: 1, label: "Subtotal", summary: "Verified 131.00", next_step: "Ask for the ceiling",
+      replanned: false, saved_at: progress.saved_at };
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ steps: [{ ...work, work_checkpoints: [entry] }] }));
+    expect((await getAgentTask("owned")).steps[0].work_checkpoints).toEqual([entry]);
+    for (const step of [
+      { ...work, work_checkpoints: [{ ...entry, number: 2 }] },
+      { ...work, work_checkpoints: [{ ...entry, operation_id: "receipt" }] },
+      { ...work, id: "plan", work_checkpoints: [entry] },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ steps: [step] }));
+      await expect(getAgentTask("owned")).rejects.toThrow("The saved Work checkpoints could not be read.");
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ summary: true, steps: [{ ...work, work_checkpoints: [entry] }] }] }));
+    await expect(listAgentTasks()).rejects.toThrow("The saved Work checkpoints could not be read.");
+  });
+
   it("reads saved Work progress on full task responses while leaving summaries and old payloads note-free", async () => {
     const full = { id: "agent-owned", steps: [{ ...work, progress }] };
     const summary = { id: full.id, summary: true, steps: [work] };

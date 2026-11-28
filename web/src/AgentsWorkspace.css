@@ -211,11 +211,16 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-step-saved-text { margin: var(--space-2) 0 0.65rem; padding: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--surface-overlay) 40%, transparent); }
 .agents-work-progress { margin-left: 1.55rem; }
 .agents-work-progress > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; padding-block: 0.2rem; color: var(--accent); cursor: pointer; font-size: var(--font-size-xs); line-height: 1.6; }
-.agents-work-progress > summary time, .agents-work-progress-caption { color: var(--muted); font-size: 0.68rem; }
+.agents-work-progress > summary :is(time, small), .agents-work-progress-caption { color: var(--muted); font-size: 0.68rem; }
 .agents-work-progress > summary > span::after { display: inline-block; margin-left: var(--space-1); content: "›"; }
 .agents-work-progress[open] > summary > span::after { transform: rotate(90deg); }
 .agents-work-progress > summary:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); border-radius: 0.3rem; }
 .agents-work-progress-caption { margin: 0 0 0.4rem; }
+.agents-work-checkpoints { display: grid; gap: var(--space-2); padding-inline-start: var(--space-4); margin: 0; }
+.agents-work-checkpoints > li { min-width: 0; overflow-wrap: anywhere; }
+.agents-work-checkpoint-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.agents-work-checkpoint-header > :is(time, span) { color: var(--muted); font-size: var(--font-size-xs); }
+.agents-work-checkpoint-next { margin: var(--space-2) 0 0; color: var(--text-soft); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .agents-result { min-width: 0; max-width: 50rem; margin: var(--space-6) auto 0; padding-top: var(--space-4); border-top: 1px solid var(--border); }
 .agents-result > .message-label { margin: 0 0 var(--space-3); }
 .agents-result-body { min-width: 0; color: var(--text); line-height: 1.7; }

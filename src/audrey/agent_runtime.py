@@ -14,12 +14,18 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 
-from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest
+from audrey.agent_dispatch import (
+    DEFAULT_WORK_CHECKPOINTS,
+    MAX_WORK_CHECKPOINTS,
+    AgentDispatchStoppedError,
+    AgentInputRequest,
+    AgentWorkCheckpoint,
+)
 from audrey.app_state.agents import AgentTaskContextError, AgentTaskError
 
 logger = logging.getLogger(__name__)
 
-AgentExecutor = Callable[[dict[str, Any], str], Awaitable[str | AgentInputRequest]]
+AgentExecutor = Callable[[dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint]]
 _STEP_IDS = ("plan", "research", "review")
 
 
@@ -46,6 +52,7 @@ class AgentRuntime:
         max_attempts: int = 6,
         step_timeout_seconds: float = 600,
         max_output_chars: int = 64000,
+        max_work_checkpoints: int = DEFAULT_WORK_CHECKPOINTS,
     ) -> None:
         if not math.isfinite(poll_seconds) or not 0 < poll_seconds <= 60:
             raise ValueError("Invalid agent polling interval.")
@@ -57,10 +64,13 @@ class AgentRuntime:
             raise ValueError("Invalid agent step timeout.")
         if type(max_output_chars) is not int or not 1 <= max_output_chars <= 64000:
             raise ValueError("Invalid agent output limit.")
+        if type(max_work_checkpoints) is not int or not 0 <= max_work_checkpoints <= MAX_WORK_CHECKPOINTS:
+            raise ValueError("Invalid agent Work checkpoint limit.")
         self.repository, self.executor = repository, executor
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.max_attempts = max_attempts
         self.step_timeout_seconds, self.max_output_chars = step_timeout_seconds, max_output_chars
+        self.max_work_checkpoints = max_work_checkpoints
         self._wake = asyncio.Event()
         self._run_lock = asyncio.Lock()
         self._worker: asyncio.Task[None] | None = None
@@ -167,15 +177,48 @@ class AgentRuntime:
             step = next(step for step in task["steps"] if step["id"] == step_id)
             if step["status"] == "completed":
                 continue
+            saved = await self._execute_step(task, step_id=step_id, lease=lease)
+            if saved is None:
+                return
+            task = saved
+        final = next(step["result"] for step in task["steps"] if step["id"] == "review")
+        await self.repository.complete(**lease, result=final)
+
+    async def _execute_step(self, task: dict, *, step_id: str, lease: dict) -> dict | None:
+        loop = asyncio.get_running_loop()
+        # Work checkpoints share this stage's deadline within the claim.
+        deadline = None
+        while True:
+            if deadline is not None and loop.time() >= deadline:
+                raise _RejectedStepError("Agent step exceeded its time limit.")
             # Reserve before model/tool dispatch; unknown crash outcomes retain
-            # their cumulative charge even when this step must be repeated.
+            # their charge even when only the uncommitted segment is repeated.
             operation_id = await self.repository.reserve_operation(**lease, step_id=step_id)
             execution_task = {**task, "operation_id": operation_id, "current_step": step_id}
+            if step_id == "research":
+                execution_task["work_checkpoint_limit"] = self.max_work_checkpoints
+            if deadline is None:
+                deadline = loop.time() + self.step_timeout_seconds
             try:
-                async with asyncio.timeout(self.step_timeout_seconds):
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                async with asyncio.timeout_at(deadline):
                     result = await self.executor(execution_task, step_id)
+                if loop.time() >= deadline:
+                    raise TimeoutError
             except TimeoutError:
                 raise _RejectedStepError("Agent step exceeded its time limit.") from None
+            if isinstance(result, AgentWorkCheckpoint):
+                if step_id != "research":
+                    raise _RejectedStepError("Only Work can save a checkpoint.")
+                step = next(step for step in task["steps"] if step["id"] == "research")
+                if len(step.get("work_checkpoints", [])) >= self.max_work_checkpoints:
+                    raise _RejectedStepError("Work reached its checkpoint limit before finishing.")
+                task = await self.repository.commit_work_checkpoint(
+                    **lease, operation_id=operation_id, label=result.label, summary=result.summary,
+                    next_step=result.next_step, replanned=result.replanned, max_checkpoints=self.max_work_checkpoints,
+                )
+                continue
             if isinstance(result, AgentInputRequest):
                 if step_id not in {"plan", "research"}:
                     raise _RejectedStepError("Only Plan and Work can request user input.")
@@ -185,9 +228,7 @@ class AgentRuntime:
                 raise _RejectedStepError("Agent step did not produce a usable result.")
             if len(result) > self.max_output_chars or len(result.encode("utf-8")) > 64000:
                 raise _RejectedStepError("Agent step exceeded its output limit.")
-            task = await self.repository.checkpoint(**lease, step_id=step_id, result=result)
-        final = next(step["result"] for step in task["steps"] if step["id"] == "review")
-        await self.repository.complete(**lease, result=final)
+            return await self.repository.checkpoint(**lease, step_id=step_id, result=result)
 
     @staticmethod
     def _failure(error: BaseException) -> tuple[str, bool]:

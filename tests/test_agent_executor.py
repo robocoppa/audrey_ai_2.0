@@ -455,6 +455,9 @@ async def test_every_step_uses_only_local_qwen_and_only_research_has_public_tool
     )
     if step_id in {"research", "review"}:
         assert supplied.pop("current_output_files") == []
+    if step_id == "research":
+        assert supplied.pop("work_checkpoint_limit") == 3
+        assert supplied.pop("remaining_work_checkpoints") == 3
     assert supplied == {
         "objective": task["objective"],
         "current_stage": {"plan": "Plan", "research": "Work", "review": "Review"}[step_id],

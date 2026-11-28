@@ -8,6 +8,12 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+DEFAULT_WORK_CHECKPOINTS = 3
+MAX_WORK_CHECKPOINTS = 5
+WORK_CHECKPOINT_LABEL_BYTES = 120
+WORK_CHECKPOINT_SUMMARY_BYTES = 1600
+WORK_CHECKPOINT_NEXT_STEP_BYTES = 400
+
 
 class AgentDispatchStoppedError(RuntimeError):
     """The saved attempt no longer authorizes content dispatch."""
@@ -18,6 +24,16 @@ class AgentInputRequest:
     """A Plan or Work result requiring a saved answer before that stage continues."""
 
     question: str
+
+
+@dataclass(frozen=True, slots=True)
+class AgentWorkCheckpoint:
+    """A completed Work segment and the proposed next action."""
+
+    label: str
+    summary: str
+    next_step: str
+    replanned: bool = False
 
 
 @dataclass

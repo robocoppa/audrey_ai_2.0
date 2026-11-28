@@ -17,6 +17,13 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from audrey.agent_dispatch import (
+    DEFAULT_WORK_CHECKPOINTS,
+    MAX_WORK_CHECKPOINTS,
+    WORK_CHECKPOINT_LABEL_BYTES,
+    WORK_CHECKPOINT_NEXT_STEP_BYTES,
+    WORK_CHECKPOINT_SUMMARY_BYTES,
+)
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
     AgentProjectAccessError,
@@ -239,7 +246,11 @@ class AgentsRepository:
                 item["answer"] is None for item in record["input_requests"]
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
-                       if key not in {"output_ids", "output_history_unknown"}} for step in record["steps"]],
+                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints"}}
+                      | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
+                                               for checkpoint in step["work_checkpoints"]]}
+                         if step["id"] == "research" and step.get("work_checkpoints") else {})
+                      for step in record["steps"]],
             "input_requests": [dict(item) for item in record["input_requests"]],
             "project_context": record["project_context"],
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
@@ -993,6 +1004,65 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
+    async def commit_work_checkpoint(
+        self, *, task_id: str, lease_token: str, fence: int, operation_id: str,
+        label: str, summary: str, next_step: str, replanned: bool = False,
+        max_checkpoints: int = DEFAULT_WORK_CHECKPOINTS,
+    ) -> dict:
+        """Save bounded generated Work state while leaving its stage active.
+
+        The operation identity makes a lost commit acknowledgement retryable.
+        It never grants source access or completes Work; later invocations still
+        acquire fresh reservations under the same cumulative task allowances.
+        """
+        label = _text(label, maximum=WORK_CHECKPOINT_LABEL_BYTES, name="Work checkpoint label")
+        summary = _text(summary, maximum=WORK_CHECKPOINT_SUMMARY_BYTES, name="Work checkpoint summary")
+        next_step = _text(next_step, maximum=WORK_CHECKPOINT_NEXT_STEP_BYTES, name="Work checkpoint next step")
+        operation_id = _text(operation_id, maximum=200, name="Work checkpoint operation")
+        _integer(max_checkpoints, 0, MAX_WORK_CHECKPOINTS)
+        if type(replanned) is not bool:
+            raise AgentTaskError("Invalid Work checkpoint replan state.")
+
+        def work() -> dict:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            if self._internal(record)["current_step"] != "research":
+                raise AgentTaskConflictError("Only the active Work stage can save a checkpoint.")
+            step = next(item for item in record["steps"] if item["id"] == "research")
+            operation = self._conn.execute(
+                "SELECT status FROM app_agent_operations WHERE operation_id=? AND task_id=? "
+                "AND fence=? AND step_id='research'", (operation_id, task_id, fence),
+            ).fetchone()
+            if operation is None:
+                raise AgentTaskConflictError("The Work checkpoint operation changed or expired.")
+            checkpoints = step.get("work_checkpoints", [])
+            value = {"label": label, "summary": summary, "next_step": next_step, "replanned": replanned}
+            previous = next((item for item in checkpoints if item["operation_id"] == operation_id), None)
+            if previous is not None:
+                if all(previous[key] == item for key, item in value.items()) and operation["status"] == "committed":
+                    return self._internal(record)
+                raise AgentTaskConflictError("This Work checkpoint operation was already committed.")
+            if operation["status"] != "reserved":
+                raise AgentTaskConflictError("Reserve a new Work operation before saving another checkpoint.")
+            if len(checkpoints) >= max_checkpoints:
+                raise AgentTaskError("Agent Work checkpoint allowance exhausted.")
+            now = _stamp(self._clock())
+            step["work_checkpoints"] = [*checkpoints, {"number": len(checkpoints) + 1, **value,
+                "saved_at": now, "operation_id": operation_id}]
+            self._conn.execute(
+                "UPDATE app_agent_operations SET status='committed',committed_at=? "
+                "WHERE task_id=? AND fence=? AND step_id='research' AND status='reserved'",
+                (now, task_id, fence),
+            )
+            # Keep the Work stage event and status running. Existing stage
+            # completion handles its terminal outcome after the final result.
+            self._save(record)
+            return self._internal(record)
+
+        return await asyncio.to_thread(self._transaction, work)
+
     async def reserve_title_operation(
         self, *, task_id: str, lease_token: str, fence: int, step_id: str,
     ) -> str | None:
@@ -1222,6 +1292,7 @@ class AgentsRepository:
                             step.update(status="pending", result="", output_ids=[])
                             step.pop("output_history_unknown", None)
                             step.pop("progress", None)
+                            step.pop("work_checkpoints", None)
                 record.update(result="", error="")
                 if not record["title"]:
                     record["title_attempted"] = 0

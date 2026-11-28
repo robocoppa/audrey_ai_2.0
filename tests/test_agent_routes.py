@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
@@ -264,6 +264,51 @@ async def test_http_creation_connects_to_durable_runtime_and_saved_result(agents
     assert summary["summary"] is True and summary["result"] == ""
     assert all(step["result"] == "" for step in summary["steps"])
     assert not await runtime.run_once()
+
+
+async def test_work_checkpoint_survives_a_question_and_stays_out_of_summaries(agents):
+    task = (await _create(agents, objective="Calculate what remains from the approved budget.")).json()
+    url = f"/api/agents/{task['id']}"
+    calls = []
+
+    async def execute(current, stage):
+        calls.append(stage)
+        if stage != "research":
+            return f"Saved {stage}."
+        work = next(step for step in current["steps"] if step["id"] == "research")
+        if not work.get("work_checkpoints"):
+            return AgentWorkCheckpoint("Subtotal verified", "Saved subtotal: 131.00.", "Ask for approved ceiling.", True)
+        if not current["input_requests"]:
+            return AgentInputRequest("What is the approved spending ceiling?")
+        assert work["work_checkpoints"][0]["summary"] == "Saved subtotal: 131.00."
+        assert current["input_requests"][0]["answer"] == "180.00"
+        return "Remaining budget: 49.00."
+
+    runtime = AgentRuntime(agents.store.agents, execute)
+    assert await runtime.run_once()
+    response = await agents.client.get(url)
+    pending = response.json()
+    assert response.status_code == 200 and pending["status"] == "waiting_for_input"
+    saved = pending["steps"][1]["work_checkpoints"]
+    assert len(saved) == 1 and saved[0]["replanned"] is True
+    assert saved[0]["next_step"] == "Ask for approved ceiling."
+    assert "operation_id" not in response.text
+    listing = await agents.client.get("/api/agents")
+    assert "work_checkpoints" not in listing.text and "subtotal" not in listing.text
+    agents.current[0] = agents.owners[1]
+    assert (await agents.client.get(url)).status_code == 404
+    agents.current[0] = agents.owners[0]
+    answered = await agents.client.post(_answer_path(pending), json={
+        "expected_revision": pending["revision"], "answer": "180.00",
+    })
+    assert answered.status_code == 200 and answered.json()["steps"][1]["work_checkpoints"] == saved
+    assert await runtime.run_once()
+    finished = (await agents.client.get(url)).json()
+    assert finished["id"] == task["id"] and finished["status"] == "completed"
+    assert finished["steps"][0]["result"] == "Saved plan."
+    assert finished["steps"][1]["result"] == "Remaining budget: 49.00."
+    assert finished["steps"][1]["work_checkpoints"] == saved
+    assert calls == ["plan", "research", "research", "research", "review"]
 
 
 @pytest.mark.parametrize("failure_step", ["research", "review"])

@@ -317,3 +317,45 @@ times appear automatically. Switch to **Custom interval**, set it to 90 minutes,
 and verify that the times update with 90 minutes between checks. Click
 **Create watch** as soon as the form is ready. Expect **Scheduled** and a
 next check roughly 90 minutes ahead. This check needs no file uploads.
+
+## Resuming an Agent from a Work checkpoint
+
+After syncing, rebuild the backend and UI on **Tower**. Open Audrey on your
+laptop. This check needs local Qwen and uses two prices supplied in the prompt.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+docker compose up -d --build audrey audrey-ui
+```
+
+1. Open **Agents → New agent** and use this prompt.
+
+   > Prepare `purchase-check.md` for 8 bags of soil at $12.50 each and
+   > 4 pairs of gloves at $7.75 each. Plan the work first. In Work, use the
+   > local calculator for the subtotal. I expect it to be under $130, but if
+   > the actual subtotal is $130 or more, revise your next action to get the
+   > approved ceiling from me. Save a resumable Work checkpoint named
+   > “Subtotal verified” with the exact subtotal and next action before
+   > asking. Continue Work from that checkpoint and wait for my answer if
+   > approval is needed. Then calculate the remaining budget and save the
+   > item totals, subtotal, ceiling and remainder in `purchase-check.md`.
+   > Use the provided data and the local calculator.
+
+2. Start the Agent. Wait for **Agent needs your input**. In **Plan and
+   progress**, expand **Work checkpoints**. Expect a saved **Subtotal
+   verified** entry with **$131.00** and a proposed action to ask for the
+   approved spending ceiling. **Next action revised** appears when the model
+   marks the change in action.
+3. While it is waiting, restart `audrey` from the same Tower checkout.
+   Reload the Agent and confirm the checkpoint and pending question are
+   still available.
+
+   ```bash
+   docker compose restart audrey
+   ```
+
+4. Enter `180.00` in the answer box. The same Agent should finish Work and
+   Review while keeping its original Plan and saved subtotal. Open the
+   file under **Files** and verify it contains **$131.00** subtotal,
+   **$180.00** ceiling and **$49.00** remaining. Expect one current
+   `purchase-check.md` download.
