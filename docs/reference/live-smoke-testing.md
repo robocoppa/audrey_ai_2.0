@@ -60,11 +60,11 @@ Never print credentials, commit them, or paste them into chat.
 
 ## Choosing a check
 
-For user-facing capabilities, hand off an owner-operated interactive test in the
-real browser with exact actions, prompts and visible pass criteria. Exercise the
+For user-facing capabilities, give the owner an interactive test in chat with
+exact browser actions, prompts and visible pass criteria. Exercise the
 running worker and local model, inspect actual content and open real downloads.
-Reusable [Agent workspace inputs](../../tests/manual/agent-workspace/README.md)
-provide fictional source files with known answers for relevant manual checks.
+The [Agent workspace fixtures](../../tests/manual/agent-workspace/) provide
+fictional files for relevant manual checks.
 Scripted/isolated smokes below are supplemental regression tools and do not
 close live feature acceptance.
 
@@ -88,8 +88,8 @@ shared with ai-sec. API evals normally save to laptop `evals/results/`. If a nec
 is saved remotely, supply an explicit laptop copy step; do not rerun to retrieve
 it. See [evals](../../evals/README.md) only for an actual evaluation task.
 
-Delete temporary handoffs after acceptance. Keep a brief phase status and
-regression code; retain model evaluation artifacts needed for decisions.
+Keep a brief phase status, regression code and model evaluation artifacts needed
+for decisions.
 
 ## Installed admission smoke
 

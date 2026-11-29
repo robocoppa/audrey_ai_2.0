@@ -372,27 +372,25 @@ local model call or change notice. A failed or cancelled reset keeps the previou
 baseline. The Watch retains its schedule and check history, and a paused Watch
 stays paused. A queued or running check must finish before a reset can be queued.
 Each reset is recorded in the run's existing saved definition, with no schema
-migration. See the [interactive baseline check](../../tests/manual/agent-workspace/README.md#resetting-a-watch-baseline).
+migration.
 
 Changed checks expose **Page changes** with the saved **Before** and **After**
 excerpts. Highlights enclose the changed passage, with surrounding text available
 for context. The history distinguishes **Relevant change** from **Other page
 change** using the saved model judgment. Older saved comparisons remain readable
-as plain text. See the [interactive comparison check](../../tests/manual/agent-workspace/README.md#viewing-watch-page-changes).
+as plain text.
 
 **Saved page text** opens the normalized text retained for the selected
 completed check, including baseline and unchanged checks. Audrey reads it in
 pages from that check's immutable snapshot and verifies the owner, check and
 snapshot against current retention before returning it. Opening the viewer
-uses the saved text without checking the live page or calling a model. See the
-[interactive snapshot check](../../tests/manual/agent-workspace/README.md#viewing-saved-watch-page-text).
+uses the saved text without checking the live page or calling a model.
 
 **Find text** searches the selected check's full saved capture for a literal
 phrase, ignoring case. It returns bounded character ranges from the same
 retained snapshot. The viewer jumps to the page containing the selected match
 and highlights it, with controls to move between matches. This read uses the
-same owner and retention checks as snapshot paging. See the
-[interactive find check](../../tests/manual/agent-workspace/README.md#finding-text-in-a-saved-watch-check).
+same owner and retention checks as snapshot paging.
 
 **Project files** is a Watch source for one ordinary Project. Each check reads
 its attachment membership and saves the comparison in one transaction. History
@@ -401,7 +399,6 @@ creates one Update linked to that check. The schedule, Pause, Run now and Reset
 baseline use the existing Watch workflow. Snapshots contain hashes of attachment
 identities. The check uses application records without opening files or calling a
 model. Schema 46 adds the source type and preserves existing public-page Watches.
-See the [interactive Project file check](../../tests/manual/agent-workspace/README.md#watching-project-file-attachments).
 
 **Project file text** follows one exact filename among attachments in an ordinary
 Project. Select a ready TXT, Markdown, CSV, TSV or JSON file when creating the
@@ -413,7 +410,6 @@ Detaching the baseline attachment clears its fingerprint. A successful check
 then establishes a fresh baseline. Incomplete checks retain the last valid
 baseline. Check history stores status and a short report. Schema 47 keeps the
 current fingerprint linked to the attachment and applies at backend startup.
-See the [interactive file text check](../../tests/manual/agent-workspace/README.md#watching-a-project-files-saved-text).
 
 Schema 48 adds **Private Project file text Watches**. Open Watches from a
 Private Project or choose a Private Project under **Project file text**.
@@ -434,7 +430,6 @@ keeps its prior baseline, and the check shows partial coverage when other pages
 finish. Adding or removing URLs preserves the baselines for retained URLs.
 Relevant changes raise one Update for the check. The check opens the first
 relevant page by default, and Find text uses the selected page's saved capture.
-Use the [interactive multi-page check](../../tests/manual/agent-workspace/README.md#watching-several-public-pages-together) on Tower.
 
 Schema 30 unifies agent completion/failure notices and existing watch alerts in
 Agents' Activity inbox. Terminal agent state and its deduplicated notice commit
@@ -744,8 +739,7 @@ events during Work/Review. The client accepts those labels without retaining
 injected query or snippet fields. Source manifests, rerun and restart behavior
 remain the existing frozen-input contract.
 
-Local service, dispatcher, executor, migration, route and UI checks supplement the
-owner-operated check in the [manual input guide](../../tests/manual/agent-workspace/README.md#selected-file-search).
+Local service, dispatcher, executor, migration, route and UI checks pass.
 Rebuild `audrey` and `audrey-ui`; schema 44 applies automatically. Real local-model
 and deployed browser acceptance remain pending until that check is performed.
 
@@ -1046,7 +1040,7 @@ the saved checkpoints and marks a revised next action.
 
 `agent_tasks.max_work_checkpoints` defaults to three. The supported range is
 zero to five per Work stage. The existing operation and active-time limits
-cover all passes. See the [interactive restart check](../../tests/manual/agent-workspace/README.md#resuming-an-agent-from-a-work-checkpoint).
+cover all passes.
 
 The focused [installed smoke](../reference/live-smoke-testing.md#installed-knowledge-agent-smoke)
 uses a separate ASGI application and temporary canonical data, plus the real task
@@ -1148,10 +1142,9 @@ operation, round and time allowances and verified local models only.
 Schema 45 preserves prior events and allows metadata-only Read output file
 activity during Work/Review. No file text, identifiers, revision or tool arguments
 are added to that history. Rebuild `audrey` and `audrey-ui`; the migration applies
-automatically with no configuration change. The [interactive output check](../../tests/manual/agent-workspace/README.md#saved-output-inspection)
-uses a deliberately incorrect draft followed by a verified correction. Local
-regressions use scripted provider replies; live local-model/browser acceptance
-remains pending until the owner performs the check and opens the real download.
+automatically with no configuration change. Local regressions use scripted
+provider replies. The owner-operated check used a deliberately incorrect draft
+followed by a correction and inspection of the download.
 
 The November 21 owner download was inspected directly: all six purchases and
 line totals, total 260.30, ceiling 472.35 and remainder 212.05 are correct; neither
