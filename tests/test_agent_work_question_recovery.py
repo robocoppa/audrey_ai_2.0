@@ -39,10 +39,6 @@ The subtotal exceeds the $130 threshold, so the correct workflow triggered the c
 Please share the approved spending ceiling and I'll finalize the file."""
 
 
-def task(**changes):
-    return {"id": "test-agent", "objective": OBJECTIVE, "input_requests": [], **changes}
-
-
 @pytest.mark.parametrize("marked_question", [
     f'2. ✅ Question asked: *"{QUESTION}"*',
     f'**Question:** {QUESTION}',
@@ -50,7 +46,7 @@ def task(**changes):
 ])
 def test_exact_reported_blocker_recovers_one_marked_question(marked_question):
     content = REPORTED_BLOCKER.replace(f'2. ✅ Question asked: *"{QUESTION}"*', marked_question)
-    assert _reported_work_question(content, task()) == QUESTION
+    assert _reported_work_question(content) == QUESTION
 
 
 @pytest.mark.parametrize("content", [
@@ -73,7 +69,7 @@ def test_exact_reported_blocker_recovers_one_marked_question(marked_question):
     '{"example": {\n' + REPORTED_BLOCKER,
 ])
 def test_reports_examples_and_ambiguous_or_incomplete_handoffs_stay_ordinary(content):
-    assert _reported_work_question(content, task()) is None
+    assert _reported_work_question(content) is None
 
 
 @pytest.mark.parametrize("question", [
@@ -87,13 +83,7 @@ def test_routine_preferences_do_not_become_saved_blockers(question):
         "I cannot finish until you provide your preference.\n\n"
         "Please share your preference and I'll finalize the draft."
     )
-    assert _reported_work_question(content, task(objective="Write a welcome message for the community event.")) is None
-
-
-def test_an_exact_previously_answered_question_is_not_requested_again():
-    assert _reported_work_question(REPORTED_BLOCKER, task(input_requests=[{
-        "step_id": "research", "question": QUESTION, "answer": "$200.00", "dismissed_at": None,
-    }])) is None
+    assert _reported_work_question(content) is None
 
 
 @pytest.mark.parametrize("stage", ["plan", "review"])
@@ -150,9 +140,11 @@ async def test_reported_work_blocker_waits_then_continues_same_agent_without_inv
         expected_revision=waiting["revision"], answer="The approved spending ceiling is $200.00.",
     )
     assert queued["id"] == created["id"]
-    state.responses.extend([_answer("The $131.00 purchase is within the approved $200.00 ceiling."),
+    repeated = (json.dumps({"input_request": QUESTION.upper().replace(" ", "  ").rstrip("?")})
+                if real_checkpoint else REPORTED_BLOCKER)
+    state.responses.extend([_answer(repeated), _answer("The $131.00 purchase is within the approved $200.00 ceiling."),
                             _answer("The purchase has $69.00 remaining against the approved ceiling.")])
-    assert await runtime.run_once()
+    assert await AgentRuntime(state.store.agents, state.executor).run_once()
     completed = await state.store.agents.get(user_id=state.owner.user_id, task_id=created["id"])
     assert completed["id"] == created["id"] and completed["status"] == "completed"
     assert completed["steps"][0]["result"] == plan
@@ -161,7 +153,12 @@ async def test_reported_work_blocker_waits_then_continues_same_agent_without_inv
     assert len(completed["input_requests"]) == 1
     payloads = _content_requests(state)
     assert sum(payload["messages"][0]["content"].startswith(AGENT_PLAN_SYSTEM) for payload in payloads) == 1
-    for payload in payloads[before_answer:]:
+    resumed = payloads[before_answer:]
+    assert len(resumed) == 3
+    assert any("use the answer and skip that question" in message["content"] for message in resumed[0]["messages"])
+    assert any("The last reply repeated an answered question" in message["content"]
+               for message in resumed[1]["messages"])
+    for payload in resumed:
         context = _task_context(payload)
         assert context["clarifications"] == [{
             "step_id": "research", "question": QUESTION, "answer": "The approved spending ceiling is $200.00.",
@@ -171,6 +168,56 @@ async def test_reported_work_blocker_waits_then_continues_same_agent_without_inv
             assert context["saved_work_checkpoint_labels"] == ["Subtotal verified"]
         else:
             assert "saved_work_checkpoint_labels" not in context
+
+
+async def test_question_limit_allows_one_correction_and_reuses_answers_on_rerun(state):
+    user_id = state.owner.user_id
+    created = await state.store.agents.create(
+        user_id=user_id, objective=OBJECTIVE, request_id="exhausted-questions",
+    )
+    task_id = created["id"]
+    runtime = AgentRuntime(state.store.agents, state.executor)
+    plan = "Check the line items and prepare the purchasing summary."
+    state.responses.append(_answer(plan))
+    questions = [
+        ("Which line items are approved?", "Both line items."),
+        ("What is the approved spending ceiling?", "$180.00."),
+        ("When should delivery take place?", "Wednesday."),
+    ]
+    for question, answer in questions:
+        state.responses.append(_answer(json.dumps({"input_request": question})))
+        assert await runtime.run_once()
+        waiting = await state.store.agents.get(user_id=user_id, task_id=task_id)
+        pending = waiting["input_requests"][-1]
+        assert waiting["status"] == "waiting_for_input" and pending["question"] == question
+        await state.store.agents.answer_input(
+            user_id=user_id, task_id=task_id, request_id=pending["id"],
+            expected_revision=waiting["revision"], answer=answer,
+        )
+
+    fourth = _answer('{"input_request":"What is the delivery address?"}')
+    state.responses.extend([fourth, fourth])
+    before = len(_content_requests(state))
+    assert await runtime.run_once()
+    failed = await state.store.agents.get(user_id=user_id, task_id=task_id)
+    assert failed["status"] == "failed" and "three-question clarification limit" in failed["error"]
+    assert len(failed["input_requests"]) == 3 and len(_content_requests(state)[before:]) == 2
+
+    await state.store.agents.control(
+        user_id=user_id, task_id=task_id, expected_revision=failed["revision"], action="rerun",
+    )
+    partial = "Approved subtotal is $131.00. Delivery address remains unspecified."
+    state.responses.extend([fourth, _answer(partial), _answer(partial)])
+    assert await runtime.run_once()
+    completed = await state.store.agents.get(user_id=user_id, task_id=task_id)
+    assert completed["status"] == "completed" and completed["result"] == partial
+    assert completed["steps"][0]["result"] == plan
+    assert completed["input_requests"] == failed["input_requests"]
+    corrected = _content_requests(state)[-2]
+    assert any("All clarification slots have been used" in message["content"] for message in corrected["messages"])
+    assert [item["answer"] for item in _task_context(corrected)["clarifications"]] == [
+        answer for _, answer in questions
+    ]
 
 
 @pytest.mark.parametrize("failure", ["output-limit", "question-limit"])

@@ -49,7 +49,9 @@ and Review can reopen an Agent's saved deliverables.
   evidence. Tower browser acceptance remains open.
 - [x] **Adaptive Agents.** Work can save bounded checkpoints and revise its
   next action as it learns. Resume from the last saved checkpoint after a
-  pause, question or worker restart. Tower acceptance remains open.
+  pause, question or worker restart. On November 28, the owner completed the
+  Tower Work-question check and downloaded `purchase-check.md`. Tower restart
+  verification remains open.
 - [ ] **Private Agents.** Run general tasks against explicitly selected Private
   Project files with verified local processing.
 - [ ] **Semantic search.** Add owner-scoped concept matching and support deeper

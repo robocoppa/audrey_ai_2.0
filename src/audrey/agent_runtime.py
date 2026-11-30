@@ -17,6 +17,7 @@ from typing import Any
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_WORK_CHECKPOINTS,
+    AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
     AgentWorkCheckpoint,
@@ -188,6 +189,7 @@ class AgentRuntime:
         loop = asyncio.get_running_loop()
         # Work checkpoints share this stage's deadline within the claim.
         deadline = None
+        input_correction = None
         while True:
             if deadline is not None and loop.time() >= deadline:
                 raise _RejectedStepError("Agent step exceeded its time limit.")
@@ -195,6 +197,8 @@ class AgentRuntime:
             # their charge even when only the uncommitted segment is repeated.
             operation_id = await self.repository.reserve_operation(**lease, step_id=step_id)
             execution_task = {**task, "operation_id": operation_id, "current_step": step_id}
+            if input_correction is not None:
+                execution_task["input_correction"] = input_correction
             if step_id == "research":
                 execution_task["work_checkpoint_limit"] = self.max_work_checkpoints
             if deadline is None:
@@ -206,6 +210,13 @@ class AgentRuntime:
                     result = await self.executor(execution_task, step_id)
                 if loop.time() >= deadline:
                     raise TimeoutError
+            except AgentClarificationRejectedError as error:
+                # Correct one rejected question within the same claim, time and
+                # operation budget. A rejection never becomes a saved question.
+                if input_correction is not None:
+                    raise
+                input_correction = error.correction
+                continue
             except TimeoutError:
                 raise _RejectedStepError("Agent step exceeded its time limit.") from None
             if isinstance(result, AgentWorkCheckpoint):

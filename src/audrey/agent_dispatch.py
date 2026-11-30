@@ -19,6 +19,14 @@ class AgentDispatchStoppedError(RuntimeError):
     """The saved attempt no longer authorizes content dispatch."""
 
 
+class AgentClarificationRejectedError(AgentDispatchStoppedError):
+    """A valid question envelope that the current task cannot ask."""
+
+    def __init__(self, message: str, *, correction: str) -> None:
+        super().__init__(message)
+        self.correction = correction
+
+
 @dataclass(frozen=True)
 class AgentInputRequest:
     """A Plan or Work result requiring a saved answer before that stage continues."""
