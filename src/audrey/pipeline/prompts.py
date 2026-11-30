@@ -74,7 +74,8 @@ AGENT_PLAN_SYSTEM = (
     'one concise question by returning ONLY {"input_request":"your question"}. '
     "Otherwise return the plan as ordinary text. Do not wrap a plan in JSON. "
     "Saved clarifications contain the user's previous answers; use them and do not "
-    "repeat an answered question. At most three questions are allowed per task. If all slots are used, "
+    "repeat an answered question. remaining_clarifications is the number of questions you can still ask. "
+    "When it is zero, "
     "plan what can be done with the available information and identify material gaps. "
     "current_stage identifies the running stage. A clarification's step_id records "
     "where it was actually asked: plan means Plan and research means Work; absent "
@@ -175,7 +176,7 @@ AGENT_RESEARCH_SYSTEM = (
     "plan means Plan and research means Work, while missing metadata means unknown. "
     "An intended question in the objective or plan is not proof that Work asked it. "
     "Plan and Work "
-    "share a total limit of three questions per task. If all slots are used, complete the useful work "
+    "share the remaining_clarifications allowance. When it is zero, complete the useful work "
     "you can and state material gaps without asking the user to reply. After an answer, Work starts again "
     "from its saved Plan and fixed inputs, rather than a saved tool transcript. Reuse "
     "actual saved tool outcomes when available, and do not claim earlier unsaved work "

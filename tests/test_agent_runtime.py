@@ -74,6 +74,30 @@ def _runtime(state, executor, **kwargs):
     return AgentRuntime(state.store.agents, executor, poll_seconds=0.01, **kwargs)
 
 
+async def test_rerun_preserves_saved_plan_and_identifies_exhausted_operations(state):
+    task = await _create(state, limits={"max_operations": 3})
+    dispatched = []
+
+    async def execute(current, step_id):
+        dispatched.append(step_id)
+        if step_id == "research" and current["attempts"] == 1:
+            raise AgentDispatchStoppedError("Work did not finish.")
+        return f"Saved {step_id}."
+
+    runtime = _runtime(state, execute)
+    assert await runtime.run_once()
+    first = await _get(state, task)
+    assert first["error"] == "Work did not finish."
+    assert (await _control(state, task, "rerun"))["id"] == task["id"]
+    assert await runtime.run_once()
+    failed = await _get(state, task)
+    assert failed["status"] == "failed" and failed["attempts"] == 2
+    assert failed["error"] == "Agent operation allowance exhausted."
+    assert failed["steps"][0] == first["steps"][0]
+    assert failed["steps"][1]["status"] == "completed"
+    assert dispatched == ["plan", "research", "research"]
+
+
 async def test_waiting_for_input_survives_restart_and_releases_compute_until_answer(state):
     task = await _create(state)
     seen = []

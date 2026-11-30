@@ -19,6 +19,7 @@ from typing import Any
 
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
+    MAX_AGENT_INPUT_REQUESTS,
     MAX_WORK_CHECKPOINTS,
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
@@ -73,6 +74,10 @@ class AgentTaskConflictError(AgentTaskError):
 
 class AgentTaskAccessError(AgentTaskError):
     """A task does not exist for an active owner."""
+
+
+class AgentTaskLimitError(AgentTaskError):
+    """A server-defined task limit has been exhausted."""
 
 
 class AgentTaskContextError(AgentTaskConflictError):
@@ -170,13 +175,15 @@ class AgentsRepository:
         if row is None:
             raise AgentTaskAccessError("Agent task is unavailable.")
 
-    def _input_requests(self, task_id: str) -> list[dict]:
-        return [{"id": row["request_id"], **{key: row[key] for key in (
+    def _input_history(self, task_id: str) -> tuple[list[dict], int]:
+        """Return visible requests and the lifetime count from the same rows."""
+        rows = self._conn.execute(
+            "SELECT * FROM app_agent_input_requests WHERE task_id=? ORDER BY sequence_no", (task_id,),
+        ).fetchall()
+        visible = [{"id": row["request_id"], **{key: row[key] for key in (
             "step_id", "question", "answer", "created_at", "answered_at",
-        )}} for row in self._conn.execute(
-            "SELECT * FROM app_agent_input_requests WHERE task_id=? AND dismissed_at IS NULL "
-            "ORDER BY sequence_no", (task_id,),
-        ).fetchall()]
+        )}} for row in rows if row["dismissed_at"] is None]
+        return visible, len(rows)
 
     def _record(self, row: sqlite3.Row) -> dict:
         record = dict(row)
@@ -186,7 +193,7 @@ class AgentsRepository:
         for step in record["steps"]:
             step["label"] = labels.get(step["id"], step["label"])
         record["limits"] = json.loads(record.pop("limits_json"))
-        record["input_requests"] = self._input_requests(record["task_id"])
+        record["input_requests"], record["input_request_count"] = self._input_history(record["task_id"])
         record["project_context"] = self._project_contexts.public(task_id=record["task_id"], user_id=record["user_id"])
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
         record["file_inputs"] = self._file_inputs_public(record["task_id"], record["user_id"])
@@ -264,7 +271,7 @@ class AgentsRepository:
             **{key: record[key] for key in (
                 "user_id", "lease_token", "lease_expires_at", "fence", "limits",
                 "operations", "active_seconds", "attempt_base",
-                "title_attempted",
+                "title_attempted", "input_request_count",
             )},
             "title_generated": bool(record["title"]),
             "current_step": next(
@@ -289,7 +296,7 @@ class AgentsRepository:
             record["updated_at"] = _stamp(self._clock())
         steps_json = json.dumps(record["steps"], ensure_ascii=False)
         if len(steps_json.encode("utf-8")) > 200000:
-            raise AgentTaskError("Agent saved step storage allowance exhausted.")
+            raise AgentTaskLimitError("Agent saved step storage allowance exhausted.")
         self._conn.execute(
             "UPDATE app_agent_tasks SET status=?,revision=?,attempts=?,attempt_base=?,fence=?,lease_token=?,"
             "lease_expires_at=?,accounted_at=?,active_seconds=?,operations=?,result=?,error=?,"
@@ -332,7 +339,7 @@ class AgentsRepository:
     @staticmethod
     def _budget(record: dict) -> None:
         if record["active_seconds"] >= record["limits"]["max_active_seconds"]:
-            raise AgentTaskError("Agent active execution allowance exhausted.")
+            raise AgentTaskLimitError("Agent active execution allowance exhausted.")
 
     def _context(self, record: dict) -> dict | None:
         self._fence_file_inputs(record)
@@ -788,7 +795,7 @@ class AgentsRepository:
                     raise AgentTaskAccessError("Agent task is unavailable.")
                 status = "waiting_for_input" if row["status"] == "paused" and row["waiting"] else row["status"]
                 if row["revision"] != payload["revision"] or status != payload["status"] or (
-                    payload.get("input_requests") and self._input_requests(payload["id"]) != payload["input_requests"]
+                    payload.get("input_requests") and self._input_history(payload["id"])[0] != payload["input_requests"]
                 ) or (
                     self._project_contexts.public(task_id=payload["id"], user_id=user_id) != payload.get("project_context")
                 ) or (
@@ -915,7 +922,7 @@ class AgentsRepository:
             if step_id not in {key for key, _ in _STEP_LABELS} or self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("Agent step changed.")
             if record["operations"] >= record["limits"]["max_operations"]:
-                raise AgentTaskError("Agent operation allowance exhausted.")
+                raise AgentTaskLimitError("Agent operation allowance exhausted.")
             operation_id = str(uuid.uuid4())
             self._conn.execute(
                 "INSERT INTO app_agent_operations "
@@ -1047,7 +1054,7 @@ class AgentsRepository:
             if operation["status"] != "reserved":
                 raise AgentTaskConflictError("Reserve a new Work operation before saving another checkpoint.")
             if len(checkpoints) >= max_checkpoints:
-                raise AgentTaskError("Agent Work checkpoint allowance exhausted.")
+                raise AgentTaskLimitError("Agent Work checkpoint allowance exhausted.")
             now = _stamp(self._clock())
             step["work_checkpoints"] = [*checkpoints, {"number": len(checkpoints) + 1, **value,
                 "saved_at": now, "operation_id": operation_id}]
@@ -1135,11 +1142,9 @@ class AgentsRepository:
             self._budget(record)
             if self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("The agent's question stage has changed.")
-            count = self._conn.execute(
-                "SELECT COUNT(*) FROM app_agent_input_requests WHERE task_id=?", (task_id,),
-            ).fetchone()[0]
-            if count >= 3:
-                raise AgentTaskError("Agent clarification allowance exhausted.")
+            count = record["input_request_count"]
+            if count >= MAX_AGENT_INPUT_REQUESTS:
+                raise AgentTaskLimitError("Agent clarification allowance exhausted.")
             now, request_id = _stamp(self._clock()), str(uuid.uuid4())
             # The model's question is a durable result of its reserved work. It
             # consumes its existing reservation and never resets cumulative use.
@@ -1193,7 +1198,7 @@ class AgentsRepository:
             if record["attempts"] - record["attempt_base"] >= max_attempts:
                 raise AgentTaskError("This run reached its retry limit. Cancel, then use Run again.")
             if record["operations"] >= record["limits"]["max_operations"]:
-                raise AgentTaskError("Agent operation allowance exhausted.")
+                raise AgentTaskLimitError("Agent operation allowance exhausted.")
             now = _stamp(self._clock())
             self._conn.execute(
                 "UPDATE app_agent_input_requests SET answer=?,answered_at=?,answer_revision=? "
@@ -1280,7 +1285,7 @@ class AgentsRepository:
                 self._queue_capacity(user_id, queue_limits or record["limits"])
                 self._budget(record)
                 if record["operations"] >= record["limits"]["max_operations"]:
-                    raise AgentTaskError("Agent operation allowance exhausted.")
+                    raise AgentTaskLimitError("Agent operation allowance exhausted.")
                 # Explicit owner intent starts a fresh bounded recovery window.
                 # Lifetime attempt numbers and all other usage stay cumulative.
                 record["attempt_base"] = record["attempts"]
@@ -1304,7 +1309,7 @@ class AgentsRepository:
                     "WHERE task_id=? AND answer IS NULL AND dismissed_at IS NULL",
                     (_stamp(self._clock()), task_id),
                 )
-                record["input_requests"] = self._input_requests(task_id)
+                record["input_requests"], record["input_request_count"] = self._input_history(task_id)
             record["status"] = {
                 "pause": "paused",
                 "resume": "queued",

@@ -22,7 +22,7 @@ from audrey.agent_dispatch import (
     AgentInputRequest,
     AgentWorkCheckpoint,
 )
-from audrey.app_state.agents import AgentTaskContextError, AgentTaskError
+from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, AgentTaskLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +252,7 @@ class AgentRuntime:
         if isinstance(error, AgentDispatchStoppedError):
             # This type carries only trusted, server-defined stop descriptions.
             return str(error), False
-        if isinstance(error, AgentTaskContextError):
+        if isinstance(error, (AgentTaskContextError, AgentTaskLimitError)):
             return str(error), False
         if isinstance(error, AgentTaskError):
             return "Agent access, inputs or execution limits changed.", False

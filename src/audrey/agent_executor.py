@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
+    MAX_AGENT_INPUT_REQUESTS,
     MAX_WORK_CHECKPOINTS,
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
@@ -183,6 +184,11 @@ def _bare_input_request(text: str) -> str | None:
     return None
 
 
+def _remaining_clarifications(task: dict) -> int:
+    count = max(task.get("input_request_count", 0), len(task.get("input_requests", [])))
+    return max(0, MAX_AGENT_INPUT_REQUESTS - count)
+
+
 def _clarification_result(result: str, task: dict, *, step_id: str) -> str | AgentInputRequest:
     """Recognize a final clarification envelope without consuming ordinary JSON."""
     label = "Work" if step_id == "research" else step_id.capitalize()
@@ -268,7 +274,7 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
                 "different, essential detail that remains missing and if a clarification slot remains."
             ),
         )
-    if len(requests) >= 3:
+    if _remaining_clarifications(task) == 0:
         raise invalid(
             "question_limit",
             message="The agent reached its three-question clarification limit.",
@@ -800,6 +806,8 @@ class ResearchAgentExecutor:
             "current_stage": {"plan": "Plan", "research": "Work", "review": "Review"}[step_id],
             "saved_work": previous,
         }
+        if step_id in {"plan", "research"}:
+            task_context["remaining_clarifications"] = _remaining_clarifications(task)
         work_checkpoint_limit = 0
         saved_checkpoint_count = 0
         if step_id == "research":

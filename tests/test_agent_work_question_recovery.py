@@ -220,6 +220,62 @@ async def test_question_limit_allows_one_correction_and_reuses_answers_on_rerun(
     ]
 
 
+async def test_plan_rerun_counts_dismissed_questions_before_requesting_input(state):
+    user_id = state.owner.user_id
+    repository = state.store.agents
+    created = await repository.create(
+        user_id=user_id, objective="Draft a project kickoff agenda.", request_id="dismissed-questions",
+    )
+    task_id = created["id"]
+    runtime = AgentRuntime(repository, state.executor)
+    questions = [
+        "What is the project name?",
+        "Who is facilitating?",
+        "What is the team's time zone?",
+    ]
+    for index, question in enumerate(questions):
+        state.responses.append(_answer(json.dumps({"input_request": question})))
+        assert await runtime.run_once()
+        waiting = await repository.get(user_id=user_id, task_id=task_id)
+        pending = waiting["input_requests"][-1]
+        assert waiting["status"] == "waiting_for_input" and pending["question"] == question
+        assert pending["step_id"] == "plan"
+        if index == 0:
+            await repository.answer_input(
+                user_id=user_id, task_id=task_id, request_id=pending["id"],
+                expected_revision=waiting["revision"], answer="Riverside",
+            )
+        else:
+            cancelled = await repository.control(
+                user_id=user_id, task_id=task_id, expected_revision=waiting["revision"], action="cancel",
+            )
+            queued = await repository.control(
+                user_id=user_id, task_id=task_id, expected_revision=cancelled["revision"], action="rerun",
+            )
+            assert [item["answer"] for item in queued["input_requests"]] == ["Riverside"]
+            assert "input_request_count" not in queued
+
+    state.responses.extend([
+        _answer('{"input_request":"When does the meeting start?"}'),
+        _answer("Plan the Riverside agenda around the known topics."),
+        _answer("Riverside kickoff: introductions, priorities, and next steps."),
+        _answer("Riverside kickoff: introductions, priorities, and next steps."),
+    ])
+    before = len(_content_requests(state))
+    assert await runtime.run_once()
+    completed = await repository.get(user_id=user_id, task_id=task_id)
+    assert completed["status"] == "completed"
+    assert [item["answer"] for item in completed["input_requests"]] == ["Riverside"]
+    assert len(_content_requests(state)[before:]) == 4
+    initial, corrected = _content_requests(state)[before:before + 2]
+    for payload in (initial, corrected):
+        context = _task_context(payload)
+        assert context["current_stage"] == "Plan" and context["remaining_clarifications"] == 0
+        assert context["clarifications"] == [{"step_id": "plan", "question": questions[0], "answer": "Riverside"}]
+        assert all(question not in json.dumps(payload) for question in questions[1:])
+    assert any("All clarification slots have been used" in message["content"] for message in corrected["messages"])
+
+
 @pytest.mark.parametrize("failure", ["output-limit", "question-limit"])
 async def test_prose_recovery_preserves_existing_output_and_question_limits(state, failure):
     current = await _step(state, "research", objective=OBJECTIVE)
