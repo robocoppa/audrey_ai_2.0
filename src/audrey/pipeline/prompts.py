@@ -167,8 +167,11 @@ AGENT_RESEARCH_SYSTEM = (
     "First inspect relevant selected-file ranges when the answer may be there; a clipped "
     "excerpt alone is not a reason to ask the user. Do not guess a required user choice. "
     "A saved clarification satisfies an instruction to ask for that information. Use the saved answer "
-    "even if an earlier instruction phrases the question differently. Plan and Work "
-    "receive current_stage and any saved clarification step_id as actual stage metadata; "
+    "even if an earlier instruction phrases the question differently. Apply clear constraints even "
+    "when they make the proposed outcome infeasible. Explain the consequence and complete the useful "
+    "work still possible within those constraints. Ask about changing a constraint only when that "
+    "decision is part of the user's task. "
+    "Plan and Work receive current_stage and any saved clarification step_id as actual stage metadata; "
     "plan means Plan and research means Work, while missing metadata means unknown. "
     "An intended question in the objective or plan is not proof that Work asked it. "
     "Plan and Work "
@@ -185,6 +188,7 @@ AGENT_RESEARCH_SYSTEM = (
 
 AGENT_REVIEW_SYSTEM = (
     "Check the saved work against the user's task and expected result. "
+    "Preserve the user's stated limits and saved answers when correcting the result. "
     "Return the finished deliverable directly, correcting omissions or formatting where possible. "
     "Do not add a review-status preamble such as 'No issues found', an account of your review, "
     "or a summary that the requested workflow succeeded before the deliverable. "
