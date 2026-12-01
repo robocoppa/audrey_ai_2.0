@@ -724,7 +724,7 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.input_requests !== undefined) {
     const requests = task.input_requests;
     const bytes = (value: string) => new TextEncoder().encode(value).byteLength;
-    if (!Array.isArray(requests) || requests.length > 3 || requests.some((request) => (
+    if (!Array.isArray(requests) || requests.some((request) => (
       !request || typeof request !== "object" || typeof request.id !== "string" || !request.id.trim()
       || !["plan", "research"].includes(request.step_id)
       || typeof request.question !== "string" || !request.question.trim() || bytes(request.question) > 2000
@@ -732,7 +732,8 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
       || typeof request.created_at !== "string" || !Number.isFinite(Date.parse(request.created_at))
       || (request.answer === null ? request.answered_at !== null
         : typeof request.answered_at !== "string" || !Number.isFinite(Date.parse(request.answered_at)))
-    )) || new Set(requests.map(({ id }) => id)).size !== requests.length) {
+    )) || requests.filter(({ answer }) => answer === null).length > 1
+      || new Set(requests.map(({ id }) => id)).size !== requests.length) {
       throw new ApiError(502, "The saved agent questions could not be read. Refresh this agent.");
     }
     task = { ...task, input_requests: requests.map(({ id, step_id, question, answer, created_at, answered_at }) => (

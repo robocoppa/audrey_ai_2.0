@@ -36,6 +36,7 @@ from audrey.models.health import HealthTracker
 from audrey.models.ollama import GenerationUsageError, OllamaClient, OllamaError
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.prompts import (
+    AGENT_FOLLOW_UP_SYSTEM,
     AGENT_PLAN_FILE_READS_SYSTEM,
     AGENT_PLAN_SYSTEM,
     AGENT_RESEARCH_SYSTEM,
@@ -124,6 +125,9 @@ async def state(tmp_path, monkeypatch):
         client_options=[],
         responses=[],
         title_responses=[],
+        follow_up_responses=[],
+        follow_up_requests=[],
+        on_follow_up=None,
         on_title=None,
         tag_reads=0,
         show_reads=0,
@@ -161,9 +165,17 @@ async def state(tmp_path, monkeypatch):
             app.state.inflight.snapshot(),
             app.state.gate.pressure_snapshot(),
         ))
+        payload = json.loads(request.content)
+        if payload["messages"][0]["content"] == AGENT_FOLLOW_UP_SYSTEM:
+            value.follow_up_requests.append(payload)
+            if value.on_follow_up:
+                await value.on_follow_up()
+            result = value.follow_up_responses.pop(0) if value.follow_up_responses else _answer("ASK")
+            if isinstance(result, Exception):
+                raise result
+            return result if isinstance(result, httpx.Response) else httpx.Response(200, json=result)
         if value.on_chat:
             await value.on_chat()
-        payload = json.loads(request.content)
         if payload["messages"][0]["content"].startswith("You create concise agent titles."):
             if value.on_title:
                 await value.on_title()
@@ -267,12 +279,13 @@ async def _step(state, step_id="plan", *, max_operations=96, generated_title=Tru
     return claimed
 
 
-def _content_requests(state, *, include_titles=False):
+def _content_requests(state, *, include_titles=False, include_follow_ups=False):
     return [
         json.loads(request.content)
         for request in state.provider_requests
         if request.url.path == "/api/chat"
         and (include_titles or not json.loads(request.content)["messages"][0]["content"].startswith("You create concise agent titles."))
+        and (include_follow_ups or json.loads(request.content)["messages"][0]["content"] != AGENT_FOLLOW_UP_SYSTEM)
     ]
 
 
@@ -1456,6 +1469,78 @@ async def test_answered_clarifications_reach_every_step_with_saved_stage_and_sam
     assert supplied["objective"] == task["objective"]
     assert supplied["current_stage"] == {"plan": "Plan", "research": "Work", "review": "Review"}[step_id]
     assert supplied["clarifications"] == [clarification]
+
+
+@pytest.mark.parametrize("step_id", ["plan", "research"])
+async def test_follow_up_filter_uses_only_verified_local_text_without_stage_tools_or_response_queue(state, step_id):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Handover",
+                                                instructions="Use the approved internal handover process.")
+    task = await _step(state, step_id, objective="Draft the handover note using the supplied decisions.", project_id=project.project_id)
+    task["input_requests"] = [{"step_id": "plan", "question": "Who owns the handover?", "answer": "Morgan owns it; use Tuesday at 10:00 UTC."}]
+    question = "Which internal destination should receive the handover note?"
+    state.responses.append(_answer(json.dumps({"input_request": question})))
+    state.follow_up_responses.append(_answer("ASK"))
+    assert await state.executor(task, step_id) == AgentInputRequest(question)
+    (check,) = state.follow_up_requests
+    assert check["model"] == _MODEL and check["think"] is False
+    assert check["options"] == {"temperature": 0, "num_predict": 16}
+    assert not check.get("tools")
+    assert [message["role"] for message in check["messages"]] == ["system", "user"]
+    assert check["messages"][0]["content"] == AGENT_FOLLOW_UP_SYSTEM
+    context = json.loads(check["messages"][1]["content"])
+    assert context == {"objective": task["objective"], "current_stage": "Plan" if step_id == "plan" else "Work",
+                       "clarifications": task["input_requests"], "proposed_question": question,
+                       "project_instructions": project.instructions}
+    assert len(_content_requests(state)) == 1 and len(_content_requests(state, include_follow_ups=True)) == 2
+    assert not state.responses and not state.follow_up_responses and not state.tool_requests
+    assert all(endpoint == "http://ollama.test" and settings == {"trust_env": False} for endpoint, settings in state.client_options)
+    assert state.tag_reads >= 2 and state.show_reads >= 2
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert all(client._client.is_closed for client in state.clients)
+
+
+@pytest.mark.parametrize("decision", [
+    _answer("CONTINUE with more prose"),
+    _answer("CONTINUE", done=False),
+    _answer("CONTINUE", done_reason="load"),
+    _answer("CONTINUE", done_reason="length"),
+    _answer(""),
+    _answer("CONTINUE", message={"content": "CONTINUE", "tool_calls": [{"function": {"name": "web_fetch", "arguments": {}}}]}),
+    httpx.ReadError("PRIVATE optional transport diagnostics"),
+    httpx.Response(503, json={"error": "PRIVATE optional provider diagnostics"}),
+])
+async def test_unavailable_or_invalid_optional_follow_up_review_preserves_a_valid_question(state, decision, caplog):
+    task = await _step(state, "research", objective="Prepare a handover checklist.")
+    task["input_requests"] = [{"question": "Who is responsible?", "answer": "Morgan."}]
+    question = "What is the approved delivery destination?"
+    state.responses.append(_answer(json.dumps({"input_request": question})))
+    state.follow_up_responses.append(decision)
+    assert await state.executor(task, "research") == AgentInputRequest(question)
+    assert len(state.follow_up_requests) == 1 and len(_content_requests(state)) == 1
+    assert not state.tool_requests and "PRIVATE optional" not in caplog.text
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert all(client._client.is_closed for client in state.clients)
+
+
+async def test_optional_follow_up_failure_still_rechecks_the_task_lease_before_returning_a_question(state):
+    task = await _step(state, "research", objective="Prepare a handover checklist.")
+    task["input_requests"] = [{"question": "Who is responsible?", "answer": "Morgan."}]
+    state.responses.append(_answer('{"input_request":"What is the approved delivery destination?"}'))
+    state.follow_up_responses.append(httpx.ReadError("Optional local review transport failed."))
+
+    async def pause():
+        current = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+        await state.store.agents.control(user_id=state.owner.user_id, task_id=task["id"],
+                                         expected_revision=current["revision"], action="pause")
+
+    state.on_follow_up = pause
+    with pytest.raises(AgentTaskError):
+        await state.executor(task, "research")
+    current = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert current["status"] == "paused" and current["input_requests"] == []
+    assert not state.tool_requests
 
 
 @pytest.mark.parametrize("step_id", ["plan", "research"])

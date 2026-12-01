@@ -26,6 +26,8 @@ from audrey.app_state.agents import AgentsRepository
 from audrey.app_state.history_import import HistoryImportRepository
 from audrey.app_state.knowledge import KnowledgeRepository
 from audrey.app_state.migrations import (
+    AGENT_INPUT_REQUEST_BASE_DEFINITION,
+    AGENT_INPUT_REQUEST_HISTORY_SQL,
     MIGRATIONS,
     PRIVATE_PROCESSING_GUARDS_SQL,
     PROJECT_FILE_ORIGIN_GUARD_SQL,
@@ -85,6 +87,7 @@ _ADDITIVE_COLUMN_MIGRATIONS = {
     33: {"app_watches": ("project_id",)},
     40: {"app_agent_tasks": ("attempt_base",)},
     49: {table: tuple(columns) for table, columns in WATCH_PAGE_COLUMN_DEFINITIONS.items()},
+    50: {"app_agent_tasks": ("input_request_base",)},
 }
 
 
@@ -199,7 +202,7 @@ class ApplicationStore:
         version: int,
         stamp: str,
     ) -> None:
-        """Add only missing columns when a partial database is replayed."""
+        """Apply new columns and their related schema changes atomically."""
 
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -233,6 +236,8 @@ class ApplicationStore:
                             "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempt_base) = 'integer' "
                             "AND attempt_base >= 0 AND attempt_base <= attempts)"
                         )
+                    elif column == "input_request_base":
+                        definition = AGENT_INPUT_REQUEST_BASE_DEFINITION
                     elif column == "origin":
                         definition = "TEXT NOT NULL DEFAULT 'upload' CHECK (origin IN ('upload', 'generated'))"
                     elif column == "skill_version":
@@ -256,6 +261,9 @@ class ApplicationStore:
                 )
             if version == 49:
                 for statement in WATCH_PAGE_TABLE_SQL:
+                    self._conn.execute(statement)
+            if version == 50:
+                for statement in AGENT_INPUT_REQUEST_HISTORY_SQL:
                     self._conn.execute(statement)
             self._conn.execute(
                 "INSERT INTO app_schema_migrations(version, applied_at) VALUES (?, ?)",

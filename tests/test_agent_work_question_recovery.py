@@ -39,6 +39,81 @@ The subtotal exceeds the $130 threshold, so the correct workflow triggered the c
 Please share the approved spending ceiling and I'll finalize the file."""
 
 
+async def _saved_handover_decisions(state):
+    """Persist domain-independent decisions through the real question lifecycle."""
+    repository = state.store.agents
+    created = await repository.create(user_id=state.owner.user_id,
+        objective="Draft the handover note using my decisions. Ask only for essential missing facts.",
+        request_id="handover-decisions")
+    plan = "Establish the owner and deadline, then draft and check the handover note."
+    question = "Who owns this handover, and when is the cutoff?"
+    state.responses.extend([_answer(plan), _answer(json.dumps({"input_request": question}))])
+    runtime = AgentRuntime(repository, state.executor)
+    assert await runtime.run_once()
+    waiting = await repository.get(user_id=state.owner.user_id, task_id=created["id"])
+    assert waiting["status"] == "waiting_for_input" and waiting["input_requests"][-1]["step_id"] == "research"
+    answer = ("Morgan owns it. Finish by Tuesday at 10:00 UTC. Keep it to a plain-text checklist "
+              "and proceed without asking for permission to write it.")
+    await repository.answer_input(user_id=state.owner.user_id, task_id=created["id"],
+        request_id=waiting["input_requests"][-1]["id"], expected_revision=waiting["revision"], answer=answer)
+    return runtime, waiting, answer
+
+
+async def test_paraphrased_multi_part_reconfirmation_uses_saved_decisions_and_one_correction_to_finish_same_agent(state):
+    runtime, waiting, answer = await _saved_handover_decisions(state)
+    question = ("Before I write anything, should Morgan remain accountable, should I use the Tuesday-morning "
+                "cutoff, and may I turn it into a checklist now?")
+    result = "Handover checklist\n- Owner: Morgan.\n- Cutoff: Tuesday at 10:00 UTC.\n- Deliver the handover note."
+    state.responses.extend([_answer(json.dumps({"input_request": question})), _answer(result), _answer(result)])
+    state.follow_up_responses.append(_answer("CONTINUE"))
+    before = len(_content_requests(state))
+    assert await runtime.run_once()
+    completed = await state.store.agents.get(user_id=state.owner.user_id, task_id=waiting["id"])
+    assert completed["id"] == waiting["id"] and completed["status"] == "completed" and completed["result"] == result
+    assert completed["steps"][0] == waiting["steps"][0] and completed["attempts"] == 2
+    assert completed["input_requests"] == [{**waiting["input_requests"][0], "answer": answer,
+        "answered_at": completed["input_requests"][0]["answered_at"]}]
+    requests = _content_requests(state)[before:]
+    assert len(requests) == 3
+    assert [_task_context(request)["current_stage"] for request in requests] == ["Work", "Work", "Review"]
+    assert all(_task_context(request)["clarifications"][0]["answer"] == answer for request in requests)
+    corrections = [message for request in requests for message in request["messages"]
+        if message["role"] == "system" and "Continue the assigned task using the user's saved answers" in message["content"]]
+    assert len(corrections) == 1 and corrections[0] in requests[1]["messages"]
+    assert len(state.follow_up_requests) == 1
+    follow_up = json.loads(state.follow_up_requests[0]["messages"][1]["content"])
+    assert follow_up["proposed_question"] == question and follow_up["clarifications"][0]["answer"] == answer
+    assert len(await state.store.agents.list(user_id=state.owner.user_id)) == 1
+    assert not state.responses and not state.follow_up_responses and not state.tool_requests
+
+
+async def test_distinct_material_follow_up_is_saved_pending_in_same_agent_after_local_ask_decision(state):
+    runtime, first, _answer_text = await _saved_handover_decisions(state)
+    question = "What is the approved internal destination for this handover?"
+    state.responses.append(_answer(json.dumps({"input_request": question})))
+    state.follow_up_responses.append(_answer("ASK"))
+    assert await runtime.run_once()
+    waiting = await state.store.agents.get(user_id=state.owner.user_id, task_id=first["id"])
+    assert waiting["id"] == first["id"] and waiting["status"] == "waiting_for_input"
+    assert len(waiting["input_requests"]) == 2 and waiting["input_requests"][-1]["question"] == question
+    assert waiting["input_requests"][-1]["answer"] is None and waiting["input_requests"][-1]["step_id"] == "research"
+    assert waiting["steps"][0] == first["steps"][0] and waiting["steps"][2]["status"] == "pending"
+    assert len(state.follow_up_requests) == 1 and not state.tool_requests
+
+
+async def test_repeated_reconfirmation_stops_after_the_existing_single_correction_pass(state):
+    runtime, waiting, _answer_text = await _saved_handover_decisions(state)
+    question = "Should I keep Morgan responsible and prepare the checklist for the agreed Tuesday cutoff?"
+    state.responses.extend([_answer(json.dumps({"input_request": question}))] * 2)
+    state.follow_up_responses.extend([_answer("CONTINUE"), _answer("CONTINUE")])
+    before = len(_content_requests(state))
+    assert await runtime.run_once()
+    failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=waiting["id"])
+    assert failed["status"] == "failed" and "kept asking for confirmation" in failed["error"]
+    assert len(failed["input_requests"]) == 1 and len(_content_requests(state)[before:]) == 2
+    assert len(state.follow_up_requests) == 2 and failed["steps"][2]["status"] == "pending"
+
+
 @pytest.mark.parametrize("marked_question", [
     f'2. ✅ Question asked: *"{QUESTION}"*',
     f'**Question:** {QUESTION}',
@@ -170,7 +245,7 @@ async def test_reported_work_blocker_waits_then_continues_same_agent_without_inv
             assert "saved_work_checkpoint_labels" not in context
 
 
-async def test_question_limit_allows_one_correction_and_reuses_answers_on_rerun(state):
+async def test_question_limit_resets_on_rerun_and_reuses_answers(state):
     user_id = state.owner.user_id
     created = await state.store.agents.create(
         user_id=user_id, objective=OBJECTIVE, request_id="exhausted-questions",
@@ -203,24 +278,41 @@ async def test_question_limit_allows_one_correction_and_reuses_answers_on_rerun(
     assert failed["status"] == "failed" and "three-question clarification limit" in failed["error"]
     assert len(failed["input_requests"]) == 3 and len(_content_requests(state)[before:]) == 2
 
-    await state.store.agents.control(
+    queued = await state.store.agents.control(
         user_id=user_id, task_id=task_id, expected_revision=failed["revision"], action="rerun",
     )
-    partial = "Approved subtotal is $131.00. Delivery address remains unspecified."
-    state.responses.extend([fourth, _answer(partial), _answer(partial)])
+    assert queued["steps"][0] == failed["steps"][0]
+    assert queued["input_requests"] == failed["input_requests"]
+    assert "input_request_base" not in queued
+
+    state.responses.append(fourth)
+    assert await runtime.run_once()
+    waiting = await state.store.agents.get(user_id=user_id, task_id=task_id)
+    assert waiting["status"] == "waiting_for_input" and len(waiting["input_requests"]) == 4
+    assert waiting["input_requests"][:3] == failed["input_requests"]
+    pending = waiting["input_requests"][-1]
+    assert pending["question"] == "What is the delivery address?"
+    assert _task_context(_content_requests(state)[-1])["remaining_clarifications"] == 3
+    await state.store.agents.answer_input(
+        user_id=user_id, task_id=task_id, request_id=pending["id"],
+        expected_revision=waiting["revision"], answer="8 Cedar Lane.",
+    )
+
+    result = "Approved subtotal is $131.00. Deliver to 8 Cedar Lane on Wednesday."
+    state.responses.extend([_answer(result), _answer(result)])
     assert await runtime.run_once()
     completed = await state.store.agents.get(user_id=user_id, task_id=task_id)
-    assert completed["status"] == "completed" and completed["result"] == partial
+    assert completed["status"] == "completed" and completed["result"] == result
     assert completed["steps"][0]["result"] == plan
-    assert completed["input_requests"] == failed["input_requests"]
-    corrected = _content_requests(state)[-2]
-    assert any("All clarification slots have been used" in message["content"] for message in corrected["messages"])
-    assert [item["answer"] for item in _task_context(corrected)["clarifications"]] == [
-        answer for _, answer in questions
+    assert completed["input_requests"][:3] == failed["input_requests"]
+    resumed = _task_context(_content_requests(state)[-2])
+    assert resumed["remaining_clarifications"] == 2
+    assert [item["answer"] for item in resumed["clarifications"]] == [
+        *(answer for _, answer in questions), "8 Cedar Lane.",
     ]
 
 
-async def test_plan_rerun_counts_dismissed_questions_before_requesting_input(state):
+async def test_plan_rerun_keeps_dismissed_questions_out_of_context_and_renews_allowance(state):
     user_id = state.owner.user_id
     repository = state.store.agents
     created = await repository.create(
@@ -255,25 +347,18 @@ async def test_plan_rerun_counts_dismissed_questions_before_requesting_input(sta
             assert [item["answer"] for item in queued["input_requests"]] == ["Riverside"]
             assert "input_request_count" not in queued
 
-    state.responses.extend([
-        _answer('{"input_request":"When does the meeting start?"}'),
-        _answer("Plan the Riverside agenda around the known topics."),
-        _answer("Riverside kickoff: introductions, priorities, and next steps."),
-        _answer("Riverside kickoff: introductions, priorities, and next steps."),
-    ])
+    state.responses.append(_answer('{"input_request":"When does the meeting start?"}'))
     before = len(_content_requests(state))
     assert await runtime.run_once()
-    completed = await repository.get(user_id=user_id, task_id=task_id)
-    assert completed["status"] == "completed"
-    assert [item["answer"] for item in completed["input_requests"]] == ["Riverside"]
-    assert len(_content_requests(state)[before:]) == 4
-    initial, corrected = _content_requests(state)[before:before + 2]
-    for payload in (initial, corrected):
-        context = _task_context(payload)
-        assert context["current_stage"] == "Plan" and context["remaining_clarifications"] == 0
-        assert context["clarifications"] == [{"step_id": "plan", "question": questions[0], "answer": "Riverside"}]
-        assert all(question not in json.dumps(payload) for question in questions[1:])
-    assert any("All clarification slots have been used" in message["content"] for message in corrected["messages"])
+    waiting = await repository.get(user_id=user_id, task_id=task_id)
+    assert waiting["status"] == "waiting_for_input"
+    assert [item["answer"] for item in waiting["input_requests"]] == ["Riverside", None]
+    assert waiting["input_requests"][-1]["question"] == "When does the meeting start?"
+    (payload,) = _content_requests(state)[before:]
+    context = _task_context(payload)
+    assert context["current_stage"] == "Plan" and context["remaining_clarifications"] == 3
+    assert context["clarifications"] == [{"step_id": "plan", "question": questions[0], "answer": "Riverside"}]
+    assert all(question not in json.dumps(payload) for question in questions[1:])
 
 
 @pytest.mark.parametrize("failure", ["output-limit", "question-limit"])

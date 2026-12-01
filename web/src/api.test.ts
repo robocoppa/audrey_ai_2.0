@@ -420,9 +420,13 @@ describe("saved agent task requests", () => {
     await expect(listAgentTasks()).rejects.toThrow("The saved Work progress could not be read.");
   });
 
-  it("reads Work questions and Planning answers across task responses without extra provider metadata", async () => {
+  it("reads questions across reruns and task responses without extra provider metadata", async () => {
     const planningAnswer = { ...question, id: "question-plan", step_id: "plan", question: "Which garden?", answer: "Fern Circle", answered_at: "2026-11-13T15:00:10Z" };
-    const input_requests = [planningAnswer, question];
+    const workAnswers = [
+      { ...question, id: "question-ceiling", question: "What is the spending ceiling?", answer: "$180.00", answered_at: "2026-11-13T15:00:20Z" },
+      { ...question, id: "question-week", question: "Which week should the supplies arrive?", answer: "The last week of November.", answered_at: "2026-11-13T15:00:30Z" },
+    ];
+    const input_requests = [planningAnswer, ...workAnswers, question];
     const value = { id: "agent-owned", input_requests: input_requests.map((item) => ({ ...item, provider_debug: "discard" })) };
     const fetchMock = vi.fn().mockImplementation(async (path: string) => jsonResponse(path === "/api/agents" ? { items: [value] } : value));
     vi.stubGlobal("fetch", fetchMock);
@@ -442,8 +446,8 @@ describe("saved agent task requests", () => {
     [{ ...question, answer: "Wednesday", answered_at: null }],
     [{ ...question, answered_at: question.created_at }],
     [{ ...question, created_at: "invalid" }],
-    [question, question],
-    Array.from({ length: 4 }, (_, index) => ({ ...question, id: `question-${index}` })),
+    [question, { ...question, answer: "Wednesday", answered_at: question.created_at }],
+    [question, { ...question, id: "another-pending-question" }],
   ])("rejects unsupported, malformed or oversized agent questions %#", async (...input_requests) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ input_requests })));
     await expect(getAgentTask("owned")).rejects.toThrow("The saved agent questions could not be read.");

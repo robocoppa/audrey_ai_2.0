@@ -7,7 +7,7 @@ import pytest
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
 from audrey.app_state.agents import AgentTaskError
-from audrey.app_state.migrations import MIGRATIONS
+from audrey.app_state.migrations import AGENT_INPUT_REQUEST_BASE_DEFINITION, MIGRATIONS
 
 
 async def test_schema39_preserves_schema38_history_and_allows_only_native_review_tools(tmp_path, monkeypatch):
@@ -15,6 +15,12 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 38))
         legacy = ApplicationStore(path)
+        # Seed historical rows with current methods, then remove this private
+        # compatibility column before testing the actual historical migration.
+        legacy._conn.execute(" ".join((
+            "ALTER TABLE app_agent_tasks ADD COLUMN input_request_base",
+            AGENT_INPUT_REQUEST_BASE_DEFINITION,
+        )))
         # Current repository methods need this private field while generating
         # historical rows. Remove it below before exercising any migration.
         legacy._conn.execute(
@@ -46,6 +52,7 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
             legacy.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         assert not connection.execute("SELECT 1 FROM app_agent_tasks WHERE attempt_base!=0").fetchone()
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN attempt_base")
         assert "attempt_base" not in {row[1] for row in connection.execute("PRAGMA table_info(app_agent_tasks)")}
@@ -67,7 +74,7 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 49
+        assert upgraded.schema_version == 50
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
         await upgraded.agents.finish_event(**lease, seq=seq, input_tokens=49, output_tokens=20, duration_ms=11)

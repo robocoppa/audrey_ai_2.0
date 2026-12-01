@@ -33,6 +33,7 @@ from audrey.background_admission import BackgroundGenerationGate
 from audrey.model_catalog import resolve_model
 from audrey.models.ollama import OllamaClient, OllamaError, generation_budget
 from audrey.pipeline.prompts import (
+    AGENT_FOLLOW_UP_SYSTEM,
     AGENT_PLAN_CAPABILITIES_SYSTEM,
     AGENT_PLAN_FILE_READS_SYSTEM,
     AGENT_PLAN_SYSTEM,
@@ -81,19 +82,23 @@ _ROUTINE_PREFERENCE = re.compile(
 )
 
 
+class _IncompleteAgentOutputError(AgentDispatchStoppedError):
+    """A model call ended without complete usable text."""
+
+
 def _require_complete_text(
     step_id: str, result: Any, reason: str, *, thinking: bool = False
 ) -> None:
     label = "Work" if step_id == "research" else step_id.capitalize()
     if reason == "length":
-        raise AgentDispatchStoppedError(
+        raise _IncompleteAgentOutputError(
             f"{label} reached the local model's output limit before finishing."
         )
     if not isinstance(result, str):
-        raise AgentDispatchStoppedError(f"{label} returned invalid report text.")
+        raise _IncompleteAgentOutputError(f"{label} returned invalid report text.")
     if not result.strip():
         detail = " after reasoning" if thinking else ""
-        raise AgentDispatchStoppedError(f"{label} returned no report text{detail}.")
+        raise _IncompleteAgentOutputError(f"{label} returned no report text{detail}.")
 
 
 def _has_root_control_key(candidate: str, key_name: str) -> bool:
@@ -186,7 +191,8 @@ def _bare_input_request(text: str) -> str | None:
 
 def _remaining_clarifications(task: dict) -> int:
     count = max(task.get("input_request_count", 0), len(task.get("input_requests", [])))
-    return max(0, MAX_AGENT_INPUT_REQUESTS - count)
+    used = count - task.get("input_request_base", 0)
+    return max(0, MAX_AGENT_INPUT_REQUESTS - used)
 
 
 def _clarification_result(result: str, task: dict, *, step_id: str) -> str | AgentInputRequest:
@@ -277,7 +283,7 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
     if _remaining_clarifications(task) == 0:
         raise invalid(
             "question_limit",
-            message="The agent reached its three-question clarification limit.",
+            message="The agent reached its three-question clarification limit for this run. Use Run again to continue.",
             correction=(
                 "All clarification slots have been used. Continue using the saved answers. "
                 "If essential information remains missing, give the work you can complete and state "
@@ -703,7 +709,7 @@ class _LocalOnlyClient:
 
 
 class ResearchAgentExecutor:
-    """One explicit local model; no classifier, model panel or fallback."""
+    """Execute and check follow-ups with one verified local model."""
 
     def __init__(self, app, *, client_factory=None, react_runner=None):
         self.app = app
@@ -964,84 +970,134 @@ class ResearchAgentExecutor:
             options = {"num_predict": max_tokens}
             generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
             retrieved = []
-            with (
-                local.scope(),
-                agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
-                generation_budget(check_generation, record_generation),
-                agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
-                if native_files else nullcontext(),
-                agent_file_read_scope(app=self.app, principal=principal, task=task)
-                if native_reads else nullcontext(),
-                agent_calculator_scope(app=self.app, principal=principal, task=task)
-                if native_calculator else nullcontext(),
-                agent_progress_scope(app=self.app, principal=principal, task=task)
-                if native_progress else nullcontext(),
-            ):
-                if native_step:
-                    report = await (self.react_runner or run_react)(
-                        local,
-                        self.app.state.health,
-                        tools,
-                        model=settings.model,
-                        messages=messages,
-                        options=options,
-                        timeout_s=settings.step_timeout_seconds,
-                        max_rounds=settings.max_tool_rounds,
-                        compress_after_round=settings.max_tool_rounds + 1,
-                        compress_keep_last=20,
-                        max_tool_result_chars=6000,
-                        tool_dispatch_timeout_s=30,
-                            user_id=principal.storage_namespace,
-                        gate=generation_gate,
-                        location="local",
-                        max_web_searches=4,
+
+            async def check_follow_up(question: str) -> None:
+                if not clarifications:
+                    return
+                inputs = {
+                    "objective": task_context["objective"], "current_stage": task_context["current_stage"],
+                    "clarifications": clarifications, "proposed_question": question,
+                }
+                if project_context and project_context["instructions"]:
+                    inputs["project_instructions"] = project_context["instructions"]
+                timeout = min(30, settings.step_timeout_seconds)
+                try:
+                    with generation_budget(check_generation, record_generation):
+                        async with (
+                            asyncio.timeout(timeout),
+                            generation_gate.acquire(
+                                settings.model, location="local", user_id=principal.storage_namespace,
+                            ),
+                        ):
+                            decision = await local.chat(
+                                model=settings.model,
+                                messages=[
+                                    {"role": "system", "content": AGENT_FOLLOW_UP_SYSTEM},
+                                    {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
+                                ],
+                                think=False,
+                                options={"temperature": 0, "num_predict": 16},
+                                timeout_s=timeout,
+                            )
+                except (OllamaError, _IncompleteAgentOutputError, TimeoutError):
+                    # Keep a valid question available if its review is unavailable.
+                    await authorize()
+                    return
+                message = decision.get("message")
+                if decision.get("done") is not True or decision.get("done_reason") != "stop" or not isinstance(message, dict):
+                    return
+                content = message.get("content")
+                if isinstance(content, str) and content.strip().upper() == "CONTINUE" and not message.get("tool_calls"):
+                    logger.info("Agent skipped an unnecessary follow-up task=%s stage=%s", task["id"], step_id)
+                    raise AgentClarificationRejectedError(
+                        "The agent kept asking for confirmation of information it already had.",
+                        correction=(
+                            "Continue the assigned task using the user's saved answers as instructions. "
+                            "Apply decisions they already made, including those expressed in their own words. "
+                            "Finish the requested deliverable or report the useful result and any real limitations. "
+                            "Ask another question only if a genuinely unresolved decision blocks that work."
+                        ),
                     )
-                    result, reason, retrieved = (
-                        report.content,
-                        report.done_reason,
-                        report.retrieved,
-                    )
-                else:
-                    async with generation_gate.acquire(
-                        settings.model, location="local", user_id=principal.storage_namespace
-                    ):
-                        response = await local.chat(
+
+            with local.scope():
+                with (
+                    generation_budget(check_generation, record_generation),
+                    agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
+                    agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
+                    if native_files else nullcontext(),
+                    agent_file_read_scope(app=self.app, principal=principal, task=task)
+                    if native_reads else nullcontext(),
+                    agent_calculator_scope(app=self.app, principal=principal, task=task)
+                    if native_calculator else nullcontext(),
+                    agent_progress_scope(app=self.app, principal=principal, task=task)
+                    if native_progress else nullcontext(),
+                ):
+                    if native_step:
+                        report = await (self.react_runner or run_react)(
+                            local,
+                            self.app.state.health,
+                            tools,
                             model=settings.model,
                             messages=messages,
                             options=options,
-                            # Plan is a small saved outline, not the task itself.
-                            # Qwen's default reasoning can exhaust the default
-                            # 2,048-token allowance before an outline. Keep Work
-                            # and Review on their existing reasoning policy.
-                            think=False if step_id == "plan" else None,
                             timeout_s=settings.step_timeout_seconds,
+                            max_rounds=settings.max_tool_rounds,
+                            compress_after_round=settings.max_tool_rounds + 1,
+                            compress_keep_last=20,
+                            max_tool_result_chars=6000,
+                            tool_dispatch_timeout_s=30,
+                            user_id=principal.storage_namespace,
+                            gate=generation_gate,
+                            location="local",
+                            max_web_searches=4,
                         )
-                    result = (response.get("message") or {}).get("content") or ""
-                    reason = response.get("done_reason", "")
-            await authorize()
-            _require_complete_text(step_id, result, reason)
-            if len(result.encode("utf-8")) > 60000:
-                raise AgentDispatchStoppedError("The report exceeded its saved-output limit.")
-            parsed = _clarification_result(result, task, step_id=step_id)
-            if isinstance(parsed, AgentInputRequest):
-                return parsed
-            if step_id == "research":
-                with self.app.state.application_store._lock:
-                    repository.fence_execution(**lease)
-                    current = repository._lease(**lease)
-                    work = next(step for step in current["steps"] if step["id"] == "research")
-                    saved_checkpoint_count = len(work.get("work_checkpoints", []))
-            result = _work_checkpoint_result(
-                parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
-            )
-            if isinstance(result, AgentWorkCheckpoint):
-                return result
-            if step_id == "research":
-                question = _reported_work_question(result)
-                if question is not None:
+                        result, reason, retrieved = (
+                            report.content,
+                            report.done_reason,
+                            report.retrieved,
+                        )
+                    else:
+                        async with generation_gate.acquire(
+                            settings.model, location="local", user_id=principal.storage_namespace
+                        ):
+                            response = await local.chat(
+                                model=settings.model,
+                                messages=messages,
+                                options=options,
+                                # Plan is a small saved outline, not the task itself.
+                                # Qwen's default reasoning can exhaust the default
+                                # 2,048-token allowance before an outline. Keep Work
+                                # and Review on their existing reasoning policy.
+                                think=False if step_id == "plan" else None,
+                                timeout_s=settings.step_timeout_seconds,
+                            )
+                        result = (response.get("message") or {}).get("content") or ""
+                        reason = response.get("done_reason", "")
+                await authorize()
+                _require_complete_text(step_id, result, reason)
+                if len(result.encode("utf-8")) > 60000:
+                    raise AgentDispatchStoppedError("The report exceeded its saved-output limit.")
+                parsed = _clarification_result(result, task, step_id=step_id)
+                if isinstance(parsed, AgentInputRequest):
+                    await check_follow_up(parsed.question)
+                    return parsed
+                if step_id == "research":
+                    with self.app.state.application_store._lock:
+                        repository.fence_execution(**lease)
+                        current = repository._lease(**lease)
+                        work = next(step for step in current["steps"] if step["id"] == "research")
+                        saved_checkpoint_count = len(work.get("work_checkpoints", []))
+                result = _work_checkpoint_result(
+                    parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
+                )
+                if isinstance(result, AgentWorkCheckpoint):
+                    return result
+                if step_id == "research" and (question := _reported_work_question(result)) is not None:
                     recovered = _clarification_result(json.dumps({"input_request": question}), task, step_id=step_id)
+                    await check_follow_up(question)
                     logger.info("Agent recovered a Work input request task=%s", task["id"])
                     return recovered
+            if step_id == "research":
                 urls, size = [], 0
                 for source in retrieved:
                     url = source.get("url", "")

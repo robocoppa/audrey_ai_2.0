@@ -102,6 +102,53 @@ WATCH_PAGE_TABLE_SQL = (
 )
 
 
+AGENT_INPUT_REQUEST_BASE_DEFINITION = (
+    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(input_request_base)='integer' AND input_request_base>=0)"
+)
+
+AGENT_INPUT_REQUEST_HISTORY_SQL = (
+    """
+    CREATE TABLE app_agent_input_requests_v50 (
+      request_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL REFERENCES app_agent_tasks(task_id) ON DELETE CASCADE,
+      task_revision INTEGER NOT NULL CHECK (task_revision>=1),
+      sequence_no INTEGER NOT NULL CHECK (sequence_no>=1),
+      step_id TEXT NOT NULL CHECK (step_id IN ('plan','research')),
+      question TEXT NOT NULL CHECK (length(CAST(question AS BLOB)) BETWEEN 1 AND 2000),
+      answer TEXT CHECK (length(CAST(answer AS BLOB)) BETWEEN 1 AND 8000),
+      created_at TEXT NOT NULL,
+      answered_at TEXT,
+      answer_revision INTEGER CHECK (answer_revision>=1),
+      dismissed_at TEXT,
+      notice_title TEXT NOT NULL CHECK (length(notice_title) BETWEEN 1 AND 100),
+      read_at TEXT,
+      UNIQUE (task_id,sequence_no),
+      CHECK ((answer IS NULL AND answered_at IS NULL AND answer_revision IS NULL)
+        OR (answer IS NOT NULL AND answered_at IS NOT NULL AND answer_revision IS NOT NULL))
+    );
+    """,
+    """
+    INSERT INTO app_agent_input_requests_v50
+      (request_id,user_id,task_id,task_revision,sequence_no,step_id,question,answer,
+       created_at,answered_at,answer_revision,dismissed_at,notice_title,read_at)
+      SELECT request_id,user_id,task_id,task_revision,sequence_no,step_id,question,answer,
+             created_at,answered_at,answer_revision,dismissed_at,notice_title,read_at
+      FROM app_agent_input_requests;
+    """,
+    "DROP TABLE app_agent_input_requests;",
+    "ALTER TABLE app_agent_input_requests_v50 RENAME TO app_agent_input_requests;",
+    """
+    CREATE UNIQUE INDEX idx_app_agent_input_pending
+      ON app_agent_input_requests(task_id) WHERE answer IS NULL AND dismissed_at IS NULL;
+    """,
+    """
+    CREATE INDEX idx_app_agent_input_owner_task
+      ON app_agent_input_requests(user_id,task_id,created_at,request_id);
+    """,
+)
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
         1,
@@ -1986,9 +2033,17 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             *WATCH_PAGE_TABLE_SQL,
         )),
     ),
+    (
+        50,
+        "\n".join((
+            f"ALTER TABLE app_agent_tasks ADD COLUMN input_request_base {AGENT_INPUT_REQUEST_BASE_DEFINITION};",
+            *AGENT_INPUT_REQUEST_HISTORY_SQL,
+        )),
+    ),
 )
 
 __all__ = [
+    "AGENT_INPUT_REQUEST_BASE_DEFINITION", "AGENT_INPUT_REQUEST_HISTORY_SQL",
     "MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL",
     "WATCH_PAGE_COLUMN_DEFINITIONS", "WATCH_PAGE_TABLE_SQL",
 ]

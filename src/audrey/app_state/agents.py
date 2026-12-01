@@ -59,7 +59,7 @@ _PUBLIC_FIELDS = (
     "objective", "title", "status", "revision", "created_at", "updated_at", "result", "error", "attempts",
 )
 _SAVED_FIELDS = (
-    "status", "revision", "attempts", "attempt_base", "fence", "lease_token", "lease_expires_at",
+    "status", "revision", "attempts", "attempt_base", "input_request_base", "fence", "lease_token", "lease_expires_at",
     "accounted_at", "active_seconds", "operations", "result", "error", "updated_at", "title", "title_attempted",
 )
 
@@ -271,7 +271,7 @@ class AgentsRepository:
             **{key: record[key] for key in (
                 "user_id", "lease_token", "lease_expires_at", "fence", "limits",
                 "operations", "active_seconds", "attempt_base",
-                "title_attempted", "input_request_count",
+                "title_attempted", "input_request_base", "input_request_count",
             )},
             "title_generated": bool(record["title"]),
             "current_step": next(
@@ -298,7 +298,7 @@ class AgentsRepository:
         if len(steps_json.encode("utf-8")) > 200000:
             raise AgentTaskLimitError("Agent saved step storage allowance exhausted.")
         self._conn.execute(
-            "UPDATE app_agent_tasks SET status=?,revision=?,attempts=?,attempt_base=?,fence=?,lease_token=?,"
+            "UPDATE app_agent_tasks SET status=?,revision=?,attempts=?,attempt_base=?,input_request_base=?,fence=?,lease_token=?,"
             "lease_expires_at=?,accounted_at=?,active_seconds=?,operations=?,result=?,error=?,"
             "updated_at=?,title=?,title_attempted=?,steps_json=? WHERE task_id=?",
             (*[record[key] for key in _SAVED_FIELDS],
@@ -1143,7 +1143,7 @@ class AgentsRepository:
             if self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("The agent's question stage has changed.")
             count = record["input_request_count"]
-            if count >= MAX_AGENT_INPUT_REQUESTS:
+            if count - record["input_request_base"] >= MAX_AGENT_INPUT_REQUESTS:
                 raise AgentTaskLimitError("Agent clarification allowance exhausted.")
             now, request_id = _stamp(self._clock()), str(uuid.uuid4())
             # The model's question is a durable result of its reserved work. It
@@ -1286,9 +1286,10 @@ class AgentsRepository:
                 self._budget(record)
                 if record["operations"] >= record["limits"]["max_operations"]:
                     raise AgentTaskLimitError("Agent operation allowance exhausted.")
-                # Explicit owner intent starts a fresh bounded recovery window.
-                # Lifetime attempt numbers and all other usage stay cumulative.
+                # Explicit owner intent renews the retry and clarification allowances.
+                # Keep the lifetime attempt numbers and question history.
                 record["attempt_base"] = record["attempts"]
+                record["input_request_base"] = record["input_request_count"]
                 # Continue unfinished work; a fully finished report gets fresh
                 # Work/Review while its committed Plan remains reusable.
                 if all(step["status"] == "completed" for step in record["steps"]):

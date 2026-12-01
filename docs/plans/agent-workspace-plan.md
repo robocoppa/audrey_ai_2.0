@@ -77,13 +77,12 @@ saved step results/reports, pause/resume/cancel, rerun the same agent and delete
 terminal history. Run again preserves completed checkpoints on unfinished tasks;
 completed tasks repeat Work/Review using the saved Plan. The agent ID and
 selection stay the same. Lists return compact summaries and load the selected report separately.
-Schema 40 separates a run's bounded worker claims from the lifetime attempt
-history. Run again renews only the retry allowance, including for an Agent whose
-previous run exhausted it. Automatic retry, restart, pause/resume and answering
-questions retain the current run's usage. Lifetime attempt labels, operation/time
-charges, file limits, Plans and source pins remain. The additive migration starts
-existing tasks at the original accounting baseline; upgrading grants no automatic
-retry. Backend rebuild and an owner-operated same-Agent retry are required.
+Schema 40 tracks worker claims per run. Schema 50 tracks the clarification
+allowance per run. Run again renews both allowances on the same Agent. Automatic
+retry, restart, pause/resume and answering questions retain the current run's
+usage. Lifetime attempt labels, operation/time charges, file limits, Plans and
+source pins carry forward. Rebuild the backend and UI to deploy the clarification
+reset and display the longer question history.
 Review can now reread frozen selected-file ranges and save corrected deliverables
 through the native tools. It has no web or personal-file tools. Successful file
 publication records the current version per filename; Review corrections replace
@@ -501,15 +500,17 @@ original Plan and source pins retained. Type checking, lint and the production U
 build pass. Scripted local replies verify this integration; the new Work-question
 flow still needs the real-model/browser check below.
 
-Plan and Work share at most three questions per task lifetime,
-2,000 UTF-8 bytes per question and 8,000 per answer. It preserves original objectives,
-completed Plans and all operation/attempt/time usage. Pending questions require an
-answer or Cancel; generic Resume cannot bypass them. Run again after cancellation
-dismisses an unanswered question and retains answered history. Task/account deletion
-erases these records. Strict output/answer validation, idempotent queued-answer retries,
+Plan and Work share at most three questions per run, with up to 2,000 UTF-8 bytes
+per question and 8,000 per answer. Pending questions require an answer or Cancel.
+Run again renews the question allowance, retains answered history, and dismisses
+any cancelled run's unanswered question. Schema 50 preserves existing questions
+and usage during upgrade. Task/account deletion erases these records. Strict
+output/answer validation, idempotent queued-answer retries,
 post-await ownership/deletion/revision fences and plain-text rendering cover stale or
-invalid requests. No extra classifier, cloud model, external delivery or additional
-tool authority is added. Rebuild backend and UI; schema 41 applies automatically.
+invalid requests. After an answer is saved, the same local model checks whether a
+proposed follow-up needs to interrupt the task. For an unnecessary question, the
+Agent gets one pass to continue using the saved answers. Rebuild backend and UI.
+Schema upgrades apply automatically.
 
 #### Work-question interactive check
 

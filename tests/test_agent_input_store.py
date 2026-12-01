@@ -143,7 +143,7 @@ async def test_work_question_preserves_plan_and_charges_and_revokes_late_worker(
         second.close()
 
 
-async def test_plan_and_work_questions_share_one_lifetime_limit(state):
+async def test_plan_and_work_questions_share_one_limit_per_run(state):
     waiting, _ = await _waiting(state)
     await _answer(state, waiting)
     task = await state.store.agents.claim()
@@ -270,7 +270,7 @@ async def test_answered_clarifications_survive_saved_plan_and_completed_task_rer
         await state.store.agents.request_input(**_lease(task), question="Too late to ask?")
 
 
-async def test_three_questions_lifetime_limit_includes_answered_questions(state):
+async def test_three_question_limit_counts_answers_in_each_run(state):
     waiting, _ = await _waiting(state)
     for number in range(1, 3):
         await _answer(state, waiting)
@@ -280,10 +280,25 @@ async def test_three_questions_lifetime_limit_includes_answered_questions(state)
     task = await state.store.agents.claim()
     with pytest.raises(AgentTaskError, match="clarification allowance"):
         await state.store.agents.request_input(**_lease(task), question="Fourth question?")
-    assert len(task["input_requests"]) == 3
+    first_answers = task["input_requests"]
+    failed = await state.store.agents.fail(**_lease(task), error="Clarification allowance exhausted.")
+    queued = await state.store.agents.control(
+        user_id=state.owner.user_id, task_id=task["id"], expected_revision=failed["revision"], action="rerun",
+    )
+    assert queued["input_requests"] == first_answers
+    task = await state.store.agents.claim()
+    assert task["input_request_base"] == 3
+    for number in range(4, 7):
+        waiting = await state.store.agents.request_input(**_lease(task), question=f"Clarify detail {number}?")
+        assert len(waiting["input_requests"]) == number
+        await _answer(state, waiting)
+        task = await state.store.agents.claim()
+    with pytest.raises(AgentTaskError, match="clarification allowance"):
+        await state.store.agents.request_input(**_lease(task), question="Seventh question?")
+    assert task["input_requests"][:3] == first_answers
 
 
-async def test_dismissing_unanswered_questions_does_not_reset_lifetime_limit(state):
+async def test_rerun_retires_pending_questions_and_preserves_history_numbering(state):
     waiting, _ = await _waiting(state)
     for number in range(3):
         cancelled = await state.store.agents.control(
@@ -296,12 +311,13 @@ async def test_dismissing_unanswered_questions_does_not_reset_lifetime_limit(sta
         )
         assert rerun["input_requests"] == []
         task = await state.store.agents.claim()
-        if number < 2:
-            waiting = await state.store.agents.request_input(**_lease(task), question=f"Question {number + 2}?")
-        else:
-            with pytest.raises(AgentTaskError, match="clarification allowance"):
-                await state.store.agents.request_input(**_lease(task), question="Fourth question?")
-    assert state.store._conn.execute("SELECT COUNT(*) FROM app_agent_input_requests").fetchone()[0] == 3
+        assert task["input_request_base"] == number + 1
+        waiting = await state.store.agents.request_input(**_lease(task), question=f"Question {number + 2}?")
+    rows = state.store._conn.execute(
+        "SELECT sequence_no,dismissed_at FROM app_agent_input_requests ORDER BY sequence_no",
+    ).fetchall()
+    assert [row["sequence_no"] for row in rows] == [1, 2, 3, 4]
+    assert all(row["dismissed_at"] for row in rows[:3]) and rows[-1]["dismissed_at"] is None
 
 
 @pytest.mark.parametrize("value", ["", "  ", "é" * 1001, "\ud800"])
@@ -399,10 +415,10 @@ async def test_additive_migration_preserves_existing_tasks_notices_and_no_input_
     failed = await state.store.agents.fail(**_lease(task), error="A saved failure.")
     with state.store._lock, state.store._conn:
         state.store._conn.execute("DROP TABLE app_agent_input_requests")
-        state.store._conn.execute("DELETE FROM app_schema_migrations WHERE version IN (31,41)")
+        state.store._conn.execute("DELETE FROM app_schema_migrations WHERE version IN (31,41,50)")
     second = ApplicationStore(state.store.path)
     try:
-        assert second.schema_version == 49
+        assert second.schema_version == 50
         assert await second.agents.get(user_id=state.owner.user_id, task_id=task["id"]) == failed
         assert (await second.notifications.feed(user_id=state.owner.user_id))["unread_count"] == 1
         assert second._conn.execute("SELECT COUNT(*) FROM app_agent_input_requests").fetchone()[0] == 0

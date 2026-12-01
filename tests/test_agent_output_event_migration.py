@@ -7,7 +7,7 @@ import pytest
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
 from audrey.app_state.agents import AgentTaskError
-from audrey.app_state.migrations import MIGRATIONS
+from audrey.app_state.migrations import AGENT_INPUT_REQUEST_BASE_DEFINITION, MIGRATIONS
 
 
 def lease(task):
@@ -19,6 +19,12 @@ async def test_schema45_preserves_schema44_events_and_bounds_output_read_stages(
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 44))
         legacy = ApplicationStore(path)
+        # Seed historical rows with current methods, then remove this private
+        # compatibility column before testing the actual historical migration.
+        legacy._conn.execute(" ".join((
+            "ALTER TABLE app_agent_tasks ADD COLUMN input_request_base",
+            AGENT_INPUT_REQUEST_BASE_DEFINITION,
+        )))
         owner = await legacy.resolve_external_identity(provider="test", subject="alice", email="alice@example.com",
             display_name="Alice", role="user", auth_method="test")
         other = await legacy.resolve_external_identity(provider="test", subject="bob", email="bob@example.com",
@@ -45,6 +51,7 @@ async def test_schema45_preserves_schema44_events_and_bounds_output_read_stages(
 
     # Roll back a failure after replacing the populated old table.
     with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         connection.execute("CREATE TRIGGER reject_schema45 BEFORE INSERT ON app_schema_migrations "
             "WHEN NEW.version=45 BEGIN SELECT RAISE(ABORT,'fixture'); END")
     with pytest.raises(sqlite3.IntegrityError):
@@ -59,7 +66,7 @@ async def test_schema45_preserves_schema44_events_and_bounds_output_read_stages(
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 49
+        assert upgraded.schema_version == 50
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before_events
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
         assert [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_events ORDER BY task_id,seq")] == before_rows
