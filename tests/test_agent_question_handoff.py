@@ -136,7 +136,7 @@ async def test_prose_wrapped_work_question_waits_then_resumes_after_restart_with
         reopened.close()
 
 
-async def test_malformed_terminal_work_question_stops_without_completing_work_or_review(file_state, caplog):
+async def test_repeated_malformed_work_question_stops_without_completing_work_or_review(file_state, caplog):
     s = file_state
     s.app.state.cfg.raw["agent_tasks"] = {}
     task = await s.store.agents.create(
@@ -148,6 +148,7 @@ async def test_malformed_terminal_work_question_stops_without_completing_work_or
         _answer("Save the draft, ask the question, then finish after the answer."),
         _progress_call(note),
         _answer('PRIVATE_QUESTION_PREAMBLE\n\n{"input_request":42}'),
+        _answer('{"input_request":"Which choice?"} More text.'),
     ])
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
@@ -157,8 +158,10 @@ async def test_malformed_terminal_work_question_stops_without_completing_work_or
     assert saved["steps"][1]["progress"]["note"] == note
     assert saved["steps"][2]["status"] == "pending" and saved["steps"][2]["result"] == ""
     assert saved["input_requests"] == [] and saved["result"] == ""
-    assert not any(payload["messages"][0]["content"].startswith(AGENT_REVIEW_SYSTEM)
-                   for payload in _content_requests(s))
+    calls = _content_requests(s)
+    assert len(calls) == 4
+    assert not any(payload["messages"][0]["content"].startswith(AGENT_REVIEW_SYSTEM) for payload in calls)
+    assert task_context(calls[-1])["saved_progress"] == saved["steps"][1]["progress"]
     assert not any(event["stage"] == "review" for event in await _activity(s, task))
     assert "PRIVATE_INTERMEDIATE_LABEL" not in caplog.text and "PRIVATE_QUESTION_PREAMBLE" not in caplog.text
     assert not s.tool_requests and not s.responses

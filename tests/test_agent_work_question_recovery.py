@@ -361,6 +361,69 @@ async def test_plan_rerun_keeps_dismissed_questions_out_of_context_and_renews_al
     assert all(question not in json.dumps(payload) for question in questions[1:])
 
 
+@pytest.mark.parametrize(("retry_content", "expected_status"), [
+    ("Outline the kickoff agenda from the supplied task.", "completed"),
+    ('{"input_request":"Which location is available?"}', "waiting_for_input"),
+    ('{"input_request": ["Which location is available?"]}', "failed"),
+])
+async def test_rerun_retries_invalid_plan_question_after_dismissing_unanswered_request(
+    state, retry_content, expected_status,
+):
+    repository = state.store.agents
+    user_id = state.owner.user_id
+    created = await repository.create(
+        user_id=user_id, objective="Prepare a kickoff agenda.", request_id="malformed-question-rerun",
+    )
+    task_id = created["id"]
+    runtime = AgentRuntime(repository, state.executor)
+    old_question = "What is the event title?"
+    state.responses.append(_answer(json.dumps({"input_request": old_question})))
+    assert await runtime.run_once()
+    waiting = await repository.get(user_id=user_id, task_id=task_id)
+    assert waiting["status"] == "waiting_for_input"
+    abandoned = waiting["input_requests"][0]
+    assert abandoned["question"] == old_question and abandoned["answer"] is None
+    cancelled = await repository.control(
+        user_id=user_id, task_id=task_id, expected_revision=waiting["revision"], action="cancel",
+    )
+    queued = await repository.control(
+        user_id=user_id, task_id=task_id, expected_revision=cancelled["revision"], action="rerun",
+    )
+    assert queued["id"] == task_id and queued["input_requests"] == []
+
+    state.responses.extend([
+        _answer('{"input_request":"Which venue?"} Additional notes.'),
+        _answer(retry_content),
+    ])
+    if expected_status == "completed":
+        state.responses.extend([_answer("Draft kickoff agenda."), _answer("Final kickoff agenda.")])
+    before = len(_content_requests(state))
+    assert await runtime.run_once()
+    saved = await repository.get(user_id=user_id, task_id=task_id)
+    assert saved["status"] == expected_status and saved["attempts"] == 2
+    calls = _content_requests(state)[before:]
+    assert len(calls) == (4 if expected_status == "completed" else 2)
+    for payload in calls[:2]:
+        context = _task_context(payload)
+        assert context["current_stage"] == "Plan" and context["remaining_clarifications"] == 3
+        assert "clarifications" not in context and old_question not in json.dumps(payload)
+    assert any("Your last reply contained an invalid input request" in message["content"]
+               for message in calls[1]["messages"])
+    if expected_status == "completed":
+        assert saved["steps"][0]["result"] == retry_content
+        assert saved["result"] == "Final kickoff agenda."
+        assert saved["input_requests"] == []
+    elif expected_status == "waiting_for_input":
+        (pending,) = saved["input_requests"]
+        assert pending["id"] != abandoned["id"]
+        assert pending["question"] == "Which location is available?" and pending["answer"] is None
+    else:
+        assert saved["input_requests"] == []
+        assert saved["error"] == "Plan returned an invalid input request."
+        assert saved["steps"][0]["status"] == "pending"
+    assert not state.responses and not state.follow_up_requests
+
+
 @pytest.mark.parametrize("failure", ["output-limit", "question-limit"])
 async def test_prose_recovery_preserves_existing_output_and_question_limits(state, failure):
     current = await _step(state, "research", objective=OBJECTIVE)

@@ -206,9 +206,19 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
             "Agent input request rejected task=%s stage=%s reason=%s chars=%d",
             task.get("id", ""), step_id, reason, len(result),
         )
-        if correction is not None:
-            return AgentClarificationRejectedError(message, correction=correction)
-        return AgentDispatchStoppedError(message or f"{label} returned an invalid input request.")
+        message = message or f"{label} returned an invalid input request."
+        if step_id in {"plan", "research"}:
+            return AgentClarificationRejectedError(
+                message,
+                correction=correction or (
+                    "Your last reply contained an invalid input request. Continue from the assigned task "
+                    "and saved answers. If you can proceed, return the actual plan or work for this stage. "
+                    "If a genuinely missing decision blocks this stage, return one bare JSON object "
+                    'with exactly one field, {"input_request":"one concise question"}. Use a nonblank '
+                    "string of at most 2,000 UTF-8 bytes and no surrounding text or code fence."
+                ),
+            )
+        return AgentDispatchStoppedError(message)
 
     text = result.strip()
     candidate = text
