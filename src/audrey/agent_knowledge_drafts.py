@@ -128,7 +128,7 @@ class ReportKnowledgeDrafts:
                 raise DraftError(404, "Saved report is unavailable.") from None
             row = store._conn.execute(
                 "SELECT revision,status,length(trim(result)) AS result_length FROM app_agent_tasks "
-                "WHERE user_id=? AND task_id=?", (user_id, task_id),
+                "WHERE user_id=? AND task_id=? AND private_required=0", (user_id, task_id),
             ).fetchone()
             if row is None:
                 raise DraftError(404, "Saved report is unavailable.")

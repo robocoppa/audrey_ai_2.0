@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.identity import Principal
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicy, current_processing_policy
 from audrey.tools.calculator import CalculateRequest, CalculationError, calculate_value
 from audrey.tools.discovery import TOOL_DECLARATIONS, ToolRegistry, ToolSpec, _resolve_refs
 
@@ -23,6 +23,7 @@ class _Binding:
     app: Any
     principal: Principal
     task: dict
+    policy: ProcessingPolicy | None
     active: bool = True
 
 
@@ -36,7 +37,7 @@ def agent_calculator_bound() -> bool:
 
 def _guard(binding, user_id):
     if (binding is None or not binding.active or _BINDING.get() is not binding
-            or current_processing_policy() is not None
+            or current_processing_policy() is not binding.policy
             or user_id != binding.principal.storage_namespace):
         raise AgentDispatchStoppedError("The agent calculation has stopped.")
     require_agent_tool_authority(
@@ -53,7 +54,7 @@ def agent_calculator_scope(*, app: Any, principal: Principal, task: dict) -> Ite
             or task.get("current_step") not in {"research", "review"}
             or _BINDING.get() is not None):
         raise AgentDispatchStoppedError("Agent calculation is unavailable.")
-    binding = _Binding(app, principal, dict(task))
+    binding = _Binding(app, principal, dict(task), current_processing_policy())
     token = _BINDING.set(binding)
     try:
         _guard(binding, principal.storage_namespace)

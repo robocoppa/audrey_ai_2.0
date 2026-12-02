@@ -141,16 +141,16 @@ def _read_source(root, namespace, file_id, suffix):
 def _snapshot_locked(app, principal, task, file_id, scope_guard):
     """Caller holds app then upload locks and the selected-input lock bridge."""
     store, uploads = app.state.application_store, app.state.uploads_db
-    _authority(app, principal, task, scope_guard)
+    record = _authority(app, principal, task, scope_guard)
     receipt = store._conn.execute(
         "SELECT * FROM app_agent_outputs WHERE file_id=? AND task_id=? AND user_id=? AND status='ready'",
         (file_id, task["id"], principal.user_id),
     ).fetchone()
     row = uploads._conn.execute(
         "SELECT * FROM uploads WHERE file_id=? AND user=? AND status='ready' "
-        "AND origin='generated' AND private_required=0 AND NOT EXISTS "
+        "AND origin='generated' AND private_required=? AND NOT EXISTS "
         "(SELECT 1 FROM file_deletions d WHERE d.file_id=uploads.file_id AND d.user=uploads.user)",
-        (file_id, principal.storage_namespace),
+        (file_id, principal.storage_namespace, int(record["private_required"])),
     ).fetchone()
     if receipt is None or row is None or receipt["filename"] != row["filename"]:
         raise _UnavailableOutputError

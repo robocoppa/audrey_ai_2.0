@@ -358,6 +358,24 @@ describe("native content search requests", () => {
 describe("saved agent task requests", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it.each([true, false, undefined])("reads canonical Agent privacy (%s) without requiring it on legacy responses", async (privateRequired) => {
+    const task = { id: "owned", ...(privateRequired !== undefined ? { private_required: privateRequired } : {}) };
+    const fetchMock = vi.fn().mockImplementation(async (path: string, options?: RequestInit) =>
+      jsonResponse(path === "/api/agents" && options?.method !== "POST" ? { items: [task] } : task));
+    vi.stubGlobal("fetch", fetchMock);
+    expect((await getAgentTask("owned")).private_required).toBe(privateRequired);
+    expect((await listAgentTasks()).items[0].private_required).toBe(privateRequired);
+    await createAgentTask("Private work", "key", "private-project");
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/agents", expect.objectContaining({
+      body: JSON.stringify({ objective: "Private work", request_id: "key", project_id: "private-project" }),
+    }));
+  });
+
+  it.each(["true", 1, null])("rejects malformed Agent privacy %s", async (privateRequired) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ id: "owned", private_required: privateRequired })));
+    await expect(getAgentTask("owned")).rejects.toThrow("processing mode could not be read");
+  });
+
   const output = { file_id: "file_owned-1", filename: "task-checklist.md", download_url: "/api/files/file_owned-1/download", created_at: "2026-11-02T10:00:00Z" };
   const input = { file_id: "file-input", filename: "instructions.txt", artifact: "text", chars: 100, total_chars: 200, truncated: true, origin: "upload" };
   const question = { id: "question-work", step_id: "research", question: "Which delivery day?", answer: null, created_at: "2026-11-13T15:00:00Z", answered_at: null };

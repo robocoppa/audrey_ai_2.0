@@ -367,7 +367,7 @@ async def test_schema48_preserves_ordinary_file_baseline_and_queued_run(state):
     upgraded = ApplicationStore(state.store.path)
     upgraded.watches._clock = state.clock
     try:
-        assert upgraded.schema_version == 50
+        assert upgraded.schema_version == 51
         assert upgraded._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded._conn.execute("SELECT digest FROM app_watch_file_text_baselines").fetchone()[0] == digest
         saved = await upgraded.watches.get(user_id=state.owner.user_id, watch_id=watch["id"])
@@ -446,7 +446,7 @@ async def test_schema46_preserves_public_watch_history_baseline_and_queued_check
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 50
+        assert upgraded.schema_version == 51
         assert upgraded._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert upgraded._conn.execute(
             "SELECT status FROM app_watch_operations WHERE operation_id='completed-op'",

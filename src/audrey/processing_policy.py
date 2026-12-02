@@ -25,6 +25,7 @@ from audrey.private_logging import install_private_logging
 LOCAL_PROCESSING_TOOLS = frozenset({
     "calculate", "analyze_table", "reference_lookup", "read_reference",
     "list_my_files", "get_file_text", "reference_search", "kb_search", "tax_review", "create_file",
+    "save_progress", "read_selected_file", "search_selected_file", "read_output_file",
 })
 
 _MODEL_PART = re.compile(r"[a-z0-9][a-z0-9._-]*\Z")

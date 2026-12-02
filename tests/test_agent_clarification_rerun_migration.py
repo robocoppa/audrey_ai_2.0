@@ -45,9 +45,11 @@ async def test_schema50_preserves_history_and_persists_explicit_reset_after_rest
         store.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("DROP TRIGGER trg_app_agent_privacy_immutable")
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         connection.executescript(dict(MIGRATIONS)[41])
-        connection.execute("DELETE FROM app_schema_migrations WHERE version=50")
+        connection.execute("DELETE FROM app_schema_migrations WHERE version>=50")
         connection.execute(
             "CREATE TRIGGER reject_schema50 BEFORE INSERT ON app_schema_migrations "
             "WHEN NEW.version=50 BEGIN SELECT RAISE(ABORT,'fixture rollback'); END",
@@ -64,7 +66,7 @@ async def test_schema50_preserves_history_and_persists_explicit_reset_after_rest
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 50
+        assert upgraded.schema_version == 51
         assert _questions(upgraded._conn) == old_rows
         task = await upgraded.agents.claim()
         assert task["input_request_base"] == 0

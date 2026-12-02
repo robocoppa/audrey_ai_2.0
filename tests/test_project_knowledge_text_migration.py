@@ -7,7 +7,11 @@ import pytest
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
 from audrey.app_state.agents import AgentTaskContextError
-from audrey.app_state.migrations import AGENT_INPUT_REQUEST_BASE_DEFINITION, MIGRATIONS
+from audrey.app_state.migrations import (
+    AGENT_INPUT_REQUEST_BASE_DEFINITION,
+    AGENT_PRIVATE_REQUIRED_DEFINITION,
+    MIGRATIONS,
+)
 
 TABLES = (
     "app_project_knowledge", "app_project_knowledge_revisions", "app_run_project_knowledge",
@@ -34,6 +38,10 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 37))
         legacy = ApplicationStore(path)
+        legacy._conn.execute(" ".join((
+            "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
+            AGENT_PRIVATE_REQUIRED_DEFINITION,
+        )))
         # Seed historical rows with current methods, then remove this private
         # compatibility column before testing the actual historical migration.
         legacy._conn.execute(" ".join((
@@ -83,6 +91,7 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
             legacy.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         assert not connection.execute("SELECT 1 FROM app_agent_tasks WHERE attempt_base!=0").fetchone()
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN attempt_base")
@@ -103,7 +112,7 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 50 and rows(upgraded._conn) == before
+        assert upgraded.schema_version == 51 and rows(upgraded._conn) == before
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=frozen["id"]) == frozen
         assert await upgraded.knowledge.get(**args, entry_id=proposal["id"]) == proposal
         assert await upgraded.knowledge.get(**args, entry_id=rejected["id"]) == rejected

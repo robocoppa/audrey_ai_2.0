@@ -6,7 +6,11 @@ import pytest
 
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
-from audrey.app_state.migrations import AGENT_INPUT_REQUEST_BASE_DEFINITION, MIGRATIONS
+from audrey.app_state.migrations import (
+    AGENT_INPUT_REQUEST_BASE_DEFINITION,
+    AGENT_PRIVATE_REQUIRED_DEFINITION,
+    MIGRATIONS,
+)
 
 
 async def test_schema37_preserves_schema36_events_and_allows_selected_file_reads(tmp_path, monkeypatch):
@@ -14,6 +18,10 @@ async def test_schema37_preserves_schema36_events_and_allows_selected_file_reads
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 36))
         legacy = ApplicationStore(path)
+        legacy._conn.execute(" ".join((
+            "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
+            AGENT_PRIVATE_REQUIRED_DEFINITION,
+        )))
         # Seed historical rows with current methods, then remove this private
         # compatibility column before testing the actual historical migration.
         legacy._conn.execute(" ".join((
@@ -46,6 +54,7 @@ async def test_schema37_preserves_schema36_events_and_allows_selected_file_reads
             legacy.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         assert not connection.execute("SELECT 1 FROM app_agent_tasks WHERE attempt_base!=0").fetchone()
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN attempt_base")
@@ -64,7 +73,7 @@ async def test_schema37_preserves_schema36_events_and_allows_selected_file_reads
         assert not connection.execute("SELECT name FROM sqlite_master WHERE name='app_agent_events_v37'").fetchone()
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 50
+        assert upgraded.schema_version == 51
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
         seq = await upgraded.agents.start_event(**lease, stage="research", kind="tool", tool="read_selected_file")

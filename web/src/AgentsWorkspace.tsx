@@ -68,10 +68,12 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
   for (const task of incoming) {
     if (deleted.has(task.id)) continue;
     const saved = tasks.get(task.id);
+    const privateRequired = task.private_required ?? saved?.private_required;
     if ((saved?.revision ?? -1) > task.revision) continue;
     if (task.summary && saved) {
       tasks.set(task.id, {
         ...task,
+        ...(privateRequired !== undefined ? { private_required: privateRequired } : {}),
         result: saved.result,
         outputs: task.outputs ?? saved.outputs,
         file_inputs: task.file_inputs ?? saved.file_inputs,
@@ -83,7 +85,7 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         }),
         summary: task.revision === saved.revision ? saved.summary : true,
       });
-    } else tasks.set(task.id, task);
+    } else tasks.set(task.id, privateRequired === undefined ? task : { ...task, private_required: privateRequired });
   }
   return [...tasks.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
@@ -408,7 +410,7 @@ function AgentTasksWorkspace({
     const controller = new AbortController(); projectsRequest.current?.abort(); projectsRequest.current = controller;
     queueMicrotask(() => { if (!controller.signal.aborted) { setProjectsLoading(true); setProjectsError(""); } });
     void listProjects(undefined, controller.signal).then((page) => {
-      if (!controller.signal.aborted) { setProjects(page.items.filter((project) => !project.private_required)); setProjectsCursor(page.next_cursor); setProjectLimits(page.limits); }
+      if (!controller.signal.aborted) { setProjects(page.items); setProjectsCursor(page.next_cursor); setProjectLimits(page.limits); }
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted) setProjectsError(`Could not load Projects. ${messageOf(reason)}`);
     }).finally(() => { if (!controller.signal.aborted) setProjectsLoading(false); });
@@ -424,7 +426,6 @@ function AgentTasksWorkspace({
       if (!current) return;
       openedComposerRequest.current = request.serial;
       let needsChoice = false;
-      if (request.project.private_required) { setError("Private Projects are not available for agents."); return; }
       if (knowledgeRequest) {
         if (!canAssignKnowledge(knowledgeRequest.project, knowledgeRequest.entry)) { setError("This entry is unavailable for an agent task. Refresh and review it before trying again."); return; }
         const nextObjective = knowledgeTaskObjective(knowledgeRequest.entry);
@@ -571,7 +572,7 @@ function AgentTasksWorkspace({
     try {
       const page = await listProjects(projectsCursor, controller.signal);
       if (controller.signal.aborted || !mounted.current) return;
-      setProjects((current) => [...new Map([...current, ...page.items.filter((project) => !project.private_required)].map((project) => [project.id, project])).values()]);
+      setProjects((current) => [...new Map([...current, ...page.items].map((project) => [project.id, project])).values()]);
       setProjectsCursor(page.next_cursor);
     } catch (reason) { if (!controller.signal.aborted && mounted.current) setProjectsError(`Could not load more Projects. ${messageOf(reason)}`); }
     finally { if (!controller.signal.aborted && mounted.current) setProjectsLoading(false); }
@@ -596,10 +597,7 @@ function AgentTasksWorkspace({
       if (requestedProject) {
         const current = await getProject(requestedProject.id);
         if (!mounted.current) return;
-        if (current.private_required) {
-          setUnavailableProjectId(requestedProject.id);
-          throw new ApiError(422, "This Project is Private. Choose another Project or None before starting an agent.");
-        }
+        if (current.id !== requestedProject.id) throw new ApiError(404, "This Project is unavailable.");
         setComposerProject(current);
         projectVerified = true;
       }
@@ -806,15 +804,16 @@ function AgentTasksWorkspace({
                 setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null);
               }}>
                 <option value="">None</option>
-                {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
+                {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
               </select>
+              {composerProject?.private_required ? <p className="agents-private-help"><span className="agents-status agents-private-badge">Private</span> Local models and tools. Web access is unavailable.</p> : null}
               {composerProject ? <p>{PROJECT_CONTEXT_HELP}</p> : null}
               {projectsLoading ? <p role="status">Loading Projects…</p> : null}
               {projectsError ? <div className="agents-project-error"><p role="alert">{projectsError}</p><button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</button></div> : null}
               {projectsCursor ? <button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
               {composerProject?.id === unavailableProjectId ? <p className="agents-project-unavailable">The selected Project is unavailable. Choose another Project or None.</p> : null}
               {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
-                projectId={composerProject.id} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
+                projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
                 onChange={(files) => setComposerFiles({ projectId: composerProject.id, files })}
                 visible={visible && (!compactNavigation || sidebarOpen)} disabled={busy} /> : null}
               {pendingKnowledgeRequest ? <div className="agents-knowledge-confirm" role="group" aria-label="Use Project Knowledge entry">
@@ -864,7 +863,7 @@ function AgentTasksWorkspace({
                 {shownTasks.map((task) => (
                   <li key={task.id}>
                     <SidebarItemButton className="agents-task-card" aria-pressed={selectedId === task.id} aria-label={`Open agent: ${agentTitle(task)}`} onClick={() => selectTask(task.id)}>
-                      <span className={`agents-status agents-status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
+                      <span className={`agents-status agents-status-${task.status}`}>{STATUS_LABELS[task.status]}{task.private_required ? " · Private" : ""}</span>
                       <strong className="sidebar-item-title">{agentTitle(task)}</strong>
                       {task.project_context ? <span className="agents-project-badge sidebar-item-meta">Project: {task.project_context.project_name ?? "Unavailable"}</span> : null}
                       <span className="agents-task-stage sidebar-item-meta">{task.status === "waiting_for_input" ? "Your answer is needed to continue" : stepLabel(task.steps.find((step) => step.status === "running")) ?? (task.status === "paused" ? "Completed steps saved" : task.status === "queued" ? "Waiting to start" : "Saved progress")}</span>
@@ -887,8 +886,9 @@ function AgentTasksWorkspace({
                   <h2 className="workspace-page-title" title={agentTitle(selected)}>{agentTitle(selected)}</h2>
                   <span className={`agents-status agents-status-${selected.status}`}>{STATUS_LABELS[selected.status]}</span>
                 </div>
-                {selected.project_context || notice?.taskId === selected.id || selected.status === "paused" ? (
+                {selected.private_required || selected.project_context || notice?.taskId === selected.id || selected.status === "paused" ? (
                   <div className="agents-detail-meta">
+                    {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                     {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
                     {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
                       : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
@@ -961,7 +961,7 @@ function AgentTasksWorkspace({
           </div>
         </section>
       </div>
-      {creatingProject && visible ? <NewProjectDialog limits={projectLimits} privateAvailable={false}
+      {creatingProject && visible ? <NewProjectDialog limits={projectLimits} privateAvailable
         onClose={() => { setCreatingProject(false); window.requestAnimationFrame(() => newProjectRef.current?.focus()); }}
         onCreated={(project) => {
           projectsRequest.current?.abort();

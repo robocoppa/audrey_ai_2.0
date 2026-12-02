@@ -106,6 +106,18 @@ AGENT_INPUT_REQUEST_BASE_DEFINITION = (
     "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(input_request_base)='integer' AND input_request_base>=0)"
 )
 
+AGENT_PRIVATE_REQUIRED_DEFINITION = (
+    "INTEGER NOT NULL DEFAULT 0 CHECK (typeof(private_required)='integer' AND private_required IN (0,1))"
+)
+AGENT_PRIVACY_GUARD_SQL = """
+CREATE TRIGGER IF NOT EXISTS trg_app_agent_privacy_immutable
+BEFORE UPDATE OF private_required ON app_agent_tasks
+WHEN NEW.private_required != OLD.private_required
+BEGIN
+  SELECT RAISE(ABORT,'Agent privacy scope is immutable');
+END;
+"""
+
 AGENT_INPUT_REQUEST_HISTORY_SQL = (
     """
     CREATE TABLE app_agent_input_requests_v50 (
@@ -2040,9 +2052,17 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             *AGENT_INPUT_REQUEST_HISTORY_SQL,
         )),
     ),
+    (
+        51,
+        "\n".join((
+            f"ALTER TABLE app_agent_tasks ADD COLUMN private_required {AGENT_PRIVATE_REQUIRED_DEFINITION};",
+            AGENT_PRIVACY_GUARD_SQL,
+        )),
+    ),
 )
 
 __all__ = [
+    "AGENT_PRIVATE_REQUIRED_DEFINITION", "AGENT_PRIVACY_GUARD_SQL",
     "AGENT_INPUT_REQUEST_BASE_DEFINITION", "AGENT_INPUT_REQUEST_HISTORY_SQL",
     "MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL",
     "WATCH_PAGE_COLUMN_DEFINITIONS", "WATCH_PAGE_TABLE_SQL",

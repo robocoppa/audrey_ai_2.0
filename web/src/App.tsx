@@ -155,7 +155,7 @@ export function App() {
     await readProjectLink(async (currentSignal, serial) => {
       const current = await getProject(project.id, currentSignal);
       if (currentSignal.aborted || projectNavigation.current.serial !== serial) return;
-      if (current.id !== project.id || current.private_required) throw new Error("Agent tasks are unavailable for this Project.");
+      if (current.id !== project.id) throw new Error("Agent tasks are unavailable for this Project.");
       setComposerProjectRequest({ project: current, serial, owner: workspaceOwner });
       setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
     }, signal);

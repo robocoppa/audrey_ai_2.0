@@ -21,6 +21,7 @@ from fastapi import Request
 from pydantic import ValidationError
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentOutputLimitError, AgentTaskError, _stamp
 from audrey.app_state.projects import PROJECT_MAX_FILES
 from audrey.app_state.transactions import write_transaction
@@ -28,10 +29,8 @@ from audrey.file_rendering import CreateFileRequest, render_file
 from audrey.generated_files import GeneratedFileError, _output_ids, _write_new
 from audrey.identity import Principal
 from audrey.kb.storage_lifecycle import QuotaExceededError
-from audrey.model_catalog import _apply_policy, _apply_profile, _model_allows, configured_models
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicy, current_processing_policy
 from audrey.routes import files as uploads
-from audrey.user_data_visibility import remote_personal_reads_blocked
 
 
 async def recover_agent_output_staging_for_startup(app: Any, *, batch_size: int = 100) -> int:
@@ -87,6 +86,7 @@ class _Binding:
     principal: Principal
     task: dict
     files: list[dict]
+    policy: ProcessingPolicy | None
     active: bool = True
 
 
@@ -101,11 +101,12 @@ def agent_files_available(app: Any) -> bool:
 
 @contextmanager
 def agent_file_scope(*, app: Any, principal: Principal, task: dict, files: list[dict]) -> Iterator[None]:
+    policy = current_processing_policy()
     if (_BINDING.get() is not None or not isinstance(principal, Principal)
             or task.get("user_id") != principal.user_id or task.get("current_step") not in {"research", "review"}
-            or current_processing_policy() is not None):
+            or (policy is not None) != task.get("private_required", False)):
         raise AgentDispatchStoppedError("Agent file creation is unavailable.")
-    binding = _Binding(app, principal, task, files)
+    binding = _Binding(app, principal, task, files, policy)
     token = _BINDING.set(binding)
     try:
         yield
@@ -121,7 +122,8 @@ def agent_file_handler(*, user_id: str | None):
 
     def guard():
         if (not binding.active or _BINDING.get() is not binding
-                or user_id != binding.principal.storage_namespace):
+                or user_id != binding.principal.storage_namespace
+                or current_processing_policy() is not binding.policy):
             raise AgentDispatchStoppedError("The agent attempt has stopped.")
 
     guard()
@@ -143,34 +145,11 @@ def _lease(task):
 
 def _authority(app, principal, task, scope_guard=None):
     """Synchronous final authority; caller holds the shared application lock."""
-    from audrey.agent_executor import agent_settings
-
     if scope_guard is not None:
         scope_guard()
-    store = app.state.application_store
-    if current_processing_policy() is not None or not agent_settings(app).enabled:
-        raise AgentDispatchStoppedError("Agents are unavailable in this processing mode.")
-    try:
-        store.agents.fence_execution(**_lease(task))
-        current = store._get_principal_sync(principal.user_id)
-        record = store.agents._lease(**_lease(task))
-    except AgentTaskError:
-        raise AgentDispatchStoppedError("Agent access, inputs or execution limits changed.") from None
-    if (current is None or current.status != "active" or "bots" in current.groups
-            or current.storage_namespace != principal.storage_namespace or record["user_id"] != principal.user_id
-            or task.get("current_step") not in {"research", "review"}
-            or store.agents._internal(record)["current_step"] != task.get("current_step")
-            or remote_personal_reads_blocked(principal.storage_namespace)):
-        raise AgentDispatchStoppedError("Agent file creation is unavailable.")
-    model = next((item for item in configured_models(app.state.cfg) if item.id == "local"), None)
-    policy = next((item for item in store._list_model_access_policies_sync() if item.model_id == "local"), None)
-    profile = next((item for item in store._list_model_publication_profiles_sync() if item.model_id == "local"), None)
-    if model is None:
-        raise AgentDispatchStoppedError("Local model access is unavailable.")
-    model = _apply_profile(_apply_policy(model, policy), profile)
-    if not model.enabled or not _model_allows(model, current):
-        raise AgentDispatchStoppedError("Local model access is unavailable.")
-    return record
+    return require_agent_tool_authority(
+        app, principal, task, stages={"research", "review"}, unavailable_message="Agent file creation is unavailable.",
+    )
 
 
 def _project_link(store, record, file_id, now):
@@ -206,7 +185,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
         with store._lock:
             return _authority(app, principal, task, scope_guard)
 
-    guard()
+    private_required = bool(guard()["private_required"])
     try:
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode()) > 262144:
             raise ValueError
@@ -216,7 +195,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
             "Use a safe filename matching format (txt, md, csv, json, docx or xlsx) "
             "and only its content, data, rows or sheets field. Keep total input under 256 KiB."
         )}
-    identities = _output_ids(principal, "agent:" + task["id"], False, body)
+    identities = _output_ids(principal, "agent:" + task["id"], private_required, body)
     file_id = identities[-1]
     identity = hashlib.sha256(json.dumps(
         [file_id, body.model_dump(mode="json", exclude_none=True)], ensure_ascii=False, sort_keys=True,
@@ -240,7 +219,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
             created = existing is None
             if existing is not None:
                 if (existing["user"] != principal.storage_namespace or existing.get("origin") != "generated"
-                        or existing["private_required"] or existing["filename"] != body.filename):
+                        or bool(existing["private_required"]) != private_required or existing["filename"] != body.filename):
                     raise GeneratedFileError("file_creation_unavailable", "The output could not be saved.")
                 if not await asyncio.to_thread(uploads._source_path(request, existing).is_file):
                     raise GeneratedFileError("generated_file_missing", "The saved file is unavailable. Choose a new filename to create a new copy.")
@@ -253,6 +232,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                 reservation = await storage.reserve_single_upload(
                     reservation_id=file_id, user=principal.storage_namespace, bytes_=len(rendered.data),
                     max_user_bytes=uploads._max_user_bytes(request), now=now, expired_before=expired,
+                    private_required=private_required,
                 )
                 guard()
                 source = uploads._source_path(request, {
@@ -286,13 +266,6 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                             (candidate, principal.storage_namespace),
                         ).fetchone():
                             raise GeneratedFileError("generated_file_deleted", "This output was deleted. Choose a new filename to create it again.")
-                    if existing is not None:
-                        catalog = db._conn.execute(
-                            "SELECT user,origin,private_required,status FROM uploads WHERE file_id=?", (file_id,),
-                        ).fetchone()
-                        if (catalog is None or catalog["user"] != principal.storage_namespace
-                                or catalog["origin"] != "generated" or catalog["private_required"] or catalog["status"] != "ready"):
-                            raise GeneratedFileError("generated_file_missing", "The saved file is unavailable. Choose a new filename to create a new copy.")
                     now = _stamp(store.agents._clock())
                     if rendered is not None:
                         decision = db._commit_reserved_upload_locked(
@@ -301,6 +274,13 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                             now, "ready", uploads._max_user_bytes(request), "", "generated",
                         )
                         storage._require(decision)
+                    catalog = db._conn.execute(
+                        "SELECT user,origin,private_required,status FROM uploads WHERE file_id=?", (file_id,),
+                    ).fetchone()
+                    if (catalog is None or catalog["user"] != principal.storage_namespace
+                            or catalog["origin"] != "generated" or catalog["status"] != "ready"
+                            or bool(catalog["private_required"]) != private_required):
+                        raise GeneratedFileError("generated_file_missing", "The saved file is unavailable. Choose a new filename to create a new copy.")
                     linked, notice = _project_link(store, record, file_id, now)
                     if receipt["status"] != "ready":
                         store._conn.execute("UPDATE app_agent_outputs SET status='ready',committed_at=? WHERE file_id=?", (now, file_id))

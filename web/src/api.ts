@@ -297,6 +297,7 @@ export interface AudreyProjectList extends ListResponse<AudreyProject> {
 
 export interface AudreyProjectFile {
   origin?: "upload" | "generated";
+  private_required?: boolean;
   id: string;
   filename: string;
   mime: string;
@@ -585,6 +586,7 @@ export interface AgentWorkCheckpoint {
 export interface AgentTask {
   title?: string;
   summary?: boolean;
+  private_required?: boolean;
   id: string;
   objective: string;
   status: AgentTaskStatus;
@@ -699,6 +701,9 @@ function checkpointText(value: unknown, bytes: number): value is string {
 }
 
 function readAgentTaskFiles(task: AgentTask): AgentTask {
+  if (task?.private_required !== undefined && typeof task.private_required !== "boolean") {
+    throw new ApiError(502, "The saved agent's processing mode could not be read. Refresh this agent.");
+  }
   if (Array.isArray(task?.steps)) {
     task = { ...task, steps: task.steps.map((step) => {
       const checkpoints = step?.work_checkpoints;

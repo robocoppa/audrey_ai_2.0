@@ -134,9 +134,8 @@ async def test_saved_plan_rerun_keeps_context_and_usage_while_new_project_notes_
 
 
 async def test_project_creation_rejection_rolls_back_task_and_account_purge_erases_manifest(state):
-    private = await state.store.projects.create(user_id=state.owner.user_id, name="Protected", private_required=True)
     with pytest.raises(AgentTaskAccessError):
-        await create(state, project_id=private.project_id)
+        await create(state, project_id="missing")
     assert await state.store.agents.list(user_id=state.owner.user_id) == []
     await create(state)
     with state.store._lock, state.store._conn:
@@ -151,7 +150,7 @@ async def test_schema_32_preserves_legacy_tasks_without_implicitly_adopting_proj
         state.store._conn.execute("DELETE FROM app_schema_migrations WHERE version=32")
     upgraded = ApplicationStore(state.store.path)
     try:
-        assert upgraded.schema_version == 50
+        assert upgraded.schema_version == 51
         assert await upgraded.agents.get(user_id=state.owner.user_id, task_id=task["id"]) == task
         assert upgraded._conn.execute("SELECT COUNT(*) FROM app_agent_project_contexts").fetchone()[0] == 0
     finally:

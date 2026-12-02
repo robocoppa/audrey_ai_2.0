@@ -28,6 +28,8 @@ from audrey.app_state.knowledge import KnowledgeRepository
 from audrey.app_state.migrations import (
     AGENT_INPUT_REQUEST_BASE_DEFINITION,
     AGENT_INPUT_REQUEST_HISTORY_SQL,
+    AGENT_PRIVACY_GUARD_SQL,
+    AGENT_PRIVATE_REQUIRED_DEFINITION,
     MIGRATIONS,
     PRIVATE_PROCESSING_GUARDS_SQL,
     PROJECT_FILE_ORIGIN_GUARD_SQL,
@@ -88,6 +90,7 @@ _ADDITIVE_COLUMN_MIGRATIONS = {
     40: {"app_agent_tasks": ("attempt_base",)},
     49: {table: tuple(columns) for table, columns in WATCH_PAGE_COLUMN_DEFINITIONS.items()},
     50: {"app_agent_tasks": ("input_request_base",)},
+    51: {"app_agent_tasks": ("private_required",)},
 }
 
 
@@ -218,6 +221,8 @@ class ApplicationStore:
                         continue
                     if version == 49:
                         definition = WATCH_PAGE_COLUMN_DEFINITIONS[table][column]
+                    elif version == 51:
+                        definition = AGENT_PRIVATE_REQUIRED_DEFINITION
                     elif column == "private_required":
                         definition = (
                             "INTEGER NOT NULL DEFAULT 0 CHECK "
@@ -265,6 +270,8 @@ class ApplicationStore:
             if version == 50:
                 for statement in AGENT_INPUT_REQUEST_HISTORY_SQL:
                     self._conn.execute(statement)
+            if version == 51:
+                self._conn.execute(AGENT_PRIVACY_GUARD_SQL)
             self._conn.execute(
                 "INSERT INTO app_schema_migrations(version, applied_at) VALUES (?, ?)",
                 (version, stamp),

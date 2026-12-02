@@ -158,6 +158,7 @@ class AgentTaskResponse(BaseModel):
     result: str
     error: str
     attempts: int
+    private_required: bool = False
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
     outputs: list[AgentOutputResponse] = Field(
@@ -291,14 +292,24 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
     response.headers["Cache-Control"] = "private, no-store"
     repository = _repository(request)
     try:
-        await research_authority(request.app, principal.user_id)
+        project = None
+        if body.project_id is not None:
+            project = await request.app.state.application_store.projects.get(
+                user_id=principal.user_id, project_id=body.project_id,
+            )
+            if project is None:
+                raise AgentTaskAccessError("Project is unavailable.")
+        private_required = bool(project and project.private_required)
+        await research_authority(request.app, principal.user_id, private_required=private_required)
         settings = agent_settings(request.app)
         from audrey.agent_file_inputs import get_agent_file_inputs
 
         inputs = get_agent_file_inputs(request.app)
         if body.file_ids and inputs is None:
             raise HTTPException(status_code=503, detail="Agent file inputs are unavailable.")
-        pins = await inputs.capture(principal, body.project_id, body.file_ids) if body.file_ids else None
+        pins = await inputs.capture(
+            principal, body.project_id, body.file_ids, private_required=private_required,
+        ) if body.file_ids else None
         from audrey.agent_knowledge_files import get_agent_knowledge_files
 
         knowledge_files = get_agent_knowledge_files(request.app, inputs=inputs)
@@ -306,7 +317,7 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
             user_id=principal.user_id, project_id=body.project_id, objective=body.objective,
             knowledge_entry_id=body.knowledge_entry_id,
             knowledge_entry_revision=body.knowledge_entry_revision,
-        ) if knowledge_files is not None and body.project_id else None
+        ) if knowledge_files is not None and body.project_id and not private_required else None
         task = await repository.create(user_id=principal.user_id, objective=body.objective,
                                        request_id=body.request_id, limits=settings.task_limits(), project_id=body.project_id,
                                        knowledge_entry_id=body.knowledge_entry_id,
@@ -438,9 +449,9 @@ async def agent_action(
     repository = _repository(request)
     try:
         # Resolve ownership before checking execution grants for queued work.
-        await repository.get(user_id=principal.user_id, task_id=task_id)
+        current = await repository.get(user_id=principal.user_id, task_id=task_id)
         if body.action in {"resume", "rerun"}:
-            await research_authority(request.app, principal.user_id)
+            await research_authority(request.app, principal.user_id, private_required=current["private_required"])
         options = {}
         if body.action == "rerun":
             settings = agent_settings(request.app)
@@ -476,8 +487,8 @@ async def answer_agent_input(
     response.headers["Cache-Control"] = "private, no-store"
     repository = _repository(request)
     try:
-        await repository.get(user_id=principal.user_id, task_id=task_id)
-        await research_authority(request.app, principal.user_id)
+        current = await repository.get(user_id=principal.user_id, task_id=task_id)
+        await research_authority(request.app, principal.user_id, private_required=current["private_required"])
         settings = agent_settings(request.app)
         task = await repository.answer_input(
             user_id=principal.user_id, task_id=task_id, request_id=request_id,

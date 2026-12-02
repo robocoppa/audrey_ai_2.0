@@ -279,6 +279,7 @@ class ContentSourceReader:
             text=row["result"],
             updated_at=row["updated_at"],
             project_id=row["project_id"],
+            private_required=bool(row.get("private_required")),
             target={"kind": kind, "task_id": row["task_id"], "origin": "generated"},
         )
         return self._remember(

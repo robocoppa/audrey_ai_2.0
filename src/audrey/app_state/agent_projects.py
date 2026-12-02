@@ -1,4 +1,4 @@
-"""Frozen Project manifests for ordinary agents.
+"""Frozen Project manifests bounded by each Agent's immutable privacy scope.
 
 Only hashes, revision identities and prefix lengths are persisted here. Canonical
 Project/knowledge rows remain the sole authority for context bodies. A deleted
@@ -25,7 +25,7 @@ SUPPORTED_KNOWLEDGE_SOURCE_KINDS = frozenset({"message", "agent", "file"})
 
 
 class AgentProjectAccessError(ValueError):
-    """Only an owned ordinary Project can supply agent context."""
+    """An owned Project with the expected processing boundary is required."""
 
 
 class AgentProjectChangedError(ValueError):
@@ -101,11 +101,18 @@ class AgentProjectContexts:
         self._conn = connection
         self.file_sources = None
 
-    def _project(self, user_id: str, project_id: str):
+    def _project(self, user_id: str, project_id: str, *, private_required: bool | None = None):
         return self._conn.execute(
-            "SELECT name,instructions FROM app_projects "
-            "WHERE user_id=? AND project_id=? AND private_required=0", (user_id, project_id),
+            "SELECT name,instructions,private_required FROM app_projects "
+            "WHERE user_id=? AND project_id=? AND (? IS NULL OR private_required=?)",
+            (user_id, project_id, private_required, private_required),
         ).fetchone()
+
+    def project_privacy(self, user_id: str, project_id: str) -> bool:
+        project = self._project(user_id, project_id)
+        if project is None:
+            raise AgentProjectAccessError("Project context is unavailable.")
+        return bool(project["private_required"])
 
     def require_project(self, user_id: str, project_id: str) -> None:
         if self._project(user_id, project_id) is None:
@@ -113,13 +120,14 @@ class AgentProjectContexts:
 
     def _manifest(self, task_id: str, user_id: str):
         return self._conn.execute(
-            "SELECT * FROM app_agent_project_contexts WHERE task_id=? AND user_id=?",
+            "SELECT c.*,t.private_required FROM app_agent_project_contexts c JOIN app_agent_tasks t "
+            "ON t.task_id=c.task_id AND t.user_id=c.user_id WHERE c.task_id=? AND c.user_id=?",
             (task_id, user_id),
         ).fetchone()
 
     def _source_proof(
         self, row: sqlite3.Row, *, verify_revision: bool,
-        cache: dict | None = None, file_sources=None,
+        cache: dict | None = None, file_sources=None, private_required: bool = False,
     ) -> str | None:
         """Freeze provenance metadata without retaining or dispatching its body.
 
@@ -151,6 +159,15 @@ class AgentProjectContexts:
                     return None
                 metadata.append({"source_id": source["source_id"], "metadata": {"file_sha256": proof}})
                 continue
+            # Check report privacy before reading its body or metadata. Ordinary
+            # provenance must never promote a protected report into its context.
+            if kind == "agent":
+                owner = self._conn.execute(
+                    "SELECT private_required FROM app_agent_tasks WHERE task_id=? AND user_id=?",
+                    (identifier, row["user_id"]),
+                ).fetchone()
+                if owner is None or bool(owner["private_required"]) != private_required:
+                    return None
             cache_key = (row["user_id"], source["source_id"])
             if cache is not None and cache_key in cache:
                 saved = cache[cache_key]
@@ -177,7 +194,7 @@ class AgentProjectContexts:
                 return None
             current, revision = saved
             if kind == "message" and (
-                current["private_required"] or current["project_id"] != row["project_id"]
+                bool(current["private_required"]) != private_required or current["project_id"] != row["project_id"]
             ):
                 return None
             if verify_revision and revision != source["revision"]:
@@ -188,8 +205,9 @@ class AgentProjectContexts:
     def _candidates(
         self, *, user_id: str, project_id: str, objective: str,
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
+        private_required: bool | None = None,
     ):
-        project = self._project(user_id, project_id)
+        project = self._project(user_id, project_id, private_required=private_required)
         if project is None:
             raise AgentProjectAccessError("Project context is unavailable.")
         terms = set(re.findall(r"\w+", objective.casefold()))
@@ -244,12 +262,14 @@ class AgentProjectContexts:
     def capture(
         self, *, task_id: str, user_id: str, project_id: str, objective: str,
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
-        file_sources=None,
+        file_sources=None, private_required: bool = False,
     ) -> None:
         project, ranked, origin = self._candidates(user_id=user_id, project_id=project_id, objective=objective,
-            knowledge_entry_id=knowledge_entry_id, knowledge_entry_revision=knowledge_entry_revision)
+            knowledge_entry_id=knowledge_entry_id, knowledge_entry_revision=knowledge_entry_revision,
+            private_required=private_required)
         selected, remaining, cache = [], 1000, {}
-        if origin is not None and self._source_proof(origin, verify_revision=True, cache=cache, file_sources=file_sources) is None:
+        if origin is not None and self._source_proof(origin, verify_revision=True, cache=cache, file_sources=file_sources,
+                                                     private_required=private_required) is None:
             raise AgentProjectAccessError("Project knowledge is unavailable for this agent.")
         sourced_candidates = 0
         for row in ranked:
@@ -257,7 +277,8 @@ class AgentProjectContexts:
                 if sourced_candidates >= 12:
                     continue
                 sourced_candidates += 1
-            proof = self._source_proof(row, verify_revision=True, cache=cache, file_sources=file_sources)
+            proof = self._source_proof(row, verify_revision=True, cache=cache, file_sources=file_sources,
+                                       private_required=private_required)
             if proof is None:
                 continue
             text = _prefix(row["text"], remaining)
@@ -287,7 +308,7 @@ class AgentProjectContexts:
         )
 
     def _resolve(self, manifest):
-        project = self._project(manifest["user_id"], manifest["project_id"])
+        project = self._project(manifest["user_id"], manifest["project_id"], private_required=bool(manifest["private_required"]))
         if project is None or _digest(project["instructions"]) != manifest["instructions_sha256"]:
             raise AgentProjectChangedError(CONTEXT_CHANGED)
         selected, cache = [], {}
@@ -298,7 +319,7 @@ class AgentProjectContexts:
             ).fetchone()
             if row is None or row["revision"] != pin["revision"] or row["approval_state"] != "approved":
                 raise AgentProjectChangedError(CONTEXT_CHANGED)
-            proof = self._source_proof(row, verify_revision=False, cache=cache)
+            proof = self._source_proof(row, verify_revision=False, cache=cache, private_required=bool(manifest["private_required"]))
             if proof is None:
                 raise AgentProjectChangedError(CONTEXT_CHANGED)
             sources = json.loads(row["sources_json"])
@@ -314,7 +335,7 @@ class AgentProjectContexts:
         manifest = self._manifest(task_id, user_id)
         if manifest is None:
             return None
-        project = self._project(user_id, manifest["project_id"])
+        project = self._project(user_id, manifest["project_id"], private_required=bool(manifest["private_required"]))
         try:
             self._resolve(manifest)
             current = True

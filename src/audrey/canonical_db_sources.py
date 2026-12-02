@@ -61,18 +61,24 @@ def database_source_rows(
         rows = connection.execute(
             "SELECT t.task_id,t.objective,t.title,"
             + body
-            + "t.revision,t.updated_at,p.project_id "
+            + "t.revision,t.updated_at,p.project_id,t.private_required "
             "FROM app_agent_tasks t LEFT JOIN app_agent_project_contexts x "
             "ON x.task_id=t.task_id AND x.user_id=t.user_id "
             "LEFT JOIN app_projects p ON p.project_id=x.project_id AND p.user_id=t.user_id "
-            "AND p.private_required=0 WHERE t.user_id=? AND t.result!='' "
+            "AND p.private_required=t.private_required WHERE t.user_id=? AND t.result!='' "
             + completed
             + "AND t.task_id>? " + identity_filter + "ORDER BY t.task_id LIMIT ?",
             (owner_id, after, *((source_id,) if source_id is not None else ()), limit),
         ).fetchall()
     else:
         return []
-    return [dict(row) for row in rows]
+    documents = [dict(row) for row in rows]
+    if kind == "agent":
+        for document in documents:
+            if not document["private_required"]:
+                # Preserve saved source revisions for existing ordinary reports.
+                document.pop("private_required")
+    return documents
 
 
 def database_source_identity(source_id: object) -> tuple[str, str] | None:

@@ -4,13 +4,14 @@ import { listProjectFiles, type AgentFileInputs, type AudreyProjectFile } from "
 
 interface AgentFilePickerProps {
   projectId: string;
+  privateRequired?: boolean;
   selected: AudreyProjectFile[];
   onChange: (files: AudreyProjectFile[]) => void;
   visible: boolean;
   disabled: boolean;
 }
 
-export function AgentFilePicker({ projectId, selected, onChange, visible, disabled }: AgentFilePickerProps) {
+export function AgentFilePicker({ projectId, privateRequired = false, selected, onChange, visible, disabled }: AgentFilePickerProps) {
   const [expanded, setExpanded] = useState(false);
   const [files, setFiles] = useState<AudreyProjectFile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -33,14 +34,18 @@ export function AgentFilePicker({ projectId, selected, onChange, visible, disabl
     });
     void listProjectFiles(projectId, controller.signal).then((page) => {
       if (!controller.signal.aborted) {
-        setFiles(page.items.filter((file) => file.status === "ready"));
+        // Canonical Project membership already fences processing mode. Legacy
+        // Project listings omit the per-file flag; explicit contradictions fail.
+        setFiles(page.items.filter((file) => file.status === "ready"
+          && (file.private_required === undefined || file.private_required === privateRequired)
+          && (!privateRequired || file.kind === "text")));
         setLoaded(true);
       }
     }).catch(() => {
       if (!controller.signal.aborted) setError("Could not load Project files. Your selections are kept.");
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [projectId, visible, expanded, documentVisible, refresh]);
+  }, [projectId, privateRequired, visible, expanded, documentVisible, refresh]);
 
   const missing = loaded ? selected.filter((file) => !files.some(({ id }) => id === file.id)) : [];
   return <div className="agents-file-picker">
@@ -50,7 +55,7 @@ export function AgentFilePicker({ projectId, selected, onChange, visible, disabl
     </button>
     {!expanded && selected.length ? <p className="agents-file-selection">{selected.map(({ filename }) => filename).join(", ")}</p> : null}
     {expanded ? <div id="agent-project-file-choices">
-      <p id="agent-project-files-help">Choose up to 3 files. Audrey starts with short extracts and can read more saved text or transcripts when needed. Changed or removed files stop the task from continuing.</p>
+      <p id="agent-project-files-help">Choose up to 3 {privateRequired ? "Private documents" : "files"}. Audrey starts with short extracts and can read more saved text{privateRequired ? "" : " or transcripts"} when needed. Changed or removed files stop the task from continuing.</p>
       {loading ? <p role="status">Loading Project files…</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {loaded && !files.length ? <p>No ready files in this Project. Add files from the Project screen.</p> : null}

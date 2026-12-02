@@ -1,4 +1,4 @@
-"""Explicit, bounded ordinary Project file inputs with durable revocation pins.
+"""Explicit, bounded Project file inputs with durable revocation pins.
 
 Only content hashes, canonical identities and relative stat pins are persisted.
 Text is read locally for each step; hot-path fences never parse source bodies.
@@ -10,19 +10,18 @@ import hashlib
 import json
 import re
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_tool_authority import require_agent_processing_scope, require_agent_tool_authority
 from audrey.app_state.agent_projects import _prefix
 from audrey.app_state.agents import AgentTaskAccessError, AgentTaskContextError, AgentTaskError
 from audrey.content_sources import ContentSourceReader, _identifier, _presence_pin
+from audrey.kb.private_documents import private_text_collection
 from audrey.kb.user_store import sanitize_user
-from audrey.model_catalog import _apply_policy, _apply_profile, _model_allows, configured_models
-from audrey.processing_policy import current_processing_policy
-from audrey.user_data_visibility import remote_personal_reads_blocked
 
 FILES_CHANGED = "Selected files changed or are unavailable. Create a new agent to use their current text."
 _PUBLIC = ("file_id", "filename", "artifact", "chars", "total_chars", "truncated", "origin")
@@ -163,27 +162,42 @@ class AgentFileInputs:
         finally:
             self._catalog_lock_state.held = previous
 
-    def _scope(self, owner_id: str, project_id: str, namespace: str, file_id: str) -> dict | None:
+    def _scope(
+        self, owner_id: str, project_id: str, namespace: str, file_id: str, private_required: bool = False,
+    ) -> dict | None:
         """Caller holds the application lock, then acquires the upload lock."""
         row = self.store._conn.execute(
             "SELECT f.added_at,f.origin FROM app_users u JOIN app_projects p ON p.user_id=u.user_id "
             "JOIN app_project_files f ON f.project_id=p.project_id "
             "WHERE u.user_id=? AND u.storage_namespace=? AND u.status='active' "
-            "AND p.project_id=? AND p.private_required=0 AND f.file_id=? "
+            "AND p.project_id=? AND p.private_required=? AND f.file_id=? "
             "AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.user_id)",
-            (owner_id, namespace, project_id, file_id),
+            (owner_id, namespace, project_id, int(private_required), file_id),
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def _row(self, namespace: str, file_id: str) -> dict | None:
+    def _row(self, namespace: str, file_id: str, private_required: bool = False) -> dict | None:
         if self.uploads is None:
             return None
-        read = (self.uploads._search_rows_locked if getattr(self._catalog_lock_state, "held", False)
-                else self.uploads._search_rows_sync)
-        rows = read(namespace, "", 1, file_id)
-        row = rows[0] if rows else None
-        return row if (row and row["status"] == "ready" and not row["private_required"]
-                       and row["origin"] in {"upload", "generated"}) else None
+        with nullcontext() if getattr(self._catalog_lock_state, "held", False) else self.uploads._lock:
+            rows = self.uploads._search_rows_locked(namespace, "", 1, file_id)
+            row = rows[0] if rows else None
+            if (not row or row["status"] != "ready" or bool(row["private_required"]) != private_required
+                    or row["origin"] not in {"upload", "generated"}):
+                return None
+            if private_required:
+                if row["kind"] != "text" or row["source_freed_at"]:
+                    return None
+                proof = self.uploads._conn.execute(
+                    "SELECT collection,chunks FROM uploads WHERE user=? AND file_id=?", (namespace, file_id),
+                ).fetchone()
+                if proof is None or not (
+                    (row["origin"] == "upload" and proof["collection"] == private_text_collection(namespace))
+                    or (row["origin"] == "generated" and proof["collection"] == "" and proof["chunks"] == 0)
+                ):
+                    return None
+                row.update(dict(proof))
+            return row
 
     def _directory(self, namespace: str) -> Path:
         directory = self.reader.root / sanitize_user(namespace)
@@ -196,17 +210,23 @@ class AgentFileInputs:
         try:
             with self.store._lock:
                 namespace, file_id = pin["namespace"], pin["file_id"]
-                membership = self._scope(owner_id, project_id, namespace, file_id)
+                private_required = pin.get("private_required", False)
+                if type(private_required) is not bool:
+                    return False
+                membership = self._scope(owner_id, project_id, namespace, file_id, private_required)
                 if not _identifier(file_id) or membership is None or membership != pin["membership"]:
                     return False
-                row = self._row(namespace, file_id)
+                row = self._row(namespace, file_id, private_required)
                 if row is None or _digest(row) != pin["catalog_sha256"]:
+                    return False
+                if private_required and membership["origin"] != row["origin"]:
                     return False
                 directory = self._directory(namespace)
                 # Names originate from the canonical reader, but validate again
                 # when decoding durable manifests rather than trusting SQLite.
                 for name, expected in pin["pins"]:
-                    if not isinstance(name, str) or Path(name).name != name or name in {".", ".."}:
+                    if (not isinstance(name, str) or Path(name).name != name or name in {".", ".."}
+                            or (private_required and expected is None)):
                         return False
                     actual = _presence_pin(directory / name)
                     if (list(actual) if actual is not None else None) != expected:
@@ -215,7 +235,9 @@ class AgentFileInputs:
         except (KeyError, TypeError, ValueError, OSError):
             return False
 
-    async def capture(self, principal, project_id: str | None, file_ids: list[str]) -> CapturedFileInputs:
+    async def capture(
+        self, principal, project_id: str | None, file_ids: list[str], *, private_required: bool = False,
+    ) -> CapturedFileInputs:
         if (not isinstance(file_ids, list) or len(file_ids) > 3
                 or any(not _identifier(value) for value in file_ids) or len(set(file_ids)) != len(file_ids)):
             raise AgentTaskError("Select at most three distinct Project files.")
@@ -224,10 +246,10 @@ class AgentFileInputs:
         pins = []
         for file_id in sorted(file_ids):
             with self.store._lock:
-                membership = self._scope(principal.user_id, project_id, principal.storage_namespace, file_id)
+                membership = self._scope(principal.user_id, project_id, principal.storage_namespace, file_id, private_required)
                 if membership is None:
                     raise AgentTaskAccessError("Selected Project file is unavailable.")
-                row = self._row(principal.storage_namespace, file_id)
+                row = self._row(principal.storage_namespace, file_id, private_required)
             if row is None:
                 raise AgentTaskAccessError("Selected Project file is unavailable.")
             artifact = "transcript" if row["kind"] in {"audio", "video"} else "text"
@@ -247,6 +269,7 @@ class AgentFileInputs:
                     "membership": membership,
                     "pins": [[str(path.relative_to(directory)), list(value) if value is not None else None]
                              for path, value in disk_pins],
+                    **({"private_required": True} if private_required else {}),
                 }
             except Exception:  # noqa: BLE001 - parser failures must not expose source paths or text
                 raise AgentTaskError("Selected Project file has no readable saved text within the source limits.") from None
@@ -260,10 +283,11 @@ class AgentFileInputs:
 
     async def _read_pin(self, task: dict, project_id: str, pin: dict, *, scope_guard=None) -> str:
         """Reread one frozen source; other selections need only their stat fences."""
-        if not self.is_current(task["user_id"], project_id, pin):
+        private_required = task.get("private_required", False)
+        if pin.get("private_required", False) != private_required or not self.is_current(task["user_id"], project_id, pin):
             raise AgentTaskContextError(FILES_CHANGED)
         with self.store._lock:
-            row = self._row(pin["namespace"], pin["file_id"])
+            row = self._row(pin["namespace"], pin["file_id"], private_required)
         if row is None:
             raise AgentTaskContextError(FILES_CHANGED)
         try:
@@ -280,6 +304,7 @@ class AgentFileInputs:
         repository = self.store.agents
         await repository.validate_lease(**lease)
         with self.store._lock:
+            require_agent_processing_scope(self.app, task, repository._lease(**lease))
             rows = repository._file_input_pins(task["id"], task["user_id"])
         resolved = []
         for project_id, pin in rows:
@@ -290,34 +315,12 @@ class AgentFileInputs:
 
     def _read_authority(self, principal, task, scope_guard=None):
         """Live synchronous read authority; source text never enters this fence."""
-        from audrey.agent_executor import agent_settings
-
         if scope_guard is not None:
             scope_guard()
-        if current_processing_policy() is not None or not agent_settings(self.app).enabled:
-            raise AgentDispatchStoppedError("Agents are unavailable in this processing mode.")
-        lease = {"task_id": task["id"], "lease_token": task["lease_token"], "fence": task["fence"]}
-        try:
-            self.store.agents.fence_execution(**lease)
-            current = self.store._get_principal_sync(principal.user_id)
-            record = self.store.agents._lease(**lease)
-        except AgentTaskError:
-            raise AgentDispatchStoppedError("Agent access, inputs or execution limits changed.") from None
-        if (current is None or current.status != "active" or "bots" in current.groups
-                or current.storage_namespace != principal.storage_namespace or record["user_id"] != principal.user_id
-                or task.get("user_id") != principal.user_id
-                or task.get("current_step") not in {"research", "review"}
-                or self.store.agents._internal(record)["current_step"] != task.get("current_step")
-                or remote_personal_reads_blocked(principal.storage_namespace)):
-            raise AgentDispatchStoppedError("Selected file reading is unavailable.")
-        model = next((item for item in configured_models(self.app.state.cfg) if item.id == "local"), None)
-        policy = next((item for item in self.store._list_model_access_policies_sync() if item.model_id == "local"), None)
-        profile = next((item for item in self.store._list_model_publication_profiles_sync() if item.model_id == "local"), None)
-        if model is None:
-            raise AgentDispatchStoppedError("Local model access is unavailable.")
-        model = _apply_profile(_apply_policy(model, policy), profile)
-        if not model.enabled or not _model_allows(model, current):
-            raise AgentDispatchStoppedError("Local model access is unavailable.")
+        require_agent_tool_authority(
+            self.app, principal, task, stages={"research", "review"},
+            unavailable_message="Selected file reading is unavailable.",
+        )
 
     async def read_selected(self, principal, task: dict, arguments: dict, *, scope_guard=None) -> dict:
         """Read one bounded page from an explicitly selected, unchanged file."""

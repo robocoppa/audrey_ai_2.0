@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -44,11 +44,15 @@ from audrey.processing_policy import (
     ProcessingPolicy,
     ProcessingPolicyError,
     current_processing_policy,
+    processing_scope,
 )
 from audrey.tools.discovery import ToolRegistry
 from audrey.tools.native_files import with_create_file
 
 PUBLIC_RESEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
+_PRIVATE_AGENT_TOOLS = frozenset({
+    "calculate", "save_progress", "read_selected_file", "search_selected_file", "create_file", "read_output_file",
+})
 logger = logging.getLogger(__name__)
 _TITLE_MAX_TOKENS = 64
 _TITLE_SYSTEM = """You create concise agent titles.
@@ -484,7 +488,7 @@ def _file_input_message(files: list[dict]) -> dict:
     }
 
 
-def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool) -> ToolRegistry:
+def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool, private: bool) -> ToolRegistry:
     """One selection for execution and the planner's description of later stages."""
     from audrey.agent_files import agent_files_available
     from audrey.tools.agent_calculator import with_agent_calculator
@@ -493,7 +497,7 @@ def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool) -> ToolRe
     from audrey.tools.agent_progress import with_agent_progress
 
     tools = getattr(app.state, "tools", ToolRegistry()).restrict(
-        PUBLIC_RESEARCH_TOOLS if step_id == "research" else frozenset()
+        PUBLIC_RESEARCH_TOOLS if step_id == "research" and not private else frozenset()
     )
     if step_id not in {"research", "review"}:
         return tools
@@ -549,7 +553,9 @@ def agent_settings(app: Any) -> AgentSettings:
     return AgentSettings.model_validate(app.state.cfg.raw.get("agent_tasks", {}) or {})
 
 
-async def research_authority(app: Any, user_id: str) -> Any:
+async def research_authority(
+    app: Any, user_id: str, *, private_required: bool = False, processing_policy: ProcessingPolicy | None = None,
+) -> Any:
     store = app.state.application_store
     principal = await store.get_principal(user_id=user_id)
     if (
@@ -558,14 +564,15 @@ async def research_authority(app: Any, user_id: str) -> Any:
         or "bots" in principal.groups
     ):
         raise AgentDispatchStoppedError("Agent account access is unavailable.")
-    if not agent_settings(app).enabled or current_processing_policy() is not None:
+    if not agent_settings(app).enabled or current_processing_policy() is not processing_policy:
         raise AgentDispatchStoppedError("Agents are unavailable in this processing mode.")
-    if await resolve_model(app.state.cfg, store, principal, "local") is None:
-        raise AgentDispatchStoppedError("Local model access is unavailable.")
+    mode = "private" if private_required else "local"
+    if await resolve_model(app.state.cfg, store, principal, mode) is None:
+        raise AgentDispatchStoppedError(f"{mode.capitalize()} model access is unavailable.")
     return principal
 
 
-async def _verify_local(client, model, endpoint, policy=None):
+async def _verify_local(client, model, endpoint, policy=None, *, private=False):
     """Verify installed GGUF weights and pin their digest for this step."""
     try:
         installed = await client.tags()
@@ -576,8 +583,11 @@ async def _verify_local(client, model, endpoint, policy=None):
             if len(matches) != 1:
                 raise AgentDispatchStoppedError("Local qwen3.8 is not installed.")
             policy = ProcessingPolicy(
-                local_models={model: matches[0].get("digest")}, ollama_base_url=endpoint
+                local_models={model: matches[0].get("digest")}, ollama_base_url=endpoint,
+                allowed_tools=_PRIVATE_AGENT_TOOLS if private else frozenset(),
+                tool_servers=frozenset({"http://native.invalid"}) if private else frozenset(),
             )
+        policy.assert_ollama_endpoint(endpoint)
         policy.assert_local_model_metadata(
             model, installed_models=installed, metadata=await client.show(model)
         )
@@ -780,18 +790,44 @@ class ResearchAgentExecutor:
             await repository.save_title(**lease, step_id=step_id, operation_id=operation_id, title=title)
 
     async def __call__(self, task, step_id):
-        from audrey.pipeline.react import run_react
-
         settings = agent_settings(self.app)
-        repository = self.app.state.application_store.agents
+        store = self.app.state.application_store
+        repository = store.agents
         lease = {"task_id": task["id"], "lease_token": task["lease_token"], "fence": task["fence"]}
+        with store._lock:
+            record = repository._lease(**lease)
+            private = bool(record.get("private_required"))
+            if record["user_id"] != task["user_id"] or private != bool(task.get("private_required")):
+                raise AgentDispatchStoppedError("Agent access or processing mode changed.")
+            repository.fence_execution(**lease)
+        principal = await research_authority(self.app, task["user_id"], private_required=private)
+        endpoint = self.app.state.cfg.env.ollama_host
+        client = self.client_factory(endpoint, trust_env=False)
+        with ExitStack() as scope:
+            try:
+                policy = await _verify_local(client, settings.model, endpoint, private=private)
+                if private:
+                    scope.enter_context(processing_scope(policy))
+                return await self._execute(
+                    task, step_id, settings=settings, lease=lease, principal=principal, client=client, policy=policy,
+                )
+            except ProcessingPolicyError as error:
+                raise AgentDispatchStoppedError(str(error)) from None
+            finally:
+                await client.aclose()
+
+    async def _execute(self, task, step_id, *, settings, lease, principal, client, policy):
         from audrey.agent_file_inputs import get_agent_file_inputs
+        from audrey.agent_tool_authority import require_agent_processing_scope
+        from audrey.pipeline.react import run_react
         from audrey.tools.agent_calculator import agent_calculator_scope
         from audrey.tools.agent_file_reads import agent_file_read_scope
         from audrey.tools.agent_progress import agent_progress_scope
 
+        store = self.app.state.application_store
+        repository = store.agents
+        private = current_processing_policy() is not None
         file_inputs = get_agent_file_inputs(self.app)
-        principal = await research_authority(self.app, task["user_id"])
         await repository.validate_lease(**lease)
         project_context = await repository.resolve_project_context(**lease)
         selected_files = await file_inputs.resolve(task, lease) if task.get("file_inputs") and file_inputs else []
@@ -812,7 +848,7 @@ class ResearchAgentExecutor:
         native_files = native_step and agent_files_available(self.app)
         selected_file_reads = bool(selected_files) and file_inputs is not None
         native_reads = native_step and selected_file_reads
-        tools = _stage_tools(self.app, step_id, selected_file_reads=selected_file_reads)
+        tools = _stage_tools(self.app, step_id, selected_file_reads=selected_file_reads, private=private)
         endpoints = {spec.name: (spec.server_url, spec.path) for spec in tools.specs()}
         previous = {
             step["id"]: step["result"] for step in task["steps"] if step["status"] == "completed"
@@ -893,7 +929,7 @@ class ResearchAgentExecutor:
                 "role": "system",
                 "content": AGENT_PLAN_CAPABILITIES_SYSTEM + json.dumps([
                     {"stage": label, "tools": _stage_tools(
-                        self.app, stage, selected_file_reads=selected_file_reads,
+                        self.app, stage, selected_file_reads=selected_file_reads, private=private,
                     ).names()}
                     for stage, label in (("research", "Work"), ("review", "Review"))
                 ], separators=(",", ":")),
@@ -911,227 +947,227 @@ class ResearchAgentExecutor:
             })
         if correction := task.get("input_correction"):
             messages.insert(-1, {"role": "system", "content": correction})
-        endpoint = self.app.state.cfg.env.ollama_host
-        client = self.client_factory(endpoint, trust_env=False)
-        try:
-            policy = await _verify_local(client, settings.model, endpoint)
+        endpoint = policy.ollama_base_url
 
-            async def authorize():
-                await repository.validate_lease(**lease)
-                await research_authority(self.app, task["user_id"])
-                repository.fence_execution(**lease)
-
-            local = _LocalOnlyClient(
-                client, settings.model, task_id=task["id"], step_id=step_id,
-                repository=repository, lease=lease, authorize=authorize,
+        async def authorize():
+            await repository.validate_lease(**lease)
+            await research_authority(
+                self.app, task["user_id"], private_required=private, processing_policy=policy if private else None,
             )
+            with store._lock:
+                repository.fence_execution(**lease)
+                require_agent_processing_scope(self.app, task, repository._lease(**lease))
 
-            async def check_generation():
+        local = _LocalOnlyClient(
+            client, settings.model, task_id=task["id"], step_id=step_id,
+            repository=repository, lease=lease, authorize=authorize,
+        )
+
+        async def check_generation():
+            await _verify_local(client, settings.model, endpoint, policy)
+            await authorize()
+            await repository.reserve_operation(**lease, step_id=step_id)
+            await local.start_event()
+            return max_tokens
+
+        async def record_generation(_count):
+            await authorize()
+
+        await self._maybe_title(
+            task, step_id, client=client, policy=policy, settings=settings,
+            principal=principal, lease=lease, authorize=authorize,
+        )
+
+        async def check_tool(name):
+            await authorize()
+            if ((name in {"create_file", "read_output_file"} and native_files)
+                    or (name in {"read_selected_file", "search_selected_file"} and native_reads)
+                    or (name == "calculate" and native_calculator)
+                    or (name == "save_progress" and native_progress)):
+                # Native capabilities have task-bound handlers, never HTTP
+                # endpoints from shared discovery. Recheck installed weights
+                # and the live task before rendering or returning source text.
                 await _verify_local(client, settings.model, endpoint, policy)
                 await authorize()
                 await repository.reserve_operation(**lease, step_id=step_id)
-                await local.start_event()
-                return max_tokens
+                return
+            current = getattr(self.app.state, "tools", ToolRegistry()).get(name)
+            if (
+                private
+                or name not in PUBLIC_RESEARCH_TOOLS
+                or current is None
+                or endpoints.get(name) != (current.server_url, current.path)
+            ):
+                raise AgentDispatchStoppedError("This tool is unavailable to the agent.")
+            await repository.reserve_operation(**lease, step_id=step_id)
 
-            async def record_generation(_count):
-                await authorize()
+        async def start_tool(name):
+            local._require_active()
+            await authorize()
+            local._require_active()
+            return await repository.start_event(**lease, stage=step_id, kind="tool", tool=name)
 
-            await self._maybe_title(
-                task, step_id, client=client, policy=policy, settings=settings,
-                principal=principal, lease=lease, authorize=authorize,
+        async def finish_tool(seq, failed, duration_ms):
+            local._require_active()
+            await authorize()
+            local._require_active()
+            await repository.finish_event(
+                **lease, seq=seq, state="failed" if failed else "completed", duration_ms=duration_ms,
             )
 
-            async def check_tool(name):
-                await authorize()
-                if ((name in {"create_file", "read_output_file"} and native_files)
-                        or (name in {"read_selected_file", "search_selected_file"} and native_reads)
-                        or (name == "calculate" and native_calculator)
-                        or (name == "save_progress" and native_progress)):
-                    # Native capabilities have task-bound handlers, never HTTP
-                    # endpoints from shared discovery. Recheck installed weights
-                    # and the live task before rendering or returning source text.
-                    await _verify_local(client, settings.model, endpoint, policy)
-                    await authorize()
-                    await repository.reserve_operation(**lease, step_id=step_id)
-                    return
-                current = getattr(self.app.state, "tools", ToolRegistry()).get(name)
-                if (
-                    name not in PUBLIC_RESEARCH_TOOLS
-                    or current is None
-                    or endpoints.get(name) != (current.server_url, current.path)
-                ):
-                    raise AgentDispatchStoppedError("This tool is unavailable to the agent.")
-                await repository.reserve_operation(**lease, step_id=step_id)
+        options = {"num_predict": max_tokens}
+        generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
+        retrieved = []
 
-            async def start_tool(name):
-                local._require_active()
+        async def check_follow_up(question: str) -> None:
+            if not clarifications:
+                return
+            inputs = {
+                "objective": task_context["objective"], "current_stage": task_context["current_stage"],
+                "clarifications": clarifications, "proposed_question": question,
+            }
+            if project_context and project_context["instructions"]:
+                inputs["project_instructions"] = project_context["instructions"]
+            timeout = min(30, settings.step_timeout_seconds)
+            try:
+                with generation_budget(check_generation, record_generation):
+                    async with (
+                        asyncio.timeout(timeout),
+                        generation_gate.acquire(
+                            settings.model, location="local", user_id=principal.storage_namespace,
+                        ),
+                    ):
+                        decision = await local.chat(
+                            model=settings.model,
+                            messages=[
+                                {"role": "system", "content": AGENT_FOLLOW_UP_SYSTEM},
+                                {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
+                            ],
+                            think=False,
+                            options={"temperature": 0, "num_predict": 16},
+                            timeout_s=timeout,
+                        )
+            except (OllamaError, _IncompleteAgentOutputError, TimeoutError):
+                # Keep a valid question available if its review is unavailable.
                 await authorize()
-                local._require_active()
-                return await repository.start_event(**lease, stage=step_id, kind="tool", tool=name)
-
-            async def finish_tool(seq, failed, duration_ms):
-                local._require_active()
-                await authorize()
-                local._require_active()
-                await repository.finish_event(
-                    **lease, seq=seq, state="failed" if failed else "completed", duration_ms=duration_ms,
+                return
+            message = decision.get("message")
+            if decision.get("done") is not True or decision.get("done_reason") != "stop" or not isinstance(message, dict):
+                return
+            content = message.get("content")
+            if isinstance(content, str) and content.strip().upper() == "CONTINUE" and not message.get("tool_calls"):
+                logger.info("Agent skipped an unnecessary follow-up task=%s stage=%s", task["id"], step_id)
+                raise AgentClarificationRejectedError(
+                    "The agent kept asking for confirmation of information it already had.",
+                    correction=(
+                        "Continue the assigned task using the user's saved answers as instructions. "
+                        "Apply decisions they already made, including those expressed in their own words. "
+                        "Finish the requested deliverable or report the useful result and any real limitations. "
+                        "Ask another question only if a genuinely unresolved decision blocks that work."
+                    ),
                 )
 
-            options = {"num_predict": max_tokens}
-            generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
-            retrieved = []
-
-            async def check_follow_up(question: str) -> None:
-                if not clarifications:
-                    return
-                inputs = {
-                    "objective": task_context["objective"], "current_stage": task_context["current_stage"],
-                    "clarifications": clarifications, "proposed_question": question,
-                }
-                if project_context and project_context["instructions"]:
-                    inputs["project_instructions"] = project_context["instructions"]
-                timeout = min(30, settings.step_timeout_seconds)
-                try:
-                    with generation_budget(check_generation, record_generation):
-                        async with (
-                            asyncio.timeout(timeout),
-                            generation_gate.acquire(
-                                settings.model, location="local", user_id=principal.storage_namespace,
-                            ),
-                        ):
-                            decision = await local.chat(
-                                model=settings.model,
-                                messages=[
-                                    {"role": "system", "content": AGENT_FOLLOW_UP_SYSTEM},
-                                    {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
-                                ],
-                                think=False,
-                                options={"temperature": 0, "num_predict": 16},
-                                timeout_s=timeout,
-                            )
-                except (OllamaError, _IncompleteAgentOutputError, TimeoutError):
-                    # Keep a valid question available if its review is unavailable.
-                    await authorize()
-                    return
-                message = decision.get("message")
-                if decision.get("done") is not True or decision.get("done_reason") != "stop" or not isinstance(message, dict):
-                    return
-                content = message.get("content")
-                if isinstance(content, str) and content.strip().upper() == "CONTINUE" and not message.get("tool_calls"):
-                    logger.info("Agent skipped an unnecessary follow-up task=%s stage=%s", task["id"], step_id)
-                    raise AgentClarificationRejectedError(
-                        "The agent kept asking for confirmation of information it already had.",
-                        correction=(
-                            "Continue the assigned task using the user's saved answers as instructions. "
-                            "Apply decisions they already made, including those expressed in their own words. "
-                            "Finish the requested deliverable or report the useful result and any real limitations. "
-                            "Ask another question only if a genuinely unresolved decision blocks that work."
-                        ),
+        with local.scope():
+            with (
+                generation_budget(check_generation, record_generation),
+                agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
+                agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
+                if native_files else nullcontext(),
+                agent_file_read_scope(app=self.app, principal=principal, task=task)
+                if native_reads else nullcontext(),
+                agent_calculator_scope(app=self.app, principal=principal, task=task)
+                if native_calculator else nullcontext(),
+                agent_progress_scope(app=self.app, principal=principal, task=task)
+                if native_progress else nullcontext(),
+            ):
+                if native_step:
+                    report = await (self.react_runner or run_react)(
+                        local,
+                        self.app.state.health,
+                        tools,
+                        model=settings.model,
+                        messages=messages,
+                        options=options,
+                        timeout_s=settings.step_timeout_seconds,
+                        max_rounds=settings.max_tool_rounds,
+                        compress_after_round=settings.max_tool_rounds + 1,
+                        compress_keep_last=20,
+                        max_tool_result_chars=6000,
+                        tool_dispatch_timeout_s=30,
+                        user_id=principal.storage_namespace,
+                        gate=generation_gate,
+                        location="local",
+                        max_web_searches=4,
                     )
-
-            with local.scope():
-                with (
-                    generation_budget(check_generation, record_generation),
-                    agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
-                    agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
-                    if native_files else nullcontext(),
-                    agent_file_read_scope(app=self.app, principal=principal, task=task)
-                    if native_reads else nullcontext(),
-                    agent_calculator_scope(app=self.app, principal=principal, task=task)
-                    if native_calculator else nullcontext(),
-                    agent_progress_scope(app=self.app, principal=principal, task=task)
-                    if native_progress else nullcontext(),
-                ):
-                    if native_step:
-                        report = await (self.react_runner or run_react)(
-                            local,
-                            self.app.state.health,
-                            tools,
+                    result, reason, retrieved = (
+                        report.content,
+                        report.done_reason,
+                        report.retrieved,
+                    )
+                else:
+                    async with generation_gate.acquire(
+                        settings.model, location="local", user_id=principal.storage_namespace
+                    ):
+                        response = await local.chat(
                             model=settings.model,
                             messages=messages,
                             options=options,
+                            # Plan is a small saved outline, not the task itself.
+                            # Qwen's default reasoning can exhaust the default
+                            # 2,048-token allowance before an outline. Keep Work
+                            # and Review on their existing reasoning policy.
+                            think=False if step_id == "plan" else None,
                             timeout_s=settings.step_timeout_seconds,
-                            max_rounds=settings.max_tool_rounds,
-                            compress_after_round=settings.max_tool_rounds + 1,
-                            compress_keep_last=20,
-                            max_tool_result_chars=6000,
-                            tool_dispatch_timeout_s=30,
-                            user_id=principal.storage_namespace,
-                            gate=generation_gate,
-                            location="local",
-                            max_web_searches=4,
                         )
-                        result, reason, retrieved = (
-                            report.content,
-                            report.done_reason,
-                            report.retrieved,
-                        )
-                    else:
-                        async with generation_gate.acquire(
-                            settings.model, location="local", user_id=principal.storage_namespace
-                        ):
-                            response = await local.chat(
-                                model=settings.model,
-                                messages=messages,
-                                options=options,
-                                # Plan is a small saved outline, not the task itself.
-                                # Qwen's default reasoning can exhaust the default
-                                # 2,048-token allowance before an outline. Keep Work
-                                # and Review on their existing reasoning policy.
-                                think=False if step_id == "plan" else None,
-                                timeout_s=settings.step_timeout_seconds,
-                            )
-                        result = (response.get("message") or {}).get("content") or ""
-                        reason = response.get("done_reason", "")
-                await authorize()
-                _require_complete_text(step_id, result, reason)
-                if len(result.encode("utf-8")) > 60000:
-                    raise AgentDispatchStoppedError("The report exceeded its saved-output limit.")
-                parsed = _clarification_result(result, task, step_id=step_id)
-                if isinstance(parsed, AgentInputRequest):
-                    await check_follow_up(parsed.question)
-                    return parsed
-                if step_id == "research":
-                    with self.app.state.application_store._lock:
-                        repository.fence_execution(**lease)
-                        current = repository._lease(**lease)
-                        work = next(step for step in current["steps"] if step["id"] == "research")
-                        saved_checkpoint_count = len(work.get("work_checkpoints", []))
-                result = _work_checkpoint_result(
-                    parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
-                )
-                if isinstance(result, AgentWorkCheckpoint):
-                    return result
-                if step_id == "research" and (question := _reported_work_question(result)) is not None:
-                    recovered = _clarification_result(json.dumps({"input_request": question}), task, step_id=step_id)
-                    await check_follow_up(question)
-                    logger.info("Agent recovered a Work input request task=%s", task["id"])
-                    return recovered
+                    result = (response.get("message") or {}).get("content") or ""
+                    reason = response.get("done_reason", "")
+            await authorize()
+            _require_complete_text(step_id, result, reason)
+            if len(result.encode("utf-8")) > 60000:
+                raise AgentDispatchStoppedError("The report exceeded its saved-output limit.")
+            parsed = _clarification_result(result, task, step_id=step_id)
+            if isinstance(parsed, AgentInputRequest):
+                await check_follow_up(parsed.question)
+                return parsed
             if step_id == "research":
-                urls, size = [], 0
-                for source in retrieved:
-                    url = source.get("url", "")
-                    if not isinstance(url, str):
-                        continue
-                    try:
-                        parsed = urlsplit(url)
-                    except (ValueError, TypeError):
-                        continue
-                    length = len(url.encode())
-                    if (
-                        parsed.scheme in {"https", "http"}
-                        and parsed.hostname
-                        and parsed.username is None
-                        and parsed.password is None
-                        and length <= 2048
-                        and size + length <= 3000
-                        and url not in urls
-                        and len(urls) < 10
-                    ):
-                        urls.append(url)
-                        size += length
-                if urls:
-                    result += "\n\nSelected public sources:\n" + "\n".join(f"- {url}" for url in urls)
-            return result.strip()
-        finally:
-            await client.aclose()
+                with self.app.state.application_store._lock:
+                    repository.fence_execution(**lease)
+                    current = repository._lease(**lease)
+                    work = next(step for step in current["steps"] if step["id"] == "research")
+                    saved_checkpoint_count = len(work.get("work_checkpoints", []))
+            result = _work_checkpoint_result(
+                parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
+            )
+            if isinstance(result, AgentWorkCheckpoint):
+                return result
+            if step_id == "research" and (question := _reported_work_question(result)) is not None:
+                recovered = _clarification_result(json.dumps({"input_request": question}), task, step_id=step_id)
+                await check_follow_up(question)
+                logger.info("Agent recovered a Work input request task=%s", task["id"])
+                return recovered
+        if step_id == "research":
+            urls, size = [], 0
+            for source in retrieved:
+                url = source.get("url", "")
+                if not isinstance(url, str):
+                    continue
+                try:
+                    parsed = urlsplit(url)
+                except (ValueError, TypeError):
+                    continue
+                length = len(url.encode())
+                if (
+                    parsed.scheme in {"https", "http"}
+                    and parsed.hostname
+                    and parsed.username is None
+                    and parsed.password is None
+                    and length <= 2048
+                    and size + length <= 3000
+                    and url not in urls
+                    and len(urls) < 10
+                ):
+                    urls.append(url)
+                    size += length
+            if urls:
+                result += "\n\nSelected public sources:\n" + "\n".join(f"- {url}" for url in urls)
+        return result.strip()

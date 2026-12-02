@@ -584,12 +584,12 @@ async def test_project_agents_save_canonical_context_and_filter_without_exposing
     assert (await _create(agents, project_id=None)).status_code == 409
 
 
-@pytest.mark.parametrize("kind", ["missing", "foreign", "private"])
+@pytest.mark.parametrize("kind", ["missing", "foreign", "foreign-private"])
 async def test_project_agent_creation_and_filters_reject_unavailable_projects(agents, kind):
     project_id = "missing"
     if kind != "missing":
-        project = await agents.store.projects.create(user_id=agents.owners[kind == "foreign"].user_id,
-            name="Unavailable", private_required=kind == "private")
+        project = await agents.store.projects.create(user_id=agents.owners[1].user_id,
+            name="Unavailable", private_required=kind == "foreign-private")
         project_id = project.project_id
     for response in (
         await _create(agents, project_id=project_id),
@@ -736,7 +736,8 @@ async def test_knowledge_work_api_rejects_unavailable_or_changed_origins(agents,
         if invalid != "stale_revision":
             body["knowledge_entry_revision"] = current["revision"]
     response = await _create(agents, **body)
-    assert response.status_code == (409 if invalid == "stale_revision" else 404), response.text
+    expected = {"stale_revision": 409, "private": 503}.get(invalid, 404)
+    assert response.status_code == expected, response.text
     assert entry["text"] not in response.text
     assert (await agents.client.get("/api/agents")).json() == {"items": []}
     assert agents.wakes == []

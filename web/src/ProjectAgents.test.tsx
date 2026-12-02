@@ -25,11 +25,22 @@ it("lists only this Project's saved agents and offers explicit prefill without c
   expect(listing).toHaveBeenCalledWith(expect.any(AbortSignal), project.id);
 });
 
-it("never exposes public agent creation or list reads inside Private Projects", () => {
-  const listing = vi.spyOn(api, "listAgentTasks");
-  render(<ProjectHome {...props()} project={{ ...project, private_required: true }} onNewProjectAgent={vi.fn()} onOpenProjectAgent={vi.fn()} />);
-  expect(screen.queryByRole("tab", { name: "Agents" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "New agent in Project" })).not.toBeInTheDocument(); expect(listing).not.toHaveBeenCalled();
+it("offers Private Project agents through the same explicit create and owned open flow", async () => {
+  const privateProject = { ...project, private_required: true };
+  const privateTask = { ...task, private_required: true };
+  const listing = vi.spyOn(api, "listAgentTasks").mockResolvedValue({ items: [privateTask, { ...task, id: "ordinary", title: "Ordinary task" }] });
+  const onNew = vi.fn(), onOpen = vi.fn();
+  render(<ProjectHome {...props()} project={privateProject} onNewProjectAgent={onNew} onOpenProjectAgent={onOpen} />);
+  expect(listing).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
+  const open = await screen.findByRole("button", { name: /Release comparison/ });
+  expect(open).toHaveTextContent("Private · Completed");
+  expect(screen.queryByText("Ordinary task")).not.toBeInTheDocument();
+  fireEvent.click(open);
+  expect(onOpen).toHaveBeenCalledWith(privateTask, expect.any(AbortSignal));
+  await waitFor(() => expect(screen.getByRole("button", { name: "New agent in Project" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "New agent in Project" }));
+  expect(onNew).toHaveBeenCalledWith(privateProject, expect.any(AbortSignal));
 });
 
 it("aborts hidden navigation and refreshes without leaving controls disabled", async () => {

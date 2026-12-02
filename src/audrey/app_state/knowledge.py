@@ -113,17 +113,18 @@ class KnowledgeRepository:
         with self._lock, write_transaction(self._conn):
             return work()
 
-    def _project(self, user_id: str, project_id: str) -> None:
+    def _project(self, user_id: str, project_id: str) -> bool:
         _identifier(user_id, "user id")
         _identifier(project_id, "Project id")
         row = self._conn.execute(
-            "SELECT 1 FROM app_projects p JOIN app_users u ON u.user_id=p.user_id "
+            "SELECT p.private_required FROM app_projects p JOIN app_users u ON u.user_id=p.user_id "
             "WHERE p.user_id=? AND p.project_id=? AND u.status='active' "
             "AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.user_id)",
             (user_id, project_id),
         ).fetchone()
         if row is None:
             raise KnowledgeAccessError("Project knowledge is unavailable.")
+        return bool(row["private_required"])
 
     @staticmethod
     def _record(row: sqlite3.Row) -> dict:
@@ -224,7 +225,7 @@ class KnowledgeRepository:
         ).encode()).hexdigest()
 
         def work() -> dict:
-            self._project(user_id, project_id)
+            private_project = self._project(user_id, project_id)
             if request_id is not None:
                 previous = self._conn.execute(
                     "SELECT * FROM app_project_knowledge WHERE user_id=? AND project_id=? AND request_id=?",
@@ -236,10 +237,10 @@ class KnowledgeRepository:
                     return self._record(previous)
             if source_task_id is not None:
                 task = self._conn.execute(
-                    "SELECT revision,status,result!='' AS has_result FROM app_agent_tasks "
+                    "SELECT revision,status,result!='' AS has_result,private_required FROM app_agent_tasks "
                     "WHERE user_id=? AND task_id=?", (user_id, source_task_id),
                 ).fetchone()
-                if task is None:
+                if task is None or (task["private_required"] and not private_project):
                     raise KnowledgeAccessError("The saved agent report is unavailable.")
                 # A report can rerun and complete again after the route reads
                 # its source. Pin that read inside this write transaction.

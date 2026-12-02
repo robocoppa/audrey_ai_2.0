@@ -193,11 +193,11 @@ describe("AgentsWorkspace", () => {
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("creates and selects an ordinary Project without losing the task draft or starting an agent", async () => {
-    const created = { ...project, id: "project-created", name: "Garden preparations" };
+  it.each([false, true])("creates and selects a Project (Private %s) without losing the task draft or starting an agent", async (privateRequired) => {
+    const created = { ...project, id: "project-created", name: "Garden preparations", private_required: privateRequired };
     const createProject = vi.spyOn(api, "createProject").mockResolvedValue(created);
     vi.spyOn(api, "getProject").mockResolvedValue(created);
-    const saved = task({ project_context: { ...projectContext, project_id: created.id, project_name: created.name } });
+    const saved = task({ private_required: privateRequired, project_context: { ...projectContext, project_id: created.id, project_name: created.name } });
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     const start = vi.spyOn(api, "createAgentTask").mockImplementation(async () => { vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); return saved; });
     render(<AgentsWorkspace />);
@@ -205,11 +205,13 @@ describe("AgentsWorkspace", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Prepare my garden checklist" } });
     fireEvent.click(screen.getByRole("button", { name: "New project" }));
     const dialog = await screen.findByRole("dialog", { name: "New project" });
-    expect(within(dialog).queryByRole("button", { name: /Private/ })).not.toBeInTheDocument();
+    const privateChoice = within(dialog).getByRole("button", { name: /Private\s*Local models and document tools/ });
+    expect(privateChoice).toHaveAttribute("aria-pressed", "false");
+    if (privateRequired) fireEvent.click(privateChoice);
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Project name" }), { target: { value: "Garden preparations" } });
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Project instructions Optional" }), { target: { value: "Keep the checklist short." } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
-    await waitFor(() => expect(createProject).toHaveBeenCalledWith(created.name, "Keep the checklist short.", "auto"));
+    await waitFor(() => expect(createProject).toHaveBeenCalledWith(created.name, "Keep the checklist short.", privateRequired ? "private" : "auto"));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New project" })).not.toBeInTheDocument());
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(created.id);
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Prepare my garden checklist");
@@ -475,18 +477,71 @@ describe("AgentsWorkspace", () => {
     expect(generate).not.toHaveBeenCalled(); expect(propose).not.toHaveBeenCalled();
   });
 
-  it("creates an explicitly selected ordinary Project agent and excludes Private choices", async () => {
+  it("creates an explicitly selected ordinary Project agent while offering labelled Private choices", async () => {
     vi.mocked(api.listProjects).mockResolvedValue({ items: [project, { ...project, id: "protected", name: "Private work", private_required: true }], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
     vi.spyOn(api, "getProject").mockResolvedValue(project);
     const create = vi.spyOn(api, "createAgentTask").mockResolvedValue(task({ project_context: projectContext }));
     render(<AgentsWorkspace />);
     agentSection("New");
     await screen.findByRole("option", { name: project.name });
-    expect(screen.queryByRole("option", { name: "Private work" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Private work · Private" })).toBeVisible();
     fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: project.id } });
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Compare public releases" } });
     fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith("Compare public releases", expect.any(String), project.id));
+  });
+
+  it("prefills a Private Project and starts only with explicitly selected Private document IDs", async () => {
+    const privateProject = { ...project, id: "private-project", name: "Private records", private_required: true };
+    const document = { ...selectedProjectFile, id: "private-input", filename: "private-budget.txt", private_required: true };
+    const saved = task({ private_required: true, project_context: { ...projectContext, project_id: privateProject.id, project_name: privateProject.name } });
+    vi.mocked(api.listProjects).mockResolvedValue({ items: [privateProject, project], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
+    vi.spyOn(api, "getProject").mockResolvedValue(privateProject);
+    vi.spyOn(api, "listProjectFiles").mockResolvedValue({ items: [document, { ...selectedProjectFile, private_required: false }, { ...document, id: "private-media", filename: "private-video.mp4", kind: "video" }], limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const create = vi.spyOn(api, "createAgentTask").mockImplementation(async () => { vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); return saved; });
+    render(<AgentsWorkspace composerProjectRequest={{ project: privateProject, serial: 1 }} />);
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(privateProject.id));
+    expect(screen.getByText("Local models and tools. Web access is unavailable.")).toBeVisible();
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Project files Optional" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: document.filename }));
+    expect(screen.queryByRole("checkbox", { name: selectedProjectFile.filename })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "private-video.mp4" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Prepare the private budget" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith("Prepare the private budget", expect.any(String), privateProject.id, undefined, [document.id]));
+    expect(await screen.findByRole("note", { name: "Private agent" })).toHaveTextContent("Private");
+    expect(screen.getByRole("button", { name: `Open agent: ${saved.objective}` })).toHaveTextContent("Running · Private");
+  });
+
+  it("includes Private Projects from later picker pages without replacing the existing draft", async () => {
+    const privateProject = { ...project, id: "private-next", name: "Private next page", private_required: true };
+    const limits = { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 };
+    vi.mocked(api.listProjects).mockResolvedValueOnce({ items: [project], next_cursor: "page-two", limits })
+      .mockResolvedValue({ items: [privateProject], next_cursor: null, limits });
+    render(<AgentsWorkspace />);
+    agentSection("New");
+    fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep the task draft" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Load more Projects" }));
+    await screen.findByRole("option", { name: `${privateProject.name} · Private` });
+    fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: privateProject.id } });
+    expect(screen.getByText("Local models and tools. Web access is unavailable.")).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep the task draft");
+  });
+
+  it("retains a known immutable Private label when a legacy summary omits the field", async () => {
+    const saved = task({ private_required: true });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    expect(await screen.findByRole("note", { name: "Private agent" })).toBeVisible();
+    const { private_required: _privateRequired, ...legacy } = saved;
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [{ ...legacy, revision: 3, summary: true }] });
+    vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh agents" })).toBeEnabled());
+    expect(screen.getByRole("note", { name: "Private agent" })).toBeVisible();
   });
 
   it("prefills a Project without starting, preserving the objective across navigation", async () => {

@@ -17,7 +17,7 @@ def agent_output_read_handler(*, user_id: str | None):
     def guard():
         if (not binding.active or _BINDING.get() is not binding
                 or user_id != binding.principal.storage_namespace
-                or current_processing_policy() is not None):
+                or current_processing_policy() is not binding.policy):
             raise AgentDispatchStoppedError("The agent attempt has stopped.")
 
     guard()

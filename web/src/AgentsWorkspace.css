@@ -149,6 +149,8 @@
 .agents-task-card > :is(.agents-project-badge, .agents-task-stage, time) { grid-column: 1 / -1; }
 .agents-task-card strong { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .agents-status { display: inline-flex; width: max-content; padding: 0.2rem var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--muted); font-size: 0.68rem; font-weight: 650; }
+.agents-private-badge { color: var(--private); border-color: color-mix(in srgb, var(--private) 35%, transparent); background: color-mix(in srgb, var(--private) 8%, transparent); }
+.agents-private-help { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .agents-status-running, .agents-status-queued { border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent-text); }
 .agents-status-completed { border-color: color-mix(in srgb, var(--success) 35%, transparent); color: var(--success); }
 .agents-status-failed { border-color: color-mix(in srgb, var(--danger) 40%, transparent); color: var(--danger); }

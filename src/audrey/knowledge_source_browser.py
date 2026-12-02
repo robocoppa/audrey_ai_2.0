@@ -118,13 +118,15 @@ class KnowledgeSourceBrowser:
                 else:
                     rows = self.store._conn.execute(
                         "SELECT task_id,CASE WHEN title!='' THEN title ELSE substr(objective,1,100) END AS title,"
-                        "revision,updated_at FROM app_agent_tasks "
-                        "WHERE user_id=? AND length(result)<=? AND length(trim(result))>0 AND task_id>? "
+                        "revision,updated_at,private_required FROM app_agent_tasks "
+                        "WHERE user_id=? AND length(result)<=? AND length(trim(result))>0 "
+                        "AND private_required<=? AND task_id>? "
                         "ORDER BY task_id LIMIT ?",
-                        (principal.user_id, MAX_SOURCE_CHARS, after.split(":")[1] if after else "", limit + 1),
+                        (principal.user_id, MAX_SOURCE_CHARS, int(project.private_required),
+                         after.split(":")[1] if after else "", limit + 1),
                     ).fetchall()
                     candidates = [(f"agent:{row['task_id']}:report", row["title"],
-                                   False, tuple(row)) for row in rows]
+                                   bool(row["private_required"]), tuple(row)) for row in rows]
         values = sorted((value for value in candidates if value[0] > after and valid_source_id(value[0])),
                         key=lambda value: value[0])[:limit + 1]
         if not self.project_current(principal, project):

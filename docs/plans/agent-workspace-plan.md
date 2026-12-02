@@ -1,9 +1,10 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** In progress, November 28, 2026. Saved task Agents, unified lexical
-Search, Project Knowledge, public-page Watches with multiple sources, and ordinary
-and Private Project file Watches are implemented locally. The owner closed the recent
-interactive acceptance work on November 13. Campaigns 1–4 remain closed.
+**Status:** In progress, December 1, 2026. Saved task Agents, Private Agents,
+unified lexical Search, Project Knowledge, public-page Watches with multiple
+sources, and ordinary and Private Project file Watches are implemented locally.
+The owner closed the earlier interactive acceptance work on November 13.
+Campaigns 1–4 remain closed.
 
 The owner selected unified search, saved background tasks, project working
 memory and scheduled monitoring. Background tasks mean a visible agentic
@@ -50,10 +51,14 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Adaptive Agents.** Work can save bounded checkpoints and revise its
   next action as it learns. Resume from the last saved checkpoint after a
   pause, question or worker restart. On November 28, the owner completed the
-  Tower Work-question check and downloaded `purchase-check.md`. Tower restart
+  Tower Work-question check. On December 1, the Tower rerun used the saved
+  $100.00 ceiling from Plan and delivered `purchase-check.md`. The downloaded
+  file confirms a $131.00 subtotal and $31.00 overage. Tower worker restart
   verification remains open.
-- [ ] **Private Agents.** Run general tasks against explicitly selected Private
-  Project files with verified local processing.
+- [x] **Private Agents.** Run general tasks against explicitly selected Private
+  Project files with verified local processing. Generated files and saved reports
+  retain their Private status. Local runtime, file, migration and browser checks
+  passed. Tower acceptance remains open.
 - [ ] **Semantic search.** Add owner-scoped concept matching and support deeper
   document or media navigation where stored source locations are available.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
@@ -192,12 +197,12 @@ Application schema 26 introduced owner-bound tasks and operation reservations wi
 leases, fenced writes and cumulative limits. The lifecycle worker reuses committed
 steps after interruption; uncommitted model/read work can repeat within the saved
 allowance. Every provider/tool dispatch revalidates live task/account/model access.
-Agents offer web search/fetch when needed and native downloadable file creation
-during Work, as described below. Users can explicitly select ordinary Project
-files as bounded local inputs and read further pages during Work when needed.
+Ordinary Agents offer web search/fetch when needed. Agents can create downloadable
+files and use explicitly selected Project files as bounded local inputs. Work and
+Review can read more pages of the same selected versions.
 Automatic personal-memory recall and other write
 tools remain pending. Every model step uses only verified local
-`qwen3.8:latest`, with no classifier, cloud panel or fallback. The worker verifies
+`qwen3.8:latest`. The worker verifies
 installed local weights before generation and pins their digest within each step;
 missing or changed metadata stops execution. Public web tools still fetch source
 material. Model calls share existing admission and generation limits. Account
@@ -262,10 +267,8 @@ original optimistic-write checks, deletion/account fences and changed input meta
 remain strict. The UI also discards catalog/detail errors from reads invalidated
 by a newer start/delete operation; genuine current failures still appear.
 
-This slice uses a fixed three-stage workflow and the existing bounded ReAct loop.
-Private agent inputs and semantic search remain implementation work.
-Existing Private Tax tasks keep
-their current behavior. The remaining sections specify the intended full feature.
+Agents use a fixed three-stage workflow and the existing bounded ReAct loop.
+Semantic search remains on the build checklist.
 
 The first unified Search slice searches native completed/incomplete user and
 assistant message bodies, saved agent reports and locally readable file text.
@@ -318,10 +321,9 @@ Native Project conversations select bounded approved notes (at most 12 entries a
 pinned/relevant/open-work priority. Notes are quoted data below platform guidance;
 pending, rejected, superseded and stale-source entries cannot ground a new run.
 Each native run saves only its selected entry IDs/revisions; generation rechecks the
-frozen knowledge/source proofs and fails if they change. Private Project chat stays
-inside its existing verified local policy. Public background Agents accept only
-explicitly selected ordinary Project files, as described below; Private inputs
-remain unsupported. Saved Private Tax tasks keep their established context/admission.
+frozen knowledge/source proofs and fails if they change. Private Project chat and
+Private Agents use verified local processing. Agents pin explicitly selected
+files that match their Project's privacy boundary.
 
 Source references contain canonical IDs/revisions only, with Project-scoped source
 previews and local ownership/deletion/detachment checks. Explicit user notes and
@@ -1162,19 +1164,18 @@ fresh-Plan behavior without the saved answer were not established by that receip
 
 ### Explicit Project file inputs for Agents
 
-The Agent composer offers an optional Project files chooser after an ordinary
-Project is selected. It loads ready file metadata only when opened; up to three
+The Agent composer offers an optional file chooser after a Project is selected.
+It loads ready file metadata only when opened. Up to three
 files can be selected. Navigation and rejected starts preserve the draft and
 selections. Changing Projects, Clear draft and successful creation clear selected
 IDs. Hidden reads abort and reopening revalidates. Starting sends only file IDs,
 with the reviewed objective and Project; it does not grant access to other files.
 
-At Start, the server verifies the current owner, ordinary Project attachment,
-ready catalog and deletion state, then reads canonical saved text locally.
-Documents and images use extracted text or saved OCR; audio/video use saved
-transcripts. Retained text can be used when original bytes were reclaimed.
-Generated files are identified as working outputs. Empty, unreadable, protected
-or oversized sources fail without starting a task or silently dropping a file.
+At Start, the server verifies the current owner, Project attachment, matching
+privacy, ready catalog and deletion state, then reads canonical saved text locally.
+Ordinary sources can use saved OCR or transcripts, including retained extracts
+whose originals were reclaimed. Private inputs use ready Private documents with
+retained local text. Empty, unreadable or oversized selections block creation.
 The existing reader bounds disk/expanded inputs to 8 MiB and text to 500,000
 characters. Each selected file initially supplies at most 1,500 tokens, up to 4,500 total;
 the task detail shows the included/full character counts and shortened extracts.
@@ -1196,8 +1197,12 @@ Metadata remains visible with a stale-input notice; Resume, Run again and input
 answers are blocked. Saved reports retain their normal history behavior. Task or
 account deletion cascades input pins; this introduces no retained source-body copy.
 Approved file-backed Knowledge notes use the separate provenance checks below.
-Private Agent inputs remain later work. File excerpts are quoted data and confer
-no new tool authority.
+Schema 51 records each Agent's immutable privacy from its owned Project. The
+worker verifies the configured local Qwen model and binds the Private policy for
+title generation, steps and follow-up checks. Private Agents use native local
+tools for their selected text, calculations, progress and generated files.
+Generated outputs are registered as Private and can be reopened during Review.
+File excerpts are quoted data and confer no new tool authority.
 
 Affected backend tests, frontend tests/typecheck/lint/build and mocked Chromium
 checks at 1,366, 390 and 320 pixels pass. The
@@ -1384,9 +1389,9 @@ decision; then schedule a weekly check of a selected public release page.
 | --- | --- | --- |
 | Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
 | Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
-| Private tasks | Leases, revisions, source/model pins, budgets and committed-result delivery for Private tax reviews | General agent contracts and adapters; existing Private recovery currently pauses work |
+| Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads | Tower Private Agent acceptance |
 | Search | Local lexical API/sidebar, canonical reader and workspace links, exact message focus, bounded projection, approved notes and Project report filters | Semantic candidates and expanded native previews for retained text |
-| Projects | Compact overview with Knowledge/Agents below and a Watch row; approved knowledge in native chat and ordinary agents; selected ordinary file inputs, fixed context, Project links and saved-work lists | Private agent context, automatic proposals |
+| Projects | Compact overview with Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents | Automatic proposals |
 | Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
 
 Code anchors:

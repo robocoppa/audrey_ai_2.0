@@ -515,7 +515,7 @@ export function ProjectHome({
 
       <div className="project-home-layout">
         <ProjectActivity key={project.id}
-          agents={!isPrivate && (onNewProjectAgent || onOpenProjectAgent) ? (active) => <ProjectAgents
+          agents={onNewProjectAgent || onOpenProjectAgent ? (active) => <ProjectAgents
             project={project} visible={visible && active}
             onNew={onNewProjectAgent} onOpen={onOpenProjectAgent} /> : undefined}
           watches={onNewProjectWatch || onOpenProjectWatch ? (active) => <ProjectWatches

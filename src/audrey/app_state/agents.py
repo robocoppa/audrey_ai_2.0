@@ -56,7 +56,7 @@ _EVENT_FIELDS = (
 _EVENT_TOOLS = frozenset({"web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress"})
 _REVIEW_EVENT_TOOLS = frozenset({"create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate"})
 _PUBLIC_FIELDS = (
-    "objective", "title", "status", "revision", "created_at", "updated_at", "result", "error", "attempts",
+    "objective", "title", "status", "revision", "created_at", "updated_at", "result", "error", "attempts", "private_required",
 )
 _SAVED_FIELDS = (
     "status", "revision", "attempts", "attempt_base", "input_request_base", "fence", "lease_token", "lease_expires_at",
@@ -187,6 +187,7 @@ class AgentsRepository:
 
     def _record(self, row: sqlite3.Row) -> dict:
         record = dict(row)
+        record["private_required"] = bool(record["private_required"])
         record["steps"] = json.loads(record.pop("steps_json"))
         # Stage identities/checkpoints survive presentation-label changes.
         labels = dict(_STEP_LABELS)
@@ -218,6 +219,10 @@ class AgentsRepository:
     def _fence_file_inputs(self, record: dict) -> None:
         from audrey.agent_file_inputs import FILES_CHANGED
 
+        for _project, pin in self._file_input_pins(record["task_id"], record["user_id"]):
+            private_required = pin.get("private_required", False)
+            if type(private_required) is not bool or private_required != record["private_required"]:
+                raise AgentTaskContextError(FILES_CHANGED)
         selected = self._file_inputs_public(record["task_id"], record["user_id"])
         if selected is not None and not selected["current"]:
             raise AgentTaskContextError(FILES_CHANGED)
@@ -635,9 +640,18 @@ class AgentsRepository:
                 saved_files = sorted(pin["file_id"] for _project, pin in self._file_input_pins(record["task_id"], user_id))
                 requested_files = sorted(pin["file_id"] for pin in selected_pins)
                 if (record["objective"] != objective or saved_project != project_id or saved_origin != requested_origin
-                        or saved_files != requested_files):
+                        or saved_files != requested_files or any(
+                            type(pin.get("private_required", False)) is not bool
+                            or pin.get("private_required", False) != record["private_required"] for pin in selected_pins)):
                     raise AgentTaskConflictError("Request identity already used for another objective, Project or knowledge entry.")
                 return self._public(record)
+            try:
+                private_required = self._project_contexts.project_privacy(user_id, project_id) if project_id is not None else False
+            except AgentProjectAccessError:
+                raise AgentTaskAccessError("Project context is unavailable.") from None
+            if any(type(pin.get("private_required", False)) is not bool
+                   or pin.get("private_required", False) != private_required for pin in selected_pins):
+                raise AgentTaskContextError(FILES_CHANGED)
             self._queue_capacity(user_id, limits)
             saved = self._conn.execute(
                 "SELECT COUNT(*) AS total,COALESCE(SUM(user_id=?),0) AS owned "
@@ -651,15 +665,15 @@ class AgentsRepository:
                      for key, label in _STEP_LABELS]
             self._conn.execute(
                 "INSERT INTO app_agent_tasks (task_id,user_id,request_id,objective,status,"
-                "limits_json,steps_json,created_at,updated_at) VALUES (?,?,?,?,'queued',?,?,?,?)",
-                (task_id, user_id, request_id, objective, json.dumps(limits), json.dumps(steps), now, now),
+                "limits_json,steps_json,created_at,updated_at,private_required) VALUES (?,?,?,?,'queued',?,?,?,?,?)",
+                (task_id, user_id, request_id, objective, json.dumps(limits), json.dumps(steps), now, now, int(private_required)),
             )
             if project_id is not None:
                 try:
                     self._project_contexts.capture(
                         task_id=task_id, user_id=user_id, project_id=project_id, objective=objective,
                         knowledge_entry_id=knowledge_entry_id, knowledge_entry_revision=knowledge_entry_revision,
-                        file_sources=knowledge_file_sources,
+                        file_sources=knowledge_file_sources, private_required=private_required,
                     )
                 except AgentProjectAccessError:
                     raise AgentTaskAccessError("Project context is unavailable.") from None
@@ -693,7 +707,7 @@ class AgentsRepository:
                         raise AgentTaskAccessError("Project context is unavailable.") from None
                 if summary:
                     rows = self._conn.execute(
-                        "SELECT task_id,objective,title,status,revision,created_at,updated_at,"
+                        "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,"
                         "'' AS result,error,attempts,"
                         "json_extract(steps_json,'$[0].status') AS plan_status,"
                         "json_extract(steps_json,'$[1].status') AS research_status,"
@@ -717,6 +731,7 @@ class AgentsRepository:
         return {
             "id": row["task_id"],
             **{key: row[key] for key in _PUBLIC_FIELDS},
+            "private_required": bool(row["private_required"]),
             "title": row["title"] or fallback_conversation_title(row["objective"]),
             "status": "waiting_for_input" if row["status"] == "paused" and row["has_pending_input"] else row["status"],
             "summary": True,
@@ -755,7 +770,7 @@ class AgentsRepository:
                 except AgentTaskConflictError:
                     if payload.get("summary"):
                         row = self._conn.execute(
-                            "SELECT task_id,objective,title,status,revision,created_at,updated_at,"
+                            "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,"
                             "'' AS result,error,attempts,"
                             "json_extract(steps_json,'$[0].status') AS plan_status,"
                             "json_extract(steps_json,'$[1].status') AS research_status,"
@@ -770,7 +785,7 @@ class AgentsRepository:
                         current = self._summary_payload(row, user_id)
                     else:
                         current = self._public(self._load(payload["id"], user_id))
-                    if any(current.get(key) != payload.get(key) for key in ("project_context", "file_inputs")):
+                    if any(current.get(key) != payload.get(key) for key in ("project_context", "file_inputs", "private_required")):
                         raise AgentTaskConflictError("Agent task changed. Refresh before trying again.") from None
                     values.append(current)
                 else:
@@ -787,14 +802,16 @@ class AgentsRepository:
             self._owner(user_id)
             for payload in tasks:
                 row = self._conn.execute(
-                    "SELECT revision,status,EXISTS(SELECT 1 FROM app_agent_input_requests q "
+                    "SELECT revision,status,private_required,EXISTS(SELECT 1 FROM app_agent_input_requests q "
                     "WHERE q.task_id=t.task_id AND q.answer IS NULL AND q.dismissed_at IS NULL) AS waiting "
                     "FROM app_agent_tasks t WHERE task_id=? AND user_id=?", (payload["id"], user_id),
                 ).fetchone()
                 if row is None:
                     raise AgentTaskAccessError("Agent task is unavailable.")
                 status = "waiting_for_input" if row["status"] == "paused" and row["waiting"] else row["status"]
-                if row["revision"] != payload["revision"] or status != payload["status"] or (
+                if (type(payload.get("private_required")) is not bool
+                    or bool(row["private_required"]) != payload["private_required"]
+                    or row["revision"] != payload["revision"] or status != payload["status"]) or (
                     payload.get("input_requests") and self._input_history(payload["id"])[0] != payload["input_requests"]
                 ) or (
                     self._project_contexts.public(task_id=payload["id"], user_id=user_id) != payload.get("project_context")

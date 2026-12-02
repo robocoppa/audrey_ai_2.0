@@ -14,7 +14,7 @@ from audrey.agent_dispatch import AgentDispatchStoppedError, agent_dispatch_boun
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentTaskContextError, AgentTaskError
 from audrey.identity import Principal
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicy, current_processing_policy
 from audrey.tools.discovery import TOOL_DECLARATIONS, ToolRegistry, ToolSpec
 
 
@@ -45,6 +45,7 @@ class _Binding:
     app: Any
     principal: Principal
     task: dict
+    policy: ProcessingPolicy | None
     active: bool = True
 
 
@@ -53,7 +54,7 @@ _BINDING: ContextVar[_Binding | None] = ContextVar("audrey_agent_progress", defa
 
 def _guard(binding, user_id):
     if (binding is None or not binding.active or _BINDING.get() is not binding
-            or current_processing_policy() is not None
+            or current_processing_policy() is not binding.policy
             or user_id != binding.principal.storage_namespace):
         raise AgentDispatchStoppedError("The agent progress request has stopped.")
     require_agent_tool_authority(
@@ -68,7 +69,7 @@ def agent_progress_scope(*, app: Any, principal: Principal, task: dict) -> Itera
             or not principal.storage_namespace or task.get("user_id") != principal.user_id
             or task.get("current_step") != "research" or _BINDING.get() is not None):
         raise AgentDispatchStoppedError("Saving Agent progress is unavailable.")
-    binding = _Binding(app, principal, dict(task))
+    binding = _Binding(app, principal, dict(task), current_processing_policy())
     token = _BINDING.set(binding)
     try:
         _guard(binding, principal.storage_namespace)

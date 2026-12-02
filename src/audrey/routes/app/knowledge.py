@@ -388,6 +388,8 @@ async def propose_knowledge(
         task = await store.agents.get(user_id=principal.user_id, task_id=body.task_id)
     except AgentTaskError:
         raise HTTPException(404, "Saved report is unavailable.") from None
+    if task["private_required"] and not project.private_required:
+        raise HTTPException(404, "Saved report is unavailable.")
     if (
         task["status"] != "completed"
         or not task["result"]

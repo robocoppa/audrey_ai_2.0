@@ -11,7 +11,7 @@ from typing import Any
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_file_inputs import get_agent_file_inputs
 from audrey.identity import Principal
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicy, current_processing_policy
 from audrey.tools.discovery import TOOL_DECLARATIONS, ToolRegistry, ToolSpec
 
 
@@ -20,6 +20,7 @@ class _Binding:
     app: Any
     principal: Principal
     task: dict
+    policy: ProcessingPolicy | None
     active: bool = True
 
 
@@ -30,13 +31,14 @@ _BINDING: ContextVar[_Binding | None] = ContextVar("audrey_agent_file_reads", de
 def agent_file_read_scope(*, app: Any, principal: Principal, task: dict) -> Iterator[None]:
     """Bind server-owned scope; inherited callbacks expire with their attempt."""
     inputs = task.get("file_inputs")
+    policy = current_processing_policy()
     if (_BINDING.get() is not None or not isinstance(principal, Principal)
             or principal.status != "active" or not principal.storage_namespace
             or task.get("user_id") != principal.user_id or task.get("current_step") not in {"research", "review"}
             or not isinstance(inputs, dict) or not inputs.get("files")
-            or get_agent_file_inputs(app) is None or current_processing_policy() is not None):
+            or get_agent_file_inputs(app) is None or bool(task.get("private_required")) != (policy is not None)):
         raise AgentDispatchStoppedError("Selected file reading is unavailable.")
-    binding = _Binding(app, principal, task)
+    binding = _Binding(app, principal, task, policy)
     token = _BINDING.set(binding)
     try:
         yield
@@ -53,7 +55,7 @@ def _file_handler(*, user_id: str | None, search: bool):
     def guard():
         if (not binding.active or _BINDING.get() is not binding
                 or user_id != binding.principal.storage_namespace
-                or current_processing_policy() is not None):
+                or current_processing_policy() is not binding.policy):
             raise AgentDispatchStoppedError("The agent attempt has stopped.")
 
     guard()

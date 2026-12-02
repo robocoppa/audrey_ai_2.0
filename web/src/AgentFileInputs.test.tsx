@@ -13,6 +13,25 @@ function projectFile(id: string, patch: Partial<api.AudreyProjectFile> = {}): ap
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Agent Project file chooser", () => {
+  it("keeps Private selection explicit and limits canonical Project candidates to ready documents", async () => {
+    const legacyDocument = projectFile("legacy-private-document");
+    const document = projectFile("private-document", { private_required: true });
+    vi.spyOn(api, "listProjectFiles").mockResolvedValue({ items: [legacyDocument, document,
+      projectFile("ordinary", { private_required: false }), projectFile("private-image", { private_required: true, kind: "image" }),
+      projectFile("private-pending", { private_required: true, status: "processing" })], limits });
+    const change = vi.fn();
+    render(<AgentFilePicker projectId="private-project" privateRequired selected={[]} onChange={change} visible disabled={false} />);
+    expect(api.listProjectFiles).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Project files Optional" }));
+    expect(await screen.findByRole("checkbox", { name: legacyDocument.filename })).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: document.filename })).toBeVisible();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    expect(screen.getByText(/Choose up to 3 Private documents/)).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: document.filename }));
+    expect(change).toHaveBeenCalledExactlyOnceWith([document]);
+  });
+
   it("loads only on explicit expand, offers ready files and enforces the three-file selection limit", async () => {
     const files = [projectFile("one"), projectFile("two", { kind: "video" }), projectFile("three", { origin: "generated" }), projectFile("four"), projectFile("pending", { status: "processing" })];
     const read = vi.spyOn(api, "listProjectFiles").mockResolvedValue({ items: files, limits });

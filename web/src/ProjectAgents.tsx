@@ -26,15 +26,17 @@ export function ProjectAgents({ project, visible, onNew, onOpen }: {
     const controller = new AbortController();
     queueMicrotask(() => { if (!controller.signal.aborted) { setLoading(true); setOpening(false); setError(""); } });
     void listAgentTasks(controller.signal, project.id).then(({ items }) => {
-      if (!controller.signal.aborted) setItems(items.filter((task) => task.project_context?.project_id === project.id));
+      if (!controller.signal.aborted) setItems(items.filter((task) => task.project_context?.project_id === project.id
+        && Boolean(task.private_required) === Boolean(project.private_required)));
     }).catch((reason: unknown) => { if (!controller.signal.aborted) setError(messageOf(reason)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); link.current?.abort(); };
-  }, [visible, project.id, refresh]);
+  }, [visible, project.id, project.private_required, refresh]);
 
   async function follow(task?: AgentTask) {
     if (!visible) return;
-    if (task && (task.project_context?.project_id !== project.id || !task.project_context.available)) {
+    if (task && (task.project_context?.project_id !== project.id || !task.project_context.available
+      || Boolean(task.private_required) !== Boolean(project.private_required))) {
       setError("This saved agent is unavailable in this Project. Refresh before trying again."); return;
     }
     link.current?.abort();
@@ -57,7 +59,7 @@ export function ProjectAgents({ project, visible, onNew, onOpen }: {
     {loading ? <p className="project-empty" role="status">Loading Project agents…</p> : items.length ? <ul className="project-home-conversations">{items.map((task) => <li key={task.id} className="conversation-row">
       <SidebarItemButton className="project-agent-card" disabled={opening || !onOpen} onClick={() => void follow(task)}>
         <span className="sidebar-item-title">{task.title || task.objective}</span>
-        <small className="sidebar-item-meta project-agent-status">{STATUS_LABELS[task.status]}</small>
+        <small className="sidebar-item-meta project-agent-status">{task.private_required ? "Private · " : ""}{STATUS_LABELS[task.status]}</small>
       </SidebarItemButton>
     </li>)}</ul> : <p className="project-empty">No agents in this Project yet. Start one with its instructions and knowledge.</p>}
   </section>;

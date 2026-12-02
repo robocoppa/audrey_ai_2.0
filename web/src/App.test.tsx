@@ -247,7 +247,7 @@ describe("App", () => {
     expect(screen.queryByRole("form", { name: "Create watch" })).not.toBeInTheDocument();
   });
 
-  it("prefills and opens Private text watches without granting Private Agent access", async () => {
+  it("prefills Private agents while keeping Private text-watch navigation intact", async () => {
     workspaceMock.enabled = workspaceMock.projectBridge = true;
     const privateProject = { ...BRIDGE_PROJECT, private_required: true, name: "Private records" };
     const privateWatch: PublicWatch = { ...BRIDGE_WATCH, title: "Private notes watch", private_required: true, source_kind: "project_files", source_filename: "notes.md", url: null, project: { ...BRIDGE_WATCH.project!, name: privateProject.name, private_required: true } };
@@ -268,12 +268,13 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: privateWatch.title })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
     expect(await screen.findByRole("heading", { name: privateProject.name })).toBeVisible();
-    expect(screen.queryByRole("tab", { name: "Agents" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Agents" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Watches" })).toBeVisible();
     fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Prefill Project agent" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Agent tasks are unavailable for this Project");
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(privateProject.id));
+    expect(screen.getByText("Local models and tools. Web access is unavailable.")).toBeVisible();
+    expect(navigation.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });
 
