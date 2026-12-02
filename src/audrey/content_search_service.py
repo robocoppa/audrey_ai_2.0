@@ -8,20 +8,30 @@ import hashlib
 import logging
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
+from itertools import islice, zip_longest
 from typing import Any
 
 from audrey.content_search import (
     EXCERPT_CHARS,
+    MAX_RELATED_SOURCES_PER_PROFILE,
     ContentSearchError,
     ContentSearchIndex,
     SearchDocument,
+)
+from audrey.content_search_semantic import (
+    SEMANTIC_MAX_PASSAGES,
+    SemanticSearchRanker,
+    SemanticSearchUnavailableError,
 )
 from audrey.content_sources import ContentSourceReader, SearchCoverageIssue
 
 log = logging.getLogger(__name__)
 SOURCE_KINDS = ("message", "file", "agent", "knowledge")
 _KINDS = SOURCE_KINDS
+_RELATED_LIMIT = 8
 
 
 @dataclass
@@ -36,6 +46,22 @@ class _OwnerScan:
     indexed: dict[str, dict] | None = None
     generation: int = field(default_factory=lambda: secrets.randbits(64))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+@dataclass(frozen=True)
+class RelatedPassage:
+    document: SearchDocument
+    offset: int
+
+    @property
+    def text(self) -> str:
+        return self.document.text[self.offset : self.offset + EXCERPT_CHARS]
+
+
+def _passages(document: SearchDocument) -> list[RelatedPassage]:
+    last = max(0, len(document.text) - EXCERPT_CHARS)
+    offsets = (0, last, last // 2) if last > EXCERPT_CHARS else (0, last)
+    return [RelatedPassage(document, offset) for offset in dict.fromkeys(offsets)]
 
 
 def document_hash(document: SearchDocument) -> str:
@@ -90,7 +116,14 @@ class ContentSearchService:
     rows. Query results are always hydrated from their canonical sources.
     """
 
-    def __init__(self, store: Any, reader: ContentSourceReader, index: ContentSearchIndex):
+    def __init__(
+        self,
+        store: Any,
+        reader: ContentSourceReader,
+        index: ContentSearchIndex,
+        *,
+        semantic_rankers: dict[str, SemanticSearchRanker] | None = None,
+    ):
         self.store = store
         self.reader = reader
         self.index = index
@@ -98,6 +131,80 @@ class ContentSearchService:
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.requests = asyncio.Semaphore(4)
+        self.semantic_rankers = semantic_rankers or {}
+        self._related_request = asyncio.Lock()
+
+    async def related(
+        self,
+        owner: str,
+        namespace: str,
+        query: str,
+        *,
+        kind: str,
+        project_id: str | None,
+        archived: bool | None,
+        since: date | None,
+        until: date | None,
+        exclude: set[str],
+        matches_filters: Callable[[SearchDocument], bool],
+    ) -> tuple[list[RelatedPassage], bool, bool]:
+        """Rank ephemeral passages only after checking their canonical sources."""
+        if not self.semantic_rankers or self._related_request.locked():
+            raise SemanticSearchUnavailableError("Related search is unavailable.")
+
+        async with self._related_request, asyncio.timeout(12):
+            groups: dict[str, list[SearchDocument]] = {"message": [], "document": []}
+            limited = stale = False
+            for source_kind in SOURCE_KINDS if kind == "all" else (kind,):
+                profile = "message" if source_kind == "message" else "document"
+                limit = MAX_RELATED_SOURCES_PER_PROFILE
+                if kind == "all" and profile == "document":
+                    limit //= 3
+                hints = await self.index.recent_search_sources(
+                    owner, kind=source_kind, project_id=project_id, archived=archived,
+                    since=since, until=until, limit=limit + 1, exclude=exclude,
+                )
+                limited |= len(hints) > limit
+                for hint in hints[:limit]:
+                    document = await self.reader.resolve(owner, namespace, hint["source_id"])
+                    if (
+                        document is None or not _same_document(document, hint)
+                        or document.private_required or not self.reader.is_current(document)
+                    ):
+                        stale = True
+                    elif matches_filters(document):
+                        groups[profile].append(document)
+
+            ranked: list[list[RelatedPassage]] = []
+            for profile, documents in groups.items():
+                windows = []
+                for document in documents:
+                    if not self.reader.is_current(document):
+                        stale = True
+                        continue
+                    passages = _passages(document)
+                    limited |= len(document.text) > len(passages) * EXCERPT_CHARS
+                    windows.append(passages)
+                candidates = [passage for row in zip_longest(*windows) for passage in row
+                              if passage is not None and passage.text.strip()]
+                limited |= len(candidates) > SEMANTIC_MAX_PASSAGES
+                batch = candidates[:SEMANTIC_MAX_PASSAGES]
+                if not batch:
+                    continue
+                ranker = self.semantic_rankers.get(profile)
+                if ranker is None:
+                    raise SemanticSearchUnavailableError("Related search is unavailable.")
+                order = await ranker.rank(owner, query, [passage.text for passage in batch])
+                # Keep only the strongest passage for each source in this vector space.
+                by_source: dict[str, RelatedPassage] = {}
+                for index in order:
+                    passage = batch[index]
+                    by_source.setdefault(passage.document.source_id, passage)
+                ranked.append(list(by_source.values()))
+
+            # Merge ranks instead of comparing similarity across embedding profiles.
+            merged = (passage for row in zip_longest(*ranked) for passage in row if passage is not None)
+            return list(islice(merged, _RELATED_LIMIT)), limited, stale
 
     async def start(self) -> None:
         for owner in await self.index.list_owners():

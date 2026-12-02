@@ -1,0 +1,173 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from audrey.content_search_semantic import (
+    SEMANTIC_MAX_PASSAGES,
+    SEMANTIC_PASSAGE_CHARS,
+    SemanticSearchRanker,
+    SemanticSearchUnavailableError,
+)
+from audrey.pipeline.fair_gate import FairLocalGate
+from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
+
+ENDPOINT = "http://ollama:11434"
+SETTINGS = {
+    "model": "local-embed:latest",
+    "digest": "a" * 64,
+    "dimensions": 2,
+    "query_prefix": "query: ",
+    "document_prefix": "document: ",
+}
+
+
+def _metadata(**extra):
+    return {
+        "model_info": {"general.architecture": "embedding", "general.parameter_count": 10},
+        "details": {"format": "gguf"},
+        **extra,
+    }
+
+
+def _tags(**extra):
+    return {"models": [{"name": SETTINGS["model"], "digest": SETTINGS["digest"], **extra}]}
+
+
+def _ranker(handler, *, gate=None, history=False, settings=SETTINGS):
+    return SemanticSearchRanker(
+        endpoint=ENDPOINT, gate=gate or FairLocalGate(), settings=settings, history=history,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.parametrize(("history", "passing"), [(False, [2, 0]), (True, [2, 0, 1])])
+async def test_semantic_batch_applies_pins_prefixes_and_rank_floor(history, passing):
+    calls = []
+
+    def handler(request):
+        path = request.url.path
+        calls.append(path)
+        assert request.url.host == "ollama"
+        assert current_processing_policy().local_models[SETTINGS["model"]] == SETTINGS["digest"]
+        if path == "/api/tags":
+            assert not request.content
+            return httpx.Response(200, json=_tags())
+        if path == "/api/show":
+            assert json.loads(request.content) == {"model": SETTINGS["model"]}
+            return httpx.Response(200, json=_metadata())
+        assert path == "/api/embed"
+        assert json.loads(request.content) == {
+            "input": ["query: beekeeping", "document: honey", "document: apples", "document: hive"],
+            "keep_alive": "24h", "model": SETTINGS["model"], "truncate": False,
+        }
+        return httpx.Response(200, json={"embeddings": [[3, 0], [6, 8], [1, 2], [2, 0]]})
+
+    ranker = _ranker(handler, history=history)
+    assert await ranker.rank("owner", "beekeeping", ["honey", "apples", "hive"]) == passing
+    assert calls == ["/api/tags", "/api/show", "/api/embed", "/api/tags", "/api/show"]
+    assert current_processing_policy() is None
+
+
+@pytest.mark.parametrize("problem", ["remote", "wrong_digest", "redirect", "outage"])
+async def test_unverified_models_never_receive_query_or_passages(problem, caplog):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/api/tags":
+            if problem == "redirect":
+                return httpx.Response(307, headers={"Location": "https://remote.invalid/api/tags"})
+            if problem == "outage":
+                return httpx.Response(503, text="untrusted sensitive text")
+            payload = _tags(digest="b" * 64) if problem == "wrong_digest" else _tags()
+            return httpx.Response(200, json=payload)
+        assert request.url.path == "/api/show"
+        return httpx.Response(200, json=_metadata(remote_host="https://remote.invalid"))
+
+    with pytest.raises(SemanticSearchUnavailableError) as failure:
+        await _ranker(handler).rank("owner", "a sensitive query", ["a sensitive passage"])
+    assert requests
+    assert all(request.url.host == "ollama" for request in requests)
+    assert all(b"sensitive" not in request.content for request in requests)
+    assert "sensitive" not in str(failure.value) + caplog.text
+
+
+@pytest.mark.parametrize("failure", ["replaced", "zero_vector", "wrong_dimension", "wrong_count"])
+async def test_rejects_corrupt_vectors_or_changed_identity(failure):
+    embedded = False
+
+    def handler(request):
+        nonlocal embedded
+        match request.url.path:
+            case "/api/tags":
+                payload = _tags(digest="b" * 64) if embedded and failure == "replaced" else _tags()
+                return httpx.Response(200, json=payload)
+            case "/api/show":
+                return httpx.Response(200, json=_metadata())
+            case "/api/embed":
+                embedded = True
+                vectors = {
+                    "replaced": [[1, 0], [1, 0]],
+                    "zero_vector": [[1, 0], [0, 0]],
+                    "wrong_dimension": [[1, 0], [1, 0, 0]],
+                    "wrong_count": [[1, 0]],
+                }
+                return httpx.Response(200, json={"embeddings": vectors[failure]})
+            case _:
+                pytest.fail("Unexpected provider request")
+
+    with pytest.raises(SemanticSearchUnavailableError):
+        await _ranker(handler).rank("owner", "some query", ["some passage"])
+    assert embedded
+
+
+async def test_excessive_batches_and_cloud_settings_fail_before_transport():
+    def no_request(_):
+        pytest.fail("Unexpected provider request")
+
+    ranker = _ranker(no_request)
+    assert await ranker.rank("owner", "search terms", []) == []
+    with pytest.raises(SemanticSearchUnavailableError):
+        await ranker.rank("owner", "search terms", ["x"] * (SEMANTIC_MAX_PASSAGES + 1))
+    with pytest.raises(SemanticSearchUnavailableError):
+        await ranker.rank("owner", "search terms", ["x" * (SEMANTIC_PASSAGE_CHARS + 1)])
+    with pytest.raises(ProcessingPolicyError):
+        _ranker(no_request, settings={**SETTINGS, "model": "relay:cloud"})
+
+
+async def test_timeout_includes_gpu_admission_and_releases_waiter():
+    gate = FairLocalGate()
+    ranker = _ranker(
+        lambda _: pytest.fail("Content sent without GPU admission"),
+        gate=gate, settings={**SETTINGS, "timeout_s": 0.01},
+    )
+    async with gate.acquire("chat", location="local", user_id="other"):
+        with pytest.raises(SemanticSearchUnavailableError):
+            await ranker.rank("owner", "search terms", ["content"])
+        assert gate.pressure_snapshot()["waiting"] == 0
+    assert gate.pressure_snapshot()["in_use"] == 0
+
+
+async def test_cancellation_propagates_and_releases_gpu_permit():
+    started = asyncio.Event()
+
+    async def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json=_tags())
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=_metadata())
+        assert request.url.path == "/api/embed"
+        started.set()
+        await asyncio.Future()
+
+    gate = FairLocalGate()
+    ranker = _ranker(handler, gate=gate)
+    task = asyncio.create_task(ranker.rank("owner", "search terms", ["content"]))
+    async with asyncio.timeout(1):
+        await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert gate.pressure_snapshot()["in_use"] == 0

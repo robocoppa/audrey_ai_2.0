@@ -453,6 +453,7 @@ export class ApiError extends Error {
 
 export type SearchKind = "all" | "message" | "file" | "agent" | "knowledge";
 export type SearchArchiveFilter = "all" | "active" | "archived";
+export type SearchMode = "exact" | "semantic";
 
 export type SearchTarget =
   | { kind: "message"; conversation_id: string; message_id: string; sequence: number }
@@ -467,6 +468,7 @@ export interface SearchResult {
   revision: string;
   title: string;
   excerpt: string;
+  match_kind?: "semantic";
   highlights: Array<{ start: number; end: number }>;
   offset: number;
   updated_at: string;
@@ -480,6 +482,7 @@ export interface SearchResponse extends ListResponse<SearchResult> {
   partial: boolean;
   indexing: boolean;
   warnings: string[];
+  semantic_available?: boolean;
 }
 
 export interface SearchOptions {
@@ -489,6 +492,7 @@ export interface SearchOptions {
   since?: string;
   until?: string;
   cursor?: string;
+  mode?: SearchMode;
 }
 
 export interface SearchSource {
@@ -507,6 +511,7 @@ export interface SearchSource {
 
 export function searchContent(query: string, options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResponse> {
   const params = new URLSearchParams({ q: query, kind: options.kind ?? "all", archived: options.archived ?? "all" });
+  if (options.mode === "semantic") params.set("mode", options.mode);
   if (options.project_id) params.set("project_id", options.project_id);
   if (options.since) params.set("since", options.since);
   if (options.until) params.set("until", options.until);

@@ -62,8 +62,12 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **New Agent workspace.** Drafts open in the main pane with history in the
   sidebar. Browser checks passed on laptop and phone widths. Tower UI verification
   remains open.
-- [ ] **Semantic search.** Add owner-scoped concept matching and support deeper
-  document or media navigation where stored source locations are available.
+- [x] **Related matches in Search.** Opt-in concept matching for recent ordinary
+  chats, files, Agent reports and Project Knowledge. Results open the ranked text
+  passage. Tower acceptance with the installed embedding models remains open.
+- [ ] **Search coverage and navigation.** Extend related matching across more of
+  the saved corpus, evaluate a verified Private adapter, and use real page or
+  media locators where the original extraction preserves them.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
   checks, Find text, the Agent/Watch header refresh, a controlled public-page
   change and alert, multiple-page coverage, restart without duplicate Agent
@@ -79,8 +83,13 @@ is docked beside the workspace; smaller screens use an accessible overlay drawer
 Two small right-pointing chevrons collapse the panel. Collapse retains search
 state, aborts hidden reads and revalidates the saved query
 on reopening. Source text opens inside the panel with paging and Back to results.
-It has a saved task
-workflow: Plan, Work and Review. Users can create tasks, inspect
+Include related matches adds a bounded set of results after the first page of
+literal matches. It ranks up to 16 recent passages per verified local embedding
+profile, using Nomic for Chat and Qwen for the other sources. Passages carry
+canonical character offsets. The related search keeps embeddings in memory for
+the request. Exact search covers Private sources and remains available during
+embedding outages.
+Agents save Plan, Work and Review. Users can create tasks, inspect
 saved step results/reports, pause/resume/cancel, rerun the same agent and delete
 terminal history. Run again preserves completed checkpoints on unfinished tasks;
 completed tasks repeat Work/Review using the saved Plan. The agent ID and
@@ -263,7 +272,6 @@ remain strict. The UI also discards catalog/detail errors from reads invalidated
 by a newer start/delete operation; genuine current failures still appear.
 
 Agents use a fixed three-stage workflow and the existing bounded ReAct loop.
-Semantic search remains on the build checklist.
 
 The first unified Search slice searches native completed/incomplete user and
 assistant message bodies, saved agent reports and locally readable file text.
@@ -292,8 +300,8 @@ Current bounds include 256 query characters/12 literal terms, 500,000 characters
 per source, 5,000 sources/10 million source characters per owner, and the first
 200 matching source candidates per query. File input/expanded parsing is bounded
 to 8 MiB; existing cached text can cover larger originals. Approved Project notes
-are now searchable, with source-review labels when references become stale. Semantic
-candidates remain later work. Canonical source previews now link into their owned
+are searchable, with source-review labels when references become stale. Canonical
+source previews link into their owned
 conversation, file, agent or Project workspace, as described below.
 Local tests and mocked responsive browser checks verify mechanics;
 real deployed file/content acceptance remains manual.
@@ -1384,8 +1392,8 @@ decision; then schedule a weekly check of a selected public release page.
 | --- | --- | --- |
 | Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
 | Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
-| Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads | Tower Private Agent acceptance |
-| Search | Local lexical API/sidebar, canonical reader and workspace links, exact message focus, bounded projection, approved notes and Project report filters | Semantic candidates and expanded native previews for retained text |
+| Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. | |
+| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, bounded projection and Project filters | Broader related search, real page/media locators where available and Tower model acceptance |
 | Projects | Compact overview with Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents | Automatic proposals |
 | Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
 

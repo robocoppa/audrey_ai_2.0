@@ -14,9 +14,25 @@ from audrey import content_search
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
 from audrey.content_search import ContentSearchError, ContentSearchIndex, SearchDocument
+from audrey.content_search_semantic import SemanticSearchUnavailableError
 from audrey.content_search_service import ContentSearchService
 from audrey.content_sources import SearchCoverageIssue
 from audrey.routes.app import router
+
+
+class SearchRanker:
+    """Record the actual passages sent across the ranking boundary."""
+
+    def __init__(self, rank=None):
+        self.calls = []
+        self.rank_passages = rank
+
+    async def rank(self, owner_id, query, passages):
+        passages = list(passages)
+        self.calls.append((owner_id, query, passages))
+        if self.rank_passages is not None:
+            return await self.rank_passages(passages)
+        return list(range(len(passages)))
 
 
 class Sources:
@@ -261,6 +277,220 @@ async def test_live_project_membership_archive_and_private_metadata(search):
     assert (
         await search.client.get("/api/search", params={**params, "project_id": "missing"})
     ).status_code == 404
+
+
+async def test_semantic_search_keeps_exact_matches_and_opens_a_ranked_file_passage(search):
+    query = "heliotrope"
+    exact = document(search, "message:exact")
+    related = document(search, "message:related", text="A climbing garden plant needs a trellis.")
+    passage = "A fragrant purple ornamental grew near the gate."
+    retained = document(
+        search,
+        "file:retained:transcript",
+        kind="file",
+        availability="text_only",
+        text="🌱 " * 2_400 + passage,
+        target={"kind": "file", "file_id": "retained", "artifact": "transcript"},
+    )
+
+    async def rank_passage(passages):
+        return [index for index, value in enumerate(passages) if passage in value]
+
+    messages = SearchRanker()
+    files = SearchRanker(rank_passage)
+    search.service.semantic_rankers = {"message": messages, "document": files}
+    baseline = await search.client.get("/api/search", params={"q": query})
+    assert baseline.status_code == 200
+    assert [item["source_id"] for item in baseline.json()["items"]] == [exact.source_id]
+    assert "semantic_available" not in baseline.json()
+    assert not messages.calls and not files.calls
+
+    response = await search.client.get("/api/search", params={"q": query, "mode": "semantic"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["semantic_available"] is True
+    assert body["items"][:1] == baseline.json()["items"]
+    assert {hit["source_id"] for hit in body["items"][1:]} == {related.source_id, retained.source_id}
+    assert len(body["items"]) == 3
+    for hit in body["items"][1:]:
+        assert hit["match_kind"] == "semantic" and hit["highlights"] == []
+        assert not {"owner_id", "body_hash", "archived"} & hit.keys()
+    for ranker in (messages, files):
+        [(owner_id, ranked_query, _)] = ranker.calls
+        assert owner_id == exact.owner_id and ranked_query == query
+    assert related.text in messages.calls[0][2]
+    assert not any(passage in value for value in messages.calls[0][2])
+    assert not any(related.text in value for value in files.calls[0][2])
+
+    [hit] = [hit for hit in body["items"] if hit["source_id"] == retained.source_id]
+    assert hit["availability"] == "text_only" and hit["target"] == retained.target
+    offset = hit["offset"]
+    assert offset > 0 and hit["excerpt"] == retained.text[offset : offset + len(hit["excerpt"])]
+    opened = await search.client.get(
+        "/api/search/source",
+        params={"source_id": hit["source_id"], "revision": hit["revision"], "offset": offset},
+    )
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["text"].startswith(hit["excerpt"])
+    assert passage in opened.json()["text"]
+
+
+async def test_semantic_candidates_apply_live_owner_project_date_archive_and_private_fences(search):
+    owner = search.owners[0]
+    project = await search.store.projects.create(user_id=owner.user_id, name="Field notes")
+    target = {"kind": "file", "artifact": "text", "project_ids": [project.project_id]}
+
+    def saved_file(source, **changes):
+        return document(search, f"file:{source}:text", **{
+            "kind": "file",
+            "archived": True,
+            "text": f"Unique {source} marker",
+            "target": {**target, "file_id": source},
+            **changes,
+        })
+
+    current = saved_file("eligible", updated_at="2026-10-30T01:00:00+02:00")
+    private = saved_file("private", private_required=True, text="Private heliotrope marker")
+    foreign = saved_file("foreign", owner_id=search.owners[1].user_id)
+    await search.index.replace_source(foreign)
+    saved_file("active", archived=False)
+    saved_file("old", updated_at="2026-10-28T23:59:59Z")
+    saved_file("elsewhere", target={"kind": "file", "artifact": "text", "file_id": "elsewhere"})
+    detached = saved_file("detached")
+    revoked = saved_file("newly-private")
+    document(search, "message:excluded", text="Unique message marker")
+    scan = await search.service.prepare(owner.user_id, owner.storage_namespace)
+    await search.service._advance(owner.user_id, scan)
+    # These two records still appear ordinary and linked in the projection.
+    search.sources.documents[detached.source_id] = replace(
+        detached, target={**detached.target, "project_ids": []}, revision="2"
+    )
+    search.sources.documents[revoked.source_id] = replace(revoked, private_required=True, revision="2")
+
+    messages, files = SearchRanker(), SearchRanker()
+    search.service.semantic_rankers = {"message": messages, "document": files}
+    response = await search.client.get(
+        "/api/search",
+        params={
+            "q": "heliotrope",
+            "mode": "semantic",
+            "kind": "file",
+            "project_id": project.project_id,
+            "archived": "archived",
+            "since": "2026-10-29",
+            "until": "2026-10-29",
+        },
+    )
+    assert response.status_code == 200, response.text
+    exact, related = response.json()["items"]
+    assert exact["source_id"] == private.source_id and exact["private_required"]
+    assert exact.get("match_kind") != "semantic"
+    assert related["source_id"] == current.source_id and related["match_kind"] == "semantic"
+    assert not messages.calls
+    assert files.calls == [(owner.user_id, "heliotrope", [current.text])]
+
+
+async def test_late_semantic_ranking_cannot_publish_revised_or_deleted_sources(search):
+    deleted = document(search, "message:deleted", text="A plant starts from a cutting.")
+    revised = document(search, "message:revised", text="A flower blooms in purple.")
+    exact = document(search, "message:exact")
+    retained = document(search, "message:retained", text="A fragrant plant with broad leaves.")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def rank_while_sources_change(passages):
+        started.set()
+        await release.wait()
+        return list(range(len(passages)))
+
+    search.service.semantic_rankers = {
+        "message": SearchRanker(rank_while_sources_change),
+        "document": SearchRanker(),
+    }
+    pending = asyncio.create_task(
+        search.client.get("/api/search", params={"q": "heliotrope", "mode": "semantic"})
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        search.sources.deleted.update((deleted.source_id, exact.source_id))
+        search.sources.documents[revised.source_id] = replace(revised, text="New text", revision="2")
+    finally:
+        release.set()
+        response = await asyncio.wait_for(pending, 2)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [hit["source_id"] for hit in body["items"]] == [retained.source_id]
+    assert body["partial"] and body["next_cursor"] is None
+
+
+async def test_semantic_ranking_failure_keeps_exact_results_and_mode_bound_cursor(search):
+    for number in range(30):
+        document(search, f"message:{number:03}")
+    document(search, "message:related", text="A fragrant ornamental.")
+
+    async def unavailable(_passages):
+        raise SemanticSearchUnavailableError("private dependency detail")
+
+    messages = SearchRanker(unavailable)
+    search.service.semantic_rankers = {"message": messages, "document": SearchRanker()}
+    params = {"q": "heliotrope"}
+    exact = (await search.client.get("/api/search", params=params)).json()
+    response = await search.client.get("/api/search", params={**params, "mode": "semantic"})
+    assert response.status_code == 200, response.text
+    semantic = response.json()
+    assert semantic["items"] == exact["items"] and semantic["partial"]
+    assert semantic["semantic_available"] is False
+    assert "private dependency detail" not in response.text
+    assert semantic["next_cursor"] and exact["next_cursor"]
+    assert messages.calls
+    for invalid in (
+        {"mode": "semantic", "cursor": exact["next_cursor"]},
+        {"cursor": semantic["next_cursor"]},
+    ):
+        crossed = await search.client.get("/api/search", params={**params, **invalid})
+        assert crossed.status_code == 422
+    next_page = await search.client.get(
+        "/api/search",
+        params={**params, "mode": "semantic", "cursor": semantic["next_cursor"]},
+    )
+    assert next_page.status_code == 200, next_page.text
+    assert len(next_page.json()["items"]) == 5 and next_page.json()["next_cursor"] is None
+    assert all(hit.get("match_kind") != "semantic" for hit in next_page.json()["items"])
+
+
+async def test_busy_semantic_search_does_not_block_exact_search_or_queue_more_ranking(search):
+    exact = document(search, "message:exact")
+    related = document(search, "message:related", text="A fragrant ornamental.")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def held_rank(passages):
+        started.set()
+        await release.wait()
+        return list(range(len(passages)))
+
+    messages = SearchRanker(held_rank)
+    search.service.semantic_rankers = {"message": messages, "document": SearchRanker()}
+    params = {"q": "heliotrope"}
+    semantic_params = {**params, "mode": "semantic"}
+    pending = asyncio.create_task(search.client.get("/api/search", params=semantic_params))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        exact_response, busy_response = await asyncio.wait_for(
+            asyncio.gather(
+                search.client.get("/api/search", params=params),
+                search.client.get("/api/search", params=semantic_params),
+            ),
+            2,
+        )
+        assert exact_response.status_code == busy_response.status_code == 200
+        assert [hit["source_id"] for hit in exact_response.json()["items"]] == [exact.source_id]
+        assert busy_response.json()["items"] == exact_response.json()["items"]
+        assert busy_response.json()["semantic_available"] is False and busy_response.json()["partial"]
+        assert len(messages.calls) == 1 and not pending.done()
+    finally:
+        release.set()
+        completed = await asyncio.wait_for(pending, 2)
+    assert completed.status_code == 200 and completed.json()["semantic_available"] is True
+    assert [hit["source_id"] for hit in completed.json()["items"]] == [exact.source_id, related.source_id]
 
 
 @pytest.mark.parametrize("query", ["!", "a " * 13, "x" * 257, "\x00"])

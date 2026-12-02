@@ -58,6 +58,14 @@ describe("SearchSourceViewer", () => {
     expect(screen.queryByRole("button", { name: /^Open /u })).not.toBeInTheDocument();
   });
 
+  it("reads a related passage at its saved source offset without marking literal text", async () => {
+    const match = result({ match_kind: "semantic" });
+    const { container } = render(<SearchSourceViewer presentation="inline" result={match} onClose={vi.fn()} />);
+    expect(await screen.findByLabelText("Saved source text")).toHaveTextContent("🗂 local option. More saved source content.");
+    expect(api.getSearchSource).toHaveBeenCalledWith(match, match.offset, expect.any(AbortSignal));
+    expect(container.querySelector("mark")).toBeNull();
+  });
+
   it("clears navigation while a replacement source loader revalidates the same result", async () => {
     const pendingNavigation = deferred<void>();
     const pendingSource = deferred<SearchSource>();

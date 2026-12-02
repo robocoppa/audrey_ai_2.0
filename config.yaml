@@ -75,10 +75,11 @@ router:
 application:
   sqlite_path: "/data/audrey_app.sqlite"
 
-# Rebuildable lexical content search; no model, embeddings or external service.
+# Rebuildable lexical search, with opt-in local related matches in the browser.
 # Canonical ownership and source revisions are checked before every result/open.
 content_search:
   enabled: true
+  semantic_enabled: true
   sqlite_path: "/data/content-search/index.sqlite"
 
 # Saved task agents use verified local Qwen only, without fallback.

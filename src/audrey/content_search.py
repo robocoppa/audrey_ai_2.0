@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ MAX_OWNER_SOURCES = 5_000
 MAX_GLOBAL_SOURCES = 50_000
 MAX_OWNERS = 512
 MAX_CANDIDATES = 200
+MAX_RELATED_SOURCES_PER_PROFILE = 12
 CHUNK_CHARS = 4_000
 CHUNK_OVERLAP = 200
 EXCERPT_CHARS = 400
@@ -386,6 +388,52 @@ class ContentSearchIndex:
                 raise ContentSearchUnavailableError(
                     "Local search metadata is unavailable."
                 ) from exc
+
+    async def recent_search_sources(
+        self,
+        owner_id: str,
+        *,
+        kind: str,
+        project_id: str | None,
+        archived: bool | None,
+        since: date | None,
+        until: date | None,
+        limit: int,
+        exclude: set[str],
+    ) -> list[dict[str, Any]]:
+        """List bounded, ordinary source hints; no text enters this projection read."""
+        _identifier(owner_id, "owner")
+        if (
+            kind not in _KINDS or not 1 <= limit <= MAX_RELATED_SOURCES_PER_PROFILE + 1
+            or len(exclude) > MAX_CANDIDATES
+        ):
+            raise ContentSearchQueryError("Invalid related search bounds.")
+        return await anyio.to_thread.run_sync(
+            self._recent_search_sources, owner_id, kind, project_id, archived, since, until,
+            limit, json.dumps(sorted(exclude)),
+        )
+
+    def _recent_search_sources(self, owner_id, kind, project_id, archived, since, until, limit, exclude):
+        start = since.isoformat() if since is not None else None
+        end = until.isoformat() if until is not None else None
+        with self._lock:
+            self._check_open()
+            try:
+                rows = self._connection.execute(
+                    "SELECT s.* FROM search_sources s "
+                    "WHERE s.owner_id=? AND s.kind=? AND s.private_required=0 AND s.char_count>0 "
+                    "AND (? IS NULL OR s.project_id=? OR EXISTS ("
+                    "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
+                    "AND (? IS NULL OR s.archived=?) "
+                    "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
+                    "AND s.source_id NOT IN (SELECT value FROM json_each(?)) "
+                    "ORDER BY s.updated_at DESC, s.source_id LIMIT ?",
+                    (owner_id, kind, project_id, project_id, project_id, archived, archived,
+                     start, start, end, end, exclude, limit),
+                ).fetchall()
+                return [self._metadata(row) for row in rows]
+            except sqlite3.Error as exc:
+                raise ContentSearchUnavailableError("Related search metadata is unavailable.") from exc
 
     async def list_owners(self) -> list[str]:
         """Internal reconciliation inventory; never an endpoint identity selector."""

@@ -27,6 +27,7 @@ from audrey.auth import require_admin_principal, require_user
 from audrey.chat_projection import ChatProjectionPromoter
 from audrey.config import get_config
 from audrey.content_search import ContentSearchError, ContentSearchIndex
+from audrey.content_search_semantic import SemanticSearchRanker
 from audrey.content_search_service import ContentSearchService
 from audrey.content_sources import ContentSourceReader
 from audrey.conversation_titles import ConversationTitleGenerator
@@ -47,6 +48,7 @@ from audrey.models.registry import ModelRegistry
 from audrey.pipeline.chat_archive import ChatArchiveClient, ChatArchiveQueue
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.graph import build_graph
+from audrey.processing_policy import ProcessingPolicyError
 from audrey.readiness import ReadinessCollector
 from audrey.references.embedding import reference_embedder
 from audrey.references.library import ReferenceLibraryRegistry
@@ -425,12 +427,28 @@ async def lifespan(app: FastAPI):
     search_cfg = cfg.raw.get("content_search", {}) or {}
     content_search = None
     if search_cfg.get("enabled", True):
+        semantic_rankers = {}
+        if search_cfg.get("semantic_enabled", True):
+            try:
+                semantic_rankers = {
+                    "message": SemanticSearchRanker(
+                        endpoint=cfg.env.ollama_host, settings=cfg.raw.get("history_embedding"),
+                        gate=gate, history=True,
+                    ),
+                    "document": SemanticSearchRanker(
+                        endpoint=cfg.env.ollama_host, settings=cfg.raw.get("text_embedding"),
+                        gate=gate,
+                    ),
+                }
+            except (ProcessingPolicyError, ValueError):
+                log.warning("Related content search disabled; exact search remains available")
         try:
             search_index = ContentSearchIndex(search_cfg.get("sqlite_path", "/data/content-search/index.sqlite"))
             content_search = ContentSearchService(
                 application_store,
                 ContentSourceReader(application_store, uploads_db, upload_root),
                 search_index,
+                semantic_rankers=semantic_rankers,
             )
         except (ContentSearchError, OSError):
             log.warning("Local content search unavailable; canonical sources remain available")

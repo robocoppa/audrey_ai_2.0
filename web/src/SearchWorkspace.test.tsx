@@ -67,6 +67,64 @@ describe("SearchWorkspace", () => {
     expect(container.querySelector(".search-excerpt")).toHaveTextContent(item.excerpt);
   });
 
+  it("requires explicit opt-in for related matches and opens their saved passages without a literal highlight", async () => {
+    const exact = result();
+    const related = result({ id: "related", title: "Storage design", excerpt: "We preserve records on site.", highlights: [], match_kind: "semantic" });
+    vi.mocked(api.searchContent).mockResolvedValue(response({ items: [exact, related], semantic_available: true }));
+    const open = vi.fn();
+    const { container } = render(<SearchWorkspace onOpenResult={open} />);
+    const toggle = screen.getByRole("checkbox", { name: "Include related matches" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(api.searchContent).not.toHaveBeenCalled();
+    expect(screen.getByText(/Private content uses exact matching/u)).toBeVisible();
+    search();
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat: Storage design" }));
+    expect(api.searchContent).toHaveBeenCalledWith("local storage", expect.objectContaining({ mode: "semantic" }), expect.any(AbortSignal));
+    expect(open).toHaveBeenCalledExactlyOnceWith(related);
+    expect(screen.getByText("Related match")).toBeVisible();
+    expect(container.querySelectorAll("mark")).toHaveLength(1);
+    expect(container.querySelector("mark")).toHaveTextContent("local");
+
+    fireEvent.click(toggle);
+    expect(api.searchContent).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Chats" }));
+    await waitFor(() => expect(api.searchContent).toHaveBeenLastCalledWith("local storage", expect.objectContaining({ kind: "message", mode: "semantic" }), expect.any(AbortSignal)));
+    vi.mocked(api.searchContent).mockResolvedValue(response({ items: [exact] }));
+    search();
+    await screen.findByRole("heading", { name: "Project decisions" });
+    expect(api.searchContent).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(api.searchContent).mock.lastCall?.[1]?.mode).toBeUndefined();
+    expect(screen.queryByText("Related match")).not.toBeInTheDocument();
+  });
+
+  it("retains exact results and their cursor when related matching is unavailable", async () => {
+    vi.mocked(api.searchContent).mockResolvedValueOnce(response({ items: [result()], next_cursor: "fallback-cursor", semantic_available: false, partial: true }))
+      .mockResolvedValueOnce(response({ items: [result({ id: "second", title: "Another saved result" })] }));
+    render(<SearchWorkspace onOpenResult={vi.fn()} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include related matches" }));
+    search();
+    expect(await screen.findByText("Related matches are unavailable. Showing exact matches.")).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/Some saved content is not included/u)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Project decisions" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Load more results" }));
+    expect(await screen.findByRole("heading", { name: "Another saved result" })).toBeVisible();
+    expect(screen.getByText("Related matches are unavailable. Showing exact matches.")).toBeVisible();
+    expect(api.searchContent).toHaveBeenLastCalledWith("local storage", expect.objectContaining({ cursor: "fallback-cursor", mode: "semantic" }), expect.any(AbortSignal));
+  });
+
+  it("retains related matches and their successful first-page status on an exact continuation", async () => {
+    vi.mocked(api.searchContent).mockResolvedValueOnce(response({ items: [result({ match_kind: "semantic", highlights: [] })], next_cursor: "exact-cursor", semantic_available: true }))
+      .mockResolvedValueOnce(response({ items: [result({ id: "second", title: "Next exact match" })] }));
+    render(<SearchWorkspace onOpenResult={vi.fn()} />);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include related matches" }));
+    search();
+    fireEvent.click(await screen.findByRole("button", { name: "Load more results" }));
+    expect(await screen.findByRole("heading", { name: "Next exact match" })).toBeVisible();
+    expect(screen.getByText("Related match")).toBeVisible();
+    expect(screen.queryByText(/Related matches are unavailable/u)).not.toBeInTheDocument();
+  });
+
   it("keeps unsafe markup and Markdown inert and handles Unicode and overlapping highlights", async () => {
     const excerpt = "🗂 local <img src=x onerror=alert(1)> [link](https://example.test)";
     vi.mocked(api.searchContent).mockResolvedValue(response({ items: [result({

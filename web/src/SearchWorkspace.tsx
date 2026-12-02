@@ -36,6 +36,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
   onOpenResult: (result: SearchResult) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [includeRelated, setIncludeRelated] = useState(false);
   const [kind, setKind] = useState<SearchKind>("all");
   const [projectId, setProjectId] = useState("");
   const [archived, setArchived] = useState<SearchArchiveFilter>("all");
@@ -93,6 +94,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
         if (!current || controller.signal.aborted || request!.serial !== serial.current) return;
         setResponse((saved) => request!.append && saved ? {
           ...next,
+          semantic_available: saved.semantic_available,
           items: [...new Map([...saved.items, ...next.items].map((item) => [item.id, item])).values()].slice(0, MAX_RESULTS),
         } : { ...next, items: next.items.slice(0, MAX_RESULTS) });
         setError("");
@@ -140,6 +142,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
       const text = openRequest.query.trim();
       if (!text) return;
       setQuery(text);
+      setIncludeRelated(false);
       const options = { kind, project_id: projectId || undefined, archived, since: since || undefined, until: until || undefined };
       if (validDates(options)) begin(text, options);
     });
@@ -149,12 +152,12 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!query.trim()) return;
-    const options = currentOptions();
+    const options = { ...currentOptions(), ...(includeRelated ? { mode: "semantic" as const } : {}) };
     if (validDates(options)) begin(query.trim(), options);
   }
 
   function filter(patch: SearchOptions) {
-    const options = { ...currentOptions(), ...patch, cursor: undefined };
+    const options = { ...currentOptions(), ...patch, mode: request?.options.mode, cursor: undefined };
     if (validDates(options) && request) begin(request.query, options);
   }
 
@@ -168,8 +171,9 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
 
   const results = response?.items ?? [];
   const atLimit = results.length >= MAX_RESULTS;
+  const relatedUnavailable = request?.options.mode === "semantic" && response !== null && response.semantic_available !== true;
   const coverageWarnings = [...new Set(response?.warnings.map((warning) => warning.trim()).filter(Boolean) ?? [])];
-  if (response?.partial && !response.indexing && !coverageWarnings.length) coverageWarnings.push("Some saved content is not included in these results.");
+  if (response?.partial && !response.indexing && !relatedUnavailable && !coverageWarnings.length) coverageWarnings.push("Some saved content is not included in these results.");
 
   return (
     <section className={`search-workspace${presentation === "sidebar" ? " search-workspace-sidebar" : ""}`} aria-labelledby={presentation === "page" ? "search-title" : undefined} aria-label={presentation === "sidebar" ? "Search your saved work" : undefined}>
@@ -195,7 +199,11 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
           />
           <button className="search-primary" type="submit" disabled={!query.trim()}>Search</button>
         </div>
-        <p id="content-search-help">Search matches saved text. Submit a query to see results.</p>
+        <label className="search-mode">
+          <input type="checkbox" checked={includeRelated} onChange={(event) => setIncludeRelated(event.target.checked)} aria-describedby={includeRelated ? "content-search-help" : undefined} />
+          Include related matches
+        </label>
+        <p id="content-search-help">{includeRelated ? "Related matches cover a limited set of recent sources. Private content uses exact matching." : "Find words and phrases in saved content."}</p>
       </form>
 
       <div className="search-filter-bar">
@@ -236,7 +244,8 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
       <section className="search-results" aria-label="Search results" aria-busy={loading}>
         {request ? <h2>Results for “{request.query}”</h2> : null}
         {error ? <div className="search-error" role="alert"><p>{error}</p><button type="button" className="search-secondary" onClick={retry}>Try again</button></div> : null}
-        {loading ? <p className="search-state" role="status">{request?.append ? "Loading more results…" : "Searching your saved content…"}</p> : null}
+        {loading ? <p className="search-state" role="status">{request?.append ? "Loading more results…" : request?.options.mode === "semantic" ? "Looking for related matches…" : "Searching your saved content…"}</p> : null}
+        {relatedUnavailable ? <p className="search-coverage-note" role="status">Related matches are unavailable. Showing exact matches.</p> : null}
         {response?.indexing ? <p className="search-indexing" role="status">Indexing saved content. Search again for more matches.</p> : null}
         {coverageWarnings.length === 1 ? <p className="search-coverage-note">{coverageWarnings[0]}</p> : null}
         {coverageWarnings.length > 1 ? <details className="search-coverage"><summary>Search coverage: {coverageWarnings.length} limitations</summary><ul>{coverageWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></details> : null}
@@ -247,6 +256,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
             <article className="search-result-card">
               <div className="search-result-meta">
                 <span className={`search-source-badge search-source-${result.kind}`}>{result.kind === "message" ? "Chat" : result.kind === "file" ? "File" : result.kind === "knowledge" ? "Knowledge" : "Agent"}</span>
+                {result.match_kind === "semantic" ? <span>Related match</span> : null}
                 {result.private_required ? <span className="search-private">Private</span> : null}
                 {result.target.kind === "file" ? <span>{artifactLabel(result.target.artifact)}</span> : null}
                 {result.kind === "agent" ? <span>Generated report</span> : null}
@@ -256,7 +266,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
                 <time dateTime={result.updated_at}>{timestamp(result.updated_at)}</time>
               </div>
               <h3>{result.title || "Untitled"}</h3>
-              <p className="search-excerpt"><HighlightedExcerpt text={result.excerpt} ranges={result.highlights} /></p>
+              <p className="search-excerpt">{result.match_kind === "semantic" ? result.excerpt : <HighlightedExcerpt text={result.excerpt} ranges={result.highlights} />}</p>
               <button type="button" className="search-open" onClick={() => onOpenResult(result)} aria-label={`Open ${result.kind === "message" ? "chat" : result.kind}: ${result.title || "Untitled"}`}>Open {result.kind === "message" ? "message" : result.kind === "file" ? "saved text" : result.kind === "knowledge" ? "knowledge" : "agent"}<span aria-hidden="true"> ↗</span></button>
             </article>
           </li>)}

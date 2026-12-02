@@ -182,7 +182,7 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
               {source.availability === "text_only" ? <span>Saved text retained · original unavailable</span> : null}
             </div>
             <div className="search-source-text" tabIndex={0} aria-label="Saved source text">
-              {source.text ? <SourceText source={source} result={result} /> : <p>No saved text is available for this source.</p>}
+              {source.text ? result.match_kind === "semantic" ? source.text : <SourceText source={source} result={result} /> : <p>No saved text is available for this source.</p>}
             </div>
             <footer className="search-source-pagination" aria-label="Source text pages">
               <button type="button" disabled={loading || source.offset === 0} onClick={() => loadPage(Math.max(0, source.offset - PAGE_SIZE))}>Previous text</button>

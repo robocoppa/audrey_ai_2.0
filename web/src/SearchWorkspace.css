@@ -10,6 +10,9 @@
 .search-input-row input { width: 100%; min-width: 0; min-height: 2.8rem; padding: var(--space-3) 0.9rem; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text); background: color-mix(in srgb, var(--surface-deep) 75%, transparent); font: inherit; font-size: 0.9rem; }
 .search-input-row input:focus { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 18%, transparent); }
 .search-form > p { margin: 0; color: var(--muted); font-size: var(--font-size-sm); line-height: 1.6; }
+.search-form > .search-mode { display: flex; align-items: center; gap: var(--space-2); width: fit-content; color: var(--text-soft); font-size: var(--font-size-body-sm); cursor: pointer; }
+.search-mode input { flex: none; margin: 0; accent-color: var(--accent); }
+.search-mode input:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .search-workspace button { cursor: pointer; font: inherit; }
 .search-workspace button:disabled { cursor: default; opacity: 0.55; }
 .search-workspace button:focus-visible, .search-workspace select:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-wide); }

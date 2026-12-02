@@ -342,6 +342,17 @@ describe("native content search requests", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/search?q=a+saved+decision&kind=all&archived=all", expect.objectContaining({ cache: "no-store" }));
   });
 
+  it("sends the related-match mode only when requested", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ items: [], next_cursor: null, partial: false, indexing: false, warnings: [], semantic_available: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const signal = new AbortController().signal;
+    await searchContent("a saved decision", { mode: "exact" }, signal);
+    const response = await searchContent("how we store data", { mode: "semantic", kind: "file" }, signal);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/search?q=a+saved+decision&kind=all&archived=all", expect.objectContaining({ signal }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/search?q=how+we+store+data&kind=file&archived=all&mode=semantic", expect.objectContaining({ signal, cache: "no-store" }));
+    expect(response.semantic_available).toBe(true);
+  });
+
   it("pins canonical source reads to the returned source ID, revision, and real text offset", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ text: "Saved source" }));
     vi.stubGlobal("fetch", fetchMock);

@@ -1,4 +1,4 @@
-"""Authenticated local lexical search over canonically revalidated sources."""
+"""Authenticated local search over canonically revalidated sources."""
 
 from __future__ import annotations
 
@@ -15,7 +15,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from audrey.auth import require_scope
-from audrey.content_search import ContentSearchError, ContentSearchQueryError, _query_terms
+from audrey.content_search import (
+    ContentSearchError,
+    ContentSearchQueryError,
+    SearchDocument,
+    _query_terms,
+)
+from audrey.content_search_semantic import SemanticSearchUnavailableError
 from audrey.content_search_service import SOURCE_KINDS, ContentSearchService
 from audrey.identity import Principal
 
@@ -40,6 +46,7 @@ def _fingerprint(
     since: date | None,
     until: date | None,
     generation: int,
+    mode: str,
 ) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -52,6 +59,7 @@ def _fingerprint(
                 since.isoformat() if since else None,
                 until.isoformat() if until else None,
                 generation,
+                mode,
             ]
         ).encode()
     ).hexdigest()
@@ -131,6 +139,7 @@ async def search_content(
     since: date | None = None,
     until: date | None = None,
     cursor: str | None = Query(default=None, max_length=512),
+    mode: Literal["exact", "semantic"] = "exact",
     principal: Principal = Depends(_access),
 ):
     response.headers["Cache-Control"] = "private, no-store"
@@ -145,12 +154,29 @@ async def search_content(
         project = await service.store.projects.get(user_id=principal.user_id, project_id=project_id)
         if project is None:
             raise HTTPException(404, "Project not found.")
+
+    archive_filter = None if archived == "all" else archived == "archived"
+
+    def matches_filters(document: SearchDocument) -> bool:
+        if project_id is not None and project_id not in {
+            document.project_id, *document.target.get("project_ids", []),
+        }:
+            return False
+        if archive_filter is not None and document.archived != archive_filter:
+            return False
+        if since is None and until is None:
+            return True
+        updated = _updated_date(document.updated_at)
+        return updated is not None and (since is None or updated >= since) and (
+            until is None or updated <= until
+        )
+
     async with service.requests:
         try:
             scan = await service.prepare(principal.user_id, principal.storage_namespace)
             generation = scan.generation
             fingerprint = _fingerprint(
-                principal.user_id, q, kind, project_id, archived, since, until, generation
+                principal.user_id, q, kind, project_id, archived, since, until, generation, mode
             )
             offset = _offset(cursor, fingerprint)
             # Project membership is canonical and may be many-to-many for files;
@@ -159,7 +185,7 @@ async def search_content(
                 principal.user_id,
                 q,
                 kind=None if kind == "all" else kind,
-                archived=None if archived == "all" else archived == "archived",
+                archived=archive_filter,
                 offset=offset,
                 limit=min(50, 200 - offset),
             )
@@ -174,24 +200,28 @@ async def search_content(
                 if document is None:
                     stale = True
                     continue
-                if project_id is not None and project_id not in {
-                    document.project_id,
-                    *document.target.get("project_ids", []),
-                }:
+                if not matches_filters(document):
                     continue
-                if archived != "all" and document.archived != (archived == "archived"):
-                    continue
-                if since is not None or until is not None:
-                    updated = _updated_date(document.updated_at)
-                    if (
-                        updated is None
-                        or (since is not None and updated < since)
-                        or (until is not None and updated > until)
-                    ):
-                        continue
                 hydrated.append((candidate, document))
                 if len(hydrated) == 25:
                     break
+
+            semantic_available = None
+            semantic_limited = False
+            related = []
+            if mode == "semantic" and cursor is None:
+                try:
+                    related, semantic_limited, semantic_stale = await service.related(
+                        principal.user_id, principal.storage_namespace, q, kind=kind,
+                        project_id=project_id, archived=archive_filter, since=since, until=until,
+                        exclude={candidate["source_id"] for candidate in candidates},
+                        matches_filters=matches_filters,
+                    )
+                    stale |= semantic_stale
+                    semantic_available = True
+                except (SemanticSearchUnavailableError, TimeoutError, ContentSearchError, sqlite3.Error, OSError):
+                    semantic_available = False
+
             # No awaits after this final ownership/deletion/revision fence.
             items = []
             for candidate, document in hydrated:
@@ -209,6 +239,27 @@ async def search_content(
                         if key not in {"owner_id", "body_hash", "archived"}
                     }
                 )
+            for passage in related:
+                document = passage.document
+                if not service.reader.is_current(document):
+                    stale = True
+                    continue
+                items.append({
+                    "id": document.source_id,
+                    "source_id": document.source_id,
+                    "revision": str(document.revision),
+                    "kind": document.kind,
+                    "title": document.title,
+                    "updated_at": document.updated_at,
+                    "project_id": document.project_id,
+                    "target": document.target,
+                    "availability": document.availability,
+                    "private_required": False,
+                    "excerpt": passage.text,
+                    "offset": passage.offset,
+                    "highlights": [],
+                    "match_kind": "semantic",
+                })
             next_offset = offset + scanned
             more = (
                 bool(candidates)
@@ -218,6 +269,8 @@ async def search_content(
             more |= scanned < len(candidates)
             warnings = sorted(scan.warnings)[:20]
             warnings.extend(_coverage_warnings(scan, kind, project_id, archived, since, until))
+            if semantic_limited:
+                warnings.append("Related matches cover only some recent sources and passages.")
             changed = stale or generation != scan.generation
             if changed:
                 warnings.append(
@@ -232,9 +285,10 @@ async def search_content(
                 "next_cursor": _cursor(next_offset, fingerprint)
                 if more and next_offset < 200 and not changed
                 else None,
-                "partial": bool(warnings) or len(scan.done) < len(SOURCE_KINDS),
+                "partial": semantic_available is False or bool(warnings) or len(scan.done) < len(SOURCE_KINDS),
                 "indexing": len(scan.done) < len(SOURCE_KINDS),
                 "warnings": warnings,
+                **({"semantic_available": semantic_available} if semantic_available is not None else {}),
             }
         except (ContentSearchError, sqlite3.Error, OSError):
             raise HTTPException(
