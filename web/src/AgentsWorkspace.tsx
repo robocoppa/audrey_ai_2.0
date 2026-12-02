@@ -1,4 +1,4 @@
-import { Children, isValidElement, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -235,7 +235,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     setUpdatesOpen(open);
     if (open) setUpdatesOpened(true);
   }}><summary>Updates{unread ? <span className="agents-active-count">{unread}</span> : null}</summary>
-    {updatesOpened ? <ActivityWorkspace compact visible={visible && view === "agents" && updatesOpen} timezone={props.timezone} onUnreadChange={receiveUnread}
+    {updatesOpened ? <ActivityWorkspace compact visible={visible && view !== "watches" && updatesOpen} timezone={props.timezone} onUnreadChange={receiveUnread}
       isAgentResultCurrent={(task) => (taskRevisions.current.get(task.id) ?? -1) <= task.revision}
       onOpenAgent={(task) => { setAgentRequest({ task, serial: ++requestSerial.current }); setView("agents"); setNavigationOpen(false); }}
       onOpenWatch={(watch, run) => { setWatchRequest({ watch, run, serial: ++requestSerial.current }); setWatchesOpened(true); setView("watches"); setNavigationOpen(false); }}
@@ -244,8 +244,8 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   return <section className="agents-hub" aria-label="Agents workspace" ref={hubRef}>
     <div className="agents-hub-view" hidden={view === "watches"}><AgentTasksWorkspace {...props}
       navigationOpen={navigationOpen} onNavigationOpenChange={setNavigationOpen}
-      sidebarMode={view === "new" ? "new" : "agents"} sidebarTabs={sidebarTabs} updates={updates}
-      onSidebarModeChange={setView} onTasksChange={receiveTasks} openRequest={agentRequest} visible={visible && view !== "watches"} /></div>
+      mainMode={view === "new" ? "new" : "agents"} sidebarTabs={sidebarTabs} updates={updates}
+      onMainModeChange={setView} onTasksChange={receiveTasks} openRequest={agentRequest} visible={visible && view !== "watches"} /></div>
     {watchesOpened ? <div className="agents-hub-view" hidden={view !== "watches"}><WatchesWorkspace
       visible={visible && view === "watches"}
       timezone={props.timezone}
@@ -269,20 +269,20 @@ function AgentTasksWorkspace({
   onNavigationOpenChange,
   openRequest,
   onTasksChange,
-  sidebarMode,
+  mainMode,
   sidebarTabs,
   updates,
-  onSidebarModeChange,
+  onMainModeChange,
   composerProjectRequest,
   composerKnowledgeRequest,
   onOpenProject,
 }: AgentsWorkspaceProps & {
   openRequest?: { task: AgentTask; serial: number };
   onTasksChange: (tasks: AgentTask[]) => void;
-  sidebarMode: "new" | "agents";
+  mainMode: "new" | "agents";
   sidebarTabs: ReactNode;
   updates: ReactNode;
-  onSidebarModeChange: (mode: "new" | "agents") => void;
+  onMainModeChange: (mode: "new" | "agents") => void;
 }) {
   const [compactNavigation, setCompactNavigation] = useState(() =>
     window.matchMedia?.("(max-width: 760px)").matches ?? false);
@@ -295,7 +295,10 @@ function AgentTasksWorkspace({
   const [refreshToken, setRefreshToken] = useState(0);
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState<{ text: string; taskId?: string } | null>(null);
+  const [composerError, setComposerError] = useState("");
+  const [composerNotice, setComposerNotice] = useState("");
+  const [composerFocus, setComposerFocus] = useState<{ needsChoice: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; taskId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, AnswerDraft>>({});
   const [projects, setProjects] = useState<AudreyProject[]>([]);
@@ -314,10 +317,11 @@ function AgentTasksWorkspace({
   const deletedIds = useRef(new Set<string>());
   const knownIds = useRef<Set<string> | null>(null);
   const mutationGeneration = useRef(0);
+  const navigationGeneration = useRef(0);
   const busyRef = useRef(false);
+  const appliedComposerFocus = useRef<typeof composerFocus>(null);
   const objectiveRef = useRef<HTMLTextAreaElement>(null);
   const newProjectRef = useRef<HTMLButtonElement>(null);
-  const newAgentRef = useRef<HTMLButtonElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -330,6 +334,10 @@ function AgentTasksWorkspace({
   const activeCount = tasks.filter(isMoving).length;
   const hasActive = activeCount > 0;
   const sidebarOpen = visible && compactNavigation && (navigationOpen ?? internalNavigationOpen);
+  const composing = mainMode === "new";
+
+  // A task action can finish after the user navigates to another pane.
+  useLayoutEffect(() => { navigationGeneration.current += 1; }, [visible, mainMode]);
 
   const setSidebarOpen = useCallback((open: boolean) => {
     setInternalNavigationOpen(open);
@@ -340,6 +348,22 @@ function AgentTasksWorkspace({
     setSidebarOpen(false);
     window.requestAnimationFrame(() => sidebarToggleRef.current?.focus({ preventScroll: true }));
   }, [setSidebarOpen]);
+
+  const focusComposer = useCallback((needsChoice: boolean) => {
+    if (compactNavigation) setSidebarOpen(false);
+    setComposerFocus({ needsChoice });
+  }, [compactNavigation, setSidebarOpen]);
+
+  useEffect(() => {
+    if (!visible || !composing || sidebarOpen || busy || !composerFocus || appliedComposerFocus.current === composerFocus) return;
+    const frame = window.requestAnimationFrame(() => {
+      appliedComposerFocus.current = composerFocus;
+      if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
+      const target = composerFocus.needsChoice ? detailRef.current?.querySelector<HTMLButtonElement>(".agents-knowledge-confirm button") : objectiveRef.current;
+      target?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visible, composing, sidebarOpen, busy, composerFocus]);
 
   useEffect(() => {
     const viewport = window.matchMedia?.("(max-width: 760px)");
@@ -357,7 +381,7 @@ function AgentTasksWorkspace({
         window.requestAnimationFrame(() => sidebarToggleRef.current?.focus({ preventScroll: true }));
       } else if (!event.matches && focusOnToggle) {
         window.requestAnimationFrame(() => {
-          const target = sidebarMode === "new" ? objectiveRef.current
+          const target = composing ? objectiveRef.current
             : sidebarRef.current?.querySelector<HTMLButtonElement>('.agents-sidebar-tabs button[aria-current="page"]');
           target?.focus({ preventScroll: true });
         });
@@ -365,7 +389,7 @@ function AgentTasksWorkspace({
     };
     viewport.addEventListener("change", updateViewport);
     return () => viewport.removeEventListener("change", updateViewport);
-  }, [setSidebarOpen, visible, sidebarMode]);
+  }, [setSidebarOpen, visible, composing]);
 
   useEffect(() => {
     if (!sidebarOpen || creatingProject) return;
@@ -394,8 +418,10 @@ function AgentTasksWorkspace({
   }, [closeSidebar, sidebarOpen, creatingProject]);
 
   useEffect(() => {
-    if (!visible) queueMicrotask(() => setCreatingProject(false));
-  }, [visible]);
+    if (creatingProject && (!visible || !composing)) {
+      queueMicrotask(() => setCreatingProject(false));
+    }
+  }, [creatingProject, visible, composing]);
 
   useEffect(() => {
     mounted.current = true;
@@ -425,9 +451,15 @@ function AgentTasksWorkspace({
     queueMicrotask(() => {
       if (!current) return;
       openedComposerRequest.current = request.serial;
+      navigationGeneration.current += 1;
+      setComposerError(""); setComposerNotice("");
       let needsChoice = false;
       if (knowledgeRequest) {
-        if (!canAssignKnowledge(knowledgeRequest.project, knowledgeRequest.entry)) { setError("This entry is unavailable for an agent task. Refresh and review it before trying again."); return; }
+        if (!canAssignKnowledge(knowledgeRequest.project, knowledgeRequest.entry)) {
+          setComposerError("This entry is unavailable for an agent task. Refresh and review it before trying again.");
+          focusComposer(false);
+          return;
+        }
         const nextObjective = knowledgeTaskObjective(knowledgeRequest.entry);
         if (objective.trim() && (objective !== nextObjective || composerProject?.id !== request.project.id)) {
           setPendingKnowledgeRequest(knowledgeRequest);
@@ -441,19 +473,16 @@ function AgentTasksWorkspace({
         if (composerProject?.id !== request.project.id) setComposerFiles(null);
         setComposerProject(request.project); setUnavailableProjectId(null); setComposerOrigin(null); setPendingKnowledgeRequest(null);
       }
-      if (compactNavigation) setSidebarOpen(true);
-      window.requestAnimationFrame(() => {
-        const target = needsChoice ? sidebarRef.current?.querySelector<HTMLButtonElement>(".agents-knowledge-confirm button") : objectiveRef.current;
-        target?.focus({ preventScroll: true });
-      });
+      focusComposer(needsChoice);
     });
     return () => { current = false; };
-  }, [visible, composerProjectRequest, composerKnowledgeRequest, compactNavigation, setSidebarOpen, objective, composerProject?.id]);
+  }, [visible, composerProjectRequest, composerKnowledgeRequest, focusComposer, objective, composerProject?.id]);
 
   useEffect(() => {
     if (!visible || !openRequest || openedRequest.current === openRequest.serial) return;
     openedRequest.current = openRequest.serial;
     mutationGeneration.current += 1;
+    navigationGeneration.current += 1;
     knownIds.current?.add(openRequest.task.id);
     // The Activity reader has resolved the exact owned saved revision first.
     // Queue state updates so navigation effects can settle before focusing the result.
@@ -520,7 +549,7 @@ function AgentTasksWorkspace({
   }, [visible, hasActive, refreshToken]);
 
   useEffect(() => {
-    if (!selectedId || !visible) return;
+    if (!selectedId || !visible || composing) return;
     const controller = new AbortController();
     const generation = mutationGeneration.current;
     void getAgentTask(selectedId, controller.signal).then((task) => {
@@ -534,7 +563,7 @@ function AgentTasksWorkspace({
       }
     });
     return () => controller.abort();
-  }, [selectedId, visible, detailRefreshToken]);
+  }, [selectedId, visible, composing, detailRefreshToken]);
 
   const dateFormatter = useMemo(() => {
     try {
@@ -559,7 +588,9 @@ function AgentTasksWorkspace({
   }
 
   function selectTask(id: string) {
+    navigationGeneration.current += 1;
     setSelectedId(id);
+    onMainModeChange("agents");
     setError("");
     setNotice(null);
     showWorkflow();
@@ -583,46 +614,53 @@ function AgentTasksWorkspace({
     const requestedProject = composerProject;
     const requestedOrigin = composerOrigin;
     const requestedFiles = composerFiles?.projectId === requestedProject?.id ? composerFiles?.files ?? [] : [];
+    const navigation = navigationGeneration.current;
+    const draftSerial = openedComposerRequest.current;
     busyRef.current = true;
     mutationGeneration.current += 1;
     setBusy(true);
-    setError("");
-    setNotice(null);
+    setComposerError("");
+    setComposerNotice("");
     let projectVerified = false;
     // Retain this identity after a lost response so Retry does not create duplicates.
     try {
       if (createRequest.current?.key !== key) {
         createRequest.current = { key, requestId: newRequestId() };
       }
+      const { requestId } = createRequest.current;
       if (requestedProject) {
         const current = await getProject(requestedProject.id);
         if (!mounted.current) return;
         if (current.id !== requestedProject.id) throw new ApiError(404, "This Project is unavailable.");
-        setComposerProject(current);
+        if (draftSerial === openedComposerRequest.current) setComposerProject(current);
         projectVerified = true;
       }
       const task = requestedProject
         ? requestedFiles.length
-          ? await createAgentTask(text.trim(), createRequest.current.requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFiles.map(({ id }) => id))
+          ? await createAgentTask(text.trim(), requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFiles.map(({ id }) => id))
           : requestedOrigin
-          ? await createAgentTask(text.trim(), createRequest.current.requestId, requestedProject.id, requestedOrigin)
-          : await createAgentTask(text.trim(), createRequest.current.requestId, requestedProject.id)
-        : await createAgentTask(text.trim(), createRequest.current.requestId);
+          ? await createAgentTask(text.trim(), requestId, requestedProject.id, requestedOrigin)
+          : await createAgentTask(text.trim(), requestId, requestedProject.id)
+        : await createAgentTask(text.trim(), requestId);
       if (!mounted.current) return;
       createRequest.current = null;
       knownIds.current?.add(task.id);
       setTasks((current) => mergeTasks(current, [task], deletedIds.current));
-      setSelectedId(task.id);
-      onSidebarModeChange("agents");
-      showWorkflow(true);
-      setFilter("all");
-      if (key.startsWith("new:")) { setObjective(""); setComposerOrigin(null); setComposerFiles(null); }
+      if (draftSerial === openedComposerRequest.current) {
+        setObjective(""); setComposerOrigin(null); setComposerFiles(null);
+      }
+      if (navigation === navigationGeneration.current) {
+        setSelectedId(task.id);
+        onMainModeChange("agents");
+        setError(""); setNotice(null);
+        setFilter("all");
+        showWorkflow(true);
+      }
     } catch (reason) {
-      if (mounted.current) {
+      if (mounted.current && draftSerial === openedComposerRequest.current) {
         if (requestedProject && !projectVerified && reason instanceof ApiError && reason.status === 404) {
           setUnavailableProjectId(requestedProject.id);
-          setError("The selected Project is unavailable. Choose another Project or None before starting.");
-        } else setError(messageOf(reason));
+        } else setComposerError(messageOf(reason));
       }
     } finally {
       busyRef.current = false;
@@ -638,6 +676,7 @@ function AgentTasksWorkspace({
 
   async function act(task: AgentTask, action: "pause" | "resume" | "cancel" | "rerun") {
     if (busyRef.current || (action === "resume" || action === "rerun") && agentContextBlocked(task)) return;
+    const navigation = navigationGeneration.current;
     busyRef.current = true;
     mutationGeneration.current += 1;
     setBusy(true);
@@ -647,9 +686,9 @@ function AgentTasksWorkspace({
       const updated = await actOnAgentTask(task.id, action, task.revision);
       if (mounted.current) {
         setTasks((current) => mergeTasks(current, [updated], deletedIds.current));
-        if (action === "rerun") {
+        if (action === "rerun" && navigation === navigationGeneration.current) {
           setSelectedId(updated.id);
-          onSidebarModeChange("agents");
+          onMainModeChange("agents");
           setFilter("all");
           showWorkflow(true);
         }
@@ -760,7 +799,7 @@ function AgentTasksWorkspace({
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16" /></svg>
           Agent controls
         </button>
-        <span>Workflow</span>
+        {composing ? null : <span>Workflow</span>}
       </div> : null}
       {sidebarOpen ? <button type="button" className="agents-sidebar-backdrop" tabIndex={-1} aria-label="Dismiss agent controls" onClick={closeSidebar} /> : null}
       <div className="agents-columns" inert={creatingProject ? true : undefined}>
@@ -775,86 +814,25 @@ function AgentTasksWorkspace({
           inert={compactNavigation && !sidebarOpen ? true : undefined}
         >
           {compactNavigation ? <header className="workspace-sidebar-mobile-heading">
-            <h1 id="agents-title">{sidebarMode === "new" ? "New agent" : "Agents"}</h1>
+            <h1 id="agents-title">Agents</h1>
             <button type="button" className="agents-secondary agents-sidebar-close" aria-label="Close agent controls" onClick={closeSidebar}>✕</button>
           </header> : null}
-          <SidebarHeader action={<SidebarCreateButton ref={newAgentRef} className="agents-new-agent" disabled={busy} onClick={() => {
-            onSidebarModeChange("new");
-            setError(""); setNotice(null);
-            window.requestAnimationFrame(() => objectiveRef.current?.focus({ preventScroll: true }));
+          <SidebarHeader action={<SidebarCreateButton className="agents-new-agent" disabled={busy} onClick={() => {
+            onMainModeChange("new");
+            focusComposer(Boolean(pendingKnowledgeRequest));
           }}>New agent</SidebarCreateButton>}>{sidebarTabs}</SidebarHeader>
-          {!compactNavigation ? <SidebarHeading id="agents-title" level={1} action={sidebarMode === "agents" ? <button type="button" className="agents-refresh" onClick={() => { setError(""); setRefreshToken((value) => value + 1); }} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button> : undefined}>
-            {sidebarMode === "new" ? "New agent" : "Agents"}
+          {!compactNavigation ? <SidebarHeading id="agents-title" level={1} action={<button type="button" className="agents-refresh" onClick={() => { setError(""); setRefreshToken((value) => value + 1); }} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button>}>
+            Agents
           </SidebarHeading> : null}
           <div className="agents-sidebar-scroll">
-            {sidebarOpen && error ? <p className="agents-error" role="alert">{error}</p> : null}
-            {sidebarOpen && notice && !notice.taskId ? <p className="agents-notice" role="status">{notice.text}</p> : null}
-            <div hidden={sidebarMode !== "new"}>
-            <button className="agents-refresh agents-back-history" type="button" disabled={busy} onClick={() => {
-              onSidebarModeChange("agents");
-              window.requestAnimationFrame(() => newAgentRef.current?.focus({ preventScroll: true }));
-            }}>Back to agents</button>
-            <form className="agents-composer" onSubmit={submit}>
-              <div className="agents-project-heading">
-                <label htmlFor="agent-project">Project <span className="agents-optional">Optional</span></label>
-                <button ref={newProjectRef} className="agents-refresh agents-create-project" type="button" disabled={busy} onClick={() => setCreatingProject(true)}>New project</button>
-              </div>
-              <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
-                setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
-                setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null);
-              }}>
-                <option value="">None</option>
-                {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
-              </select>
-              {composerProject?.private_required ? <p className="agents-private-help"><span className="agents-status agents-private-badge">Private</span> Local models and tools. Web access is unavailable.</p> : null}
-              {composerProject ? <p>{PROJECT_CONTEXT_HELP}</p> : null}
-              {projectsLoading ? <p role="status">Loading Projects…</p> : null}
-              {projectsError ? <div className="agents-project-error"><p role="alert">{projectsError}</p><button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</button></div> : null}
-              {projectsCursor ? <button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
-              {composerProject?.id === unavailableProjectId ? <p className="agents-project-unavailable">The selected Project is unavailable. Choose another Project or None.</p> : null}
-              {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
-                projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
-                onChange={(files) => setComposerFiles({ projectId: composerProject.id, files })}
-                visible={visible && (!compactNavigation || sidebarOpen)} disabled={busy} /> : null}
-              {pendingKnowledgeRequest ? <div className="agents-knowledge-confirm" role="group" aria-label="Use Project Knowledge entry">
-                <p>Your task draft is kept. Use this Project {pendingKnowledgeRequest.entry.kind} instead?</p>
-                <blockquote>{pendingKnowledgeRequest.entry.text}</blockquote>
-                <div><button className="agents-secondary" type="button" disabled={busy} onClick={() => {
-                  if (composerProject?.id !== pendingKnowledgeRequest.project.id) setComposerFiles(null);
-                  setObjective(knowledgeTaskObjective(pendingKnowledgeRequest.entry)); setComposerProject(pendingKnowledgeRequest.project);
-                  setComposerOrigin({ id: pendingKnowledgeRequest.entry.id, revision: pendingKnowledgeRequest.entry.revision });
-                  setUnavailableProjectId(null); setPendingKnowledgeRequest(null); setError(""); objectiveRef.current?.focus();
-                }}>Use entry</button><button className="agents-secondary" type="button" disabled={busy} onClick={() => { setPendingKnowledgeRequest(null); objectiveRef.current?.focus(); }}>Keep my draft</button></div>
-              </div> : null}
-              {composerOrigin ? <div className="agents-knowledge-origin"><p>From Project Knowledge · Revision {composerOrigin.revision}. Agent work keeps the entry open. Updating, closing or deleting it stops linked agents from continuing.</p>
-                <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setComposerOrigin(null); objectiveRef.current?.focus(); }}>Remove entry link</button></div> : null}
-              <label htmlFor="agent-objective">Task objective</label>
-              <textarea
-                id="agent-objective"
-                ref={objectiveRef}
-                rows={4}
-                maxLength={6000}
-                value={objective}
-                onChange={(event) => setObjective(event.target.value)}
-                placeholder="Describe the task and desired result."
-                aria-describedby="agent-objective-help"
-                required
-                disabled={busy}
-              />
-              <p id="agent-objective-help">Uses local models. Progress is saved while you’re away.</p>
-              {objectiveTooLong(objective) ? <p role="alert" className="agents-error">Shorten the task objective to 6,000 characters and 8,000 UTF-8 bytes before starting. {composerOrigin ? "Your full entry remains saved in Project Knowledge." : "Your draft is kept."}</p> : null}
-              <button className="agents-primary" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</button>
-              {objective || composerOrigin || composerFiles?.files.length ? <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setPendingKnowledgeRequest(null); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</button> : null}
-            </form>
-            </div>
-            <div hidden={sidebarMode !== "agents"}>
+            {(sidebarOpen || composing && !compactNavigation) && error ? <p className="agents-error" role="alert">{error}</p> : null}
             <div className="agents-history-toolbar">
-            <div className="agents-filters" role="group" aria-label="Filter agents">
-              {([['all', 'All'], ['active', 'Active'], ['finished', 'Finished']] as const).map(([value, label]) => (
-                <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
-              ))}
-            </div>
-            {compactNavigation ? <button type="button" className="agents-refresh" onClick={() => { setError(""); setRefreshToken((value) => value + 1); }} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button> : null}
+              <div className="agents-filters" role="group" aria-label="Filter agents">
+                {([['all', 'All'], ['active', 'Active'], ['finished', 'Finished']] as const).map(([value, label]) => (
+                  <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
+                ))}
+              </div>
+              {compactNavigation ? <button type="button" className="agents-refresh" onClick={() => { setError(""); setRefreshToken((value) => value + 1); }} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button> : null}
             </div>
             {loading ? <p className="agents-empty" role="status">Loading your agents…</p> : !shownTasks.length ? (
               <p className="agents-empty">{tasks.length ? "No agents in this view." : "No agents yet. Choose New agent to start."}</p>
@@ -862,7 +840,7 @@ function AgentTasksWorkspace({
               <ul className="agents-task-list">
                 {shownTasks.map((task) => (
                   <li key={task.id}>
-                    <SidebarItemButton className="agents-task-card" aria-pressed={selectedId === task.id} aria-label={`Open agent: ${agentTitle(task)}`} onClick={() => selectTask(task.id)}>
+                    <SidebarItemButton className="agents-task-card" aria-pressed={!composing && selectedId === task.id} aria-label={`Open agent: ${agentTitle(task)}`} onClick={() => selectTask(task.id)}>
                       <span className={`agents-status agents-status-${task.status}`}>{STATUS_LABELS[task.status]}{task.private_required ? " · Private" : ""}</span>
                       <strong className="sidebar-item-title">{agentTitle(task)}</strong>
                       {task.project_context ? <span className="agents-project-badge sidebar-item-meta">Project: {task.project_context.project_name ?? "Unavailable"}</span> : null}
@@ -874,101 +852,172 @@ function AgentTasksWorkspace({
               </ul>
             )}
             {updates}
-            </div>
           </div>
         </aside>
 
-        <section className="agents-workflow chat-column" aria-label="Selected agent" ref={detailRef} tabIndex={-1} inert={sidebarOpen ? true : undefined}>
-          {selected ? <div className="thread-header-shell">
-            <header className="thread-header agents-detail-header">
-              <div className="thread-title agents-detail-title">
-                <div className="conversation-title-display agents-title-line">
-                  <h2 className="workspace-page-title" title={agentTitle(selected)}>{agentTitle(selected)}</h2>
-                  <span className={`agents-status agents-status-${selected.status}`}>{STATUS_LABELS[selected.status]}</span>
+        <section className="agents-workflow chat-column" aria-label={composing ? "New agent" : "Selected agent"} ref={detailRef} tabIndex={-1} inert={sidebarOpen ? true : undefined}>
+          {composing ? (
+            <div className="thread-header-shell">
+              <header className="thread-header agents-detail-header">
+                <h2 className="workspace-page-title">New agent</h2>
+              </header>
+            </div>
+          ) : selected ? (
+            <div className="thread-header-shell">
+              <header className="thread-header agents-detail-header">
+                <div className="thread-title agents-detail-title">
+                  <div className="conversation-title-display agents-title-line">
+                    <h2 className="workspace-page-title" title={agentTitle(selected)}>{agentTitle(selected)}</h2>
+                    <span className={`agents-status agents-status-${selected.status}`}>{STATUS_LABELS[selected.status]}</span>
+                  </div>
+                  {selected.private_required || selected.project_context || notice?.taskId === selected.id || selected.status === "paused" ? (
+                    <div className="agents-detail-meta">
+                      {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
+                      {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
+                      {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
+                        : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
+                    </div>
+                  ) : null}
                 </div>
-                {selected.private_required || selected.project_context || notice?.taskId === selected.id || selected.status === "paused" ? (
-                  <div className="agents-detail-meta">
-                    {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
-                    {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
-                    {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
-                      : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
+                <AgentTaskControls
+                  key={`${selected.id}:${isFinished(selected) ? selected.revision : "active"}:${visible}:${sidebarOpen}`}
+                  task={selected}
+                  busy={busy}
+                  onAction={(action) => void act(selected, action)}
+                  onDelete={() => void removeTask(selected)}
+                />
+              </header>
+            </div>
+          ) : null}
+          {composing ? (
+            <div className="agents-detail-scroll agents-draft-scroll" ref={detailScrollRef}>
+              <form className="agents-composer agents-draft-form" onSubmit={submit}>
+                <div className="agents-draft-objective">
+                  <label htmlFor="agent-objective">Task objective</label>
+                  <textarea
+                    id="agent-objective"
+                    ref={objectiveRef}
+                    rows={4}
+                    maxLength={6000}
+                    value={objective}
+                    onChange={(event) => setObjective(event.target.value)}
+                    placeholder="Describe the task and desired result."
+                    aria-describedby="agent-objective-help"
+                    required
+                    disabled={busy}
+                  />
+                  <p id="agent-objective-help">Uses local models. Progress is saved while you’re away.</p>
+                  {objectiveTooLong(objective) ? <p role="alert" className="agents-error">Shorten the task objective to 6,000 characters and 8,000 UTF-8 bytes before starting. {composerOrigin ? "Your full entry remains saved in Project Knowledge." : "Your draft is kept."}</p> : null}
+                </div>
+                <div className="agents-draft-context">
+                  <div className="agents-project-heading">
+                    <label htmlFor="agent-project">Project <span className="agents-optional">Optional</span></label>
+                    <button ref={newProjectRef} className="agents-refresh agents-create-project" type="button" disabled={busy} onClick={() => setCreatingProject(true)}>New project</button>
                   </div>
-                ) : null}
-              </div>
-              <AgentTaskControls
-                key={`${selected.id}:${isFinished(selected) ? selected.revision : "active"}:${visible}:${sidebarOpen}`}
-                task={selected}
-                busy={busy}
-                onAction={(action) => void act(selected, action)}
-                onDelete={() => void removeTask(selected)}
-              />
-            </header>
-          </div> : null}
-          <div className="agents-detail-scroll" role="region" aria-label="Agent progress and result" tabIndex={0} ref={detailScrollRef}>
-            {!sidebarOpen && error ? <p className="agents-error" role="alert">{error}</p> : null}
-            {!sidebarOpen && notice && !notice.taskId ? <p className="agents-notice" role="status">{notice.text}</p> : null}
-            <div className="agents-detail">
-              {selected ? (
-                <>
-                  <div className="agents-detail-disclosures">
-                    <details className="agents-original-prompt">
-                      <summary>Original prompt</summary>
-                      <p tabIndex={0}>{selected.objective}</p>
-                    </details>
-                    {selected.input_requests?.some((request) => request.answer !== null) ? <details className="agents-input-history">
-                      <summary aria-label="Questions and answers">Questions / answers</summary>
-                      <ol tabIndex={0}>{selected.input_requests.filter((request) => request.answer !== null).map((request) => <li key={request.id}><h3>{request.step_id === "research" ? "Work question" : "Planning question"}</h3><p>{request.question}</p><h4>Your answer</h4><p>{request.answer}</p></li>)}</ol>
-                    </details> : null}
-                  </div>
-                  {selected.project_context && (!selected.project_context.available || !selected.project_context.current) ? <p className="agents-project-context-notice">
-                    {!selected.project_context.available ? "This Project is no longer available. Continuing or running this agent again is unavailable." : "The Project context has changed. Start a new agent to use its current instructions and knowledge."}
-                  </p> : null}
-                  <AgentFileInputsView inputs={selected.file_inputs} />
-                  {selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
-                  {selected.status === "waiting_for_input" ? selectedInput && selectedInputDraft ? <AgentInputPanel request={selectedInput} revision={selected.revision} draft={selectedInputDraft} busy={busy} contextBlocked={agentContextBlocked(selected)}
-                    onChange={(text) => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text, revision: current[selectedInputKey]?.revision ?? selected.revision } }))}
-                    onUseLatest={() => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text: current[selectedInputKey]?.text ?? "", revision: selected.revision } }))}
-                    onAnswer={() => void answerInput(selected, selectedInput, selectedInputDraft)} />
-                    : <p className="agents-notice" role="status">{selected.summary ? "Loading the saved question…" : "The saved question is unavailable. Refresh this agent before answering."}</p> : null}
-                  <div className="agents-progress-panels">
-                    <section className="agents-plan agents-progress-panel" aria-labelledby="agent-plan-title">
-                      <header className="agents-panel-header"><h3 id="agent-plan-title">Plan and progress</h3></header>
-                      <div className="agents-plan-scroll" role="region" aria-label="Saved plan and progress" tabIndex={0}>
-                        <ol className="agents-step-list">
-                          {selected.steps.map((step) => <AgentStepProgress key={step.id} step={step} timestamp={timestamp} />)}
-                        </ol>
+                  <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
+                    setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
+                    setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerError(""); setComposerNotice("");
+                  }}>
+                    <option value="">None</option>
+                    {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
+                  </select>
+                  {composerProject?.private_required ? <p className="agents-private-help"><span className="agents-status agents-private-badge">Private</span> Local models and tools. Web access is unavailable.</p> : null}
+                  {composerProject ? <p>{PROJECT_CONTEXT_HELP}</p> : null}
+                  {projectsLoading ? <p role="status">Loading Projects…</p> : null}
+                  {projectsError ? <div className="agents-project-error"><p role="alert">{projectsError}</p><button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</button></div> : null}
+                  {projectsCursor ? <button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
+                  {composerProject?.id === unavailableProjectId ? <p className="agents-project-unavailable" role="alert">The selected Project is unavailable. Choose another Project or None.</p> : null}
+                  {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
+                    projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
+                    onChange={(files) => setComposerFiles({ projectId: composerProject.id, files })}
+                    visible={visible && !sidebarOpen} disabled={busy} /> : null}
+                  {pendingKnowledgeRequest ? <div className="agents-knowledge-confirm" role="group" aria-label="Use Project Knowledge entry">
+                    <p>Your task draft is kept. Use this Project {pendingKnowledgeRequest.entry.kind} instead?</p>
+                    <blockquote>{pendingKnowledgeRequest.entry.text}</blockquote>
+                    <div><button className="agents-secondary" type="button" disabled={busy} onClick={() => {
+                      if (composerProject?.id !== pendingKnowledgeRequest.project.id) setComposerFiles(null);
+                      setObjective(knowledgeTaskObjective(pendingKnowledgeRequest.entry)); setComposerProject(pendingKnowledgeRequest.project);
+                      setComposerOrigin({ id: pendingKnowledgeRequest.entry.id, revision: pendingKnowledgeRequest.entry.revision });
+                      setUnavailableProjectId(null); setPendingKnowledgeRequest(null); setComposerError(""); objectiveRef.current?.focus();
+                    }}>Use entry</button><button className="agents-secondary" type="button" disabled={busy} onClick={() => { setPendingKnowledgeRequest(null); objectiveRef.current?.focus(); }}>Keep my draft</button></div>
+                  </div> : null}
+                  {composerOrigin ? <div className="agents-knowledge-origin"><p>From Project Knowledge · Revision {composerOrigin.revision}. Agent work keeps the entry open. Updating, closing or deleting it stops linked agents from continuing.</p>
+                    <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setComposerOrigin(null); objectiveRef.current?.focus(); }}>Remove entry link</button></div> : null}
+                </div>
+                {composerError ? <p className="agents-error" role="alert">{composerError}</p> : null}
+                {composerNotice ? <p className="agents-notice" role="status">{composerNotice}</p> : null}
+                <div className="agents-draft-actions">
+                  {objective || composerOrigin || composerFiles?.files.length ? <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</button> : null}
+                  <button className="agents-primary" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</button>
+                </div>
+              </form>
+            </div>
+          ) : (
+            <div className="agents-detail-scroll" role="region" aria-label="Agent progress and result" tabIndex={0} ref={detailScrollRef}>
+              {!sidebarOpen && error ? <p className="agents-error" role="alert">{error}</p> : null}
+              <div className="agents-detail">
+                {selected ? (
+                  <>
+                    <div className="agents-detail-disclosures">
+                      <details className="agents-original-prompt">
+                        <summary>Original prompt</summary>
+                        <p tabIndex={0}>{selected.objective}</p>
+                      </details>
+                      {selected.input_requests?.some((request) => request.answer !== null) ? <details className="agents-input-history">
+                        <summary aria-label="Questions and answers">Questions / answers</summary>
+                        <ol tabIndex={0}>{selected.input_requests.filter((request) => request.answer !== null).map((request) => <li key={request.id}><h3>{request.step_id === "research" ? "Work question" : "Planning question"}</h3><p>{request.question}</p><h4>Your answer</h4><p>{request.answer}</p></li>)}</ol>
+                      </details> : null}
+                    </div>
+                    {selected.project_context && (!selected.project_context.available || !selected.project_context.current) ? <p className="agents-project-context-notice">
+                      {!selected.project_context.available ? "This Project is no longer available. Continuing or running this agent again is unavailable." : "The Project context has changed. Start a new agent to use its current instructions and knowledge."}
+                    </p> : null}
+                    <AgentFileInputsView inputs={selected.file_inputs} />
+                    {selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
+                    {selected.status === "waiting_for_input" ? selectedInput && selectedInputDraft ? <AgentInputPanel request={selectedInput} revision={selected.revision} draft={selectedInputDraft} busy={busy} contextBlocked={agentContextBlocked(selected)}
+                      onChange={(text) => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text, revision: current[selectedInputKey]?.revision ?? selected.revision } }))}
+                      onUseLatest={() => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text: current[selectedInputKey]?.text ?? "", revision: selected.revision } }))}
+                      onAnswer={() => void answerInput(selected, selectedInput, selectedInputDraft)} />
+                      : <p className="agents-notice" role="status">{selected.summary ? "Loading the saved question…" : "The saved question is unavailable. Refresh this agent before answering."}</p> : null}
+                    <div className="agents-progress-panels">
+                      <section className="agents-plan agents-progress-panel" aria-labelledby="agent-plan-title">
+                        <header className="agents-panel-header"><h3 id="agent-plan-title">Plan and progress</h3></header>
+                        <div className="agents-plan-scroll" role="region" aria-label="Saved plan and progress" tabIndex={0}>
+                          <ol className="agents-step-list">
+                            {selected.steps.map((step) => <AgentStepProgress key={step.id} step={step} timestamp={timestamp} />)}
+                          </ol>
+                        </div>
+                      </section>
+                      <AgentRecentActivity key={selected.id} task={selected} visible={visible && !sidebarOpen} timezone={timezone} />
+                    </div>
+                    <AgentOutputs key={`${selected.id}:${visible}`} outputs={selected.outputs} />
+                    <section className="agents-result" aria-labelledby="agent-result-title">
+                      <h3 id="agent-result-title" className="message-label">Result</h3>
+                      <div className="agents-result-body">
+                        {selected.result ? <AgentMarkdown text={selected.result} /> : <p className="agents-result-empty">{selected.summary && selected.status === "completed" ? "Loading the saved result…" : selected.status === "failed" ? "This task stopped before a final result was saved. Any completed steps are available above." : selected.status === "cancelled" ? "This task was cancelled. Any completed steps are available above." : "The result will appear here when Audrey completes its review."}</p>}
                       </div>
                     </section>
-                    <AgentRecentActivity key={selected.id} task={selected} visible={visible && !sidebarOpen} timezone={timezone} />
+                  </>
+                ) : (
+                  <div className="agents-welcome">
+                    <span className="agents-welcome-mark" aria-hidden="true">✦</span>
+                    <h2>Work that continues while you’re away</h2>
+                    <p>Choose New agent to start, or open a saved agent to see its prompt, progress and result.</p>
+                    <ol><li>Plan the work</li><li>Work on the task</li><li>Review and save the result</li></ol>
                   </div>
-                  <AgentOutputs key={`${selected.id}:${visible}`} outputs={selected.outputs} />
-                  <section className="agents-result" aria-labelledby="agent-result-title">
-                    <h3 id="agent-result-title" className="message-label">Result</h3>
-                    <div className="agents-result-body">
-                      {selected.result ? <AgentMarkdown text={selected.result} /> : <p className="agents-result-empty">{selected.summary && selected.status === "completed" ? "Loading the saved result…" : selected.status === "failed" ? "This task stopped before a final result was saved. Any completed steps are available above." : selected.status === "cancelled" ? "This task was cancelled. Any completed steps are available above." : "The result will appear here when Audrey completes its review."}</p>}
-                    </div>
-                  </section>
-                </>
-              ) : (
-                <div className="agents-welcome">
-                  <span className="agents-welcome-mark" aria-hidden="true">✦</span>
-                  <h2>Work that continues while you’re away</h2>
-                  <p>Choose New agent to start, or open a saved agent to see its prompt, progress and result.</p>
-                  <ol><li>Plan the work</li><li>Work on the task</li><li>Review and save the result</li></ol>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </section>
       </div>
-      {creatingProject && visible ? <NewProjectDialog limits={projectLimits} privateAvailable
+      {creatingProject && visible && composing ? <NewProjectDialog limits={projectLimits} privateAvailable
         onClose={() => { setCreatingProject(false); window.requestAnimationFrame(() => newProjectRef.current?.focus()); }}
         onCreated={(project) => {
           projectsRequest.current?.abort();
           setProjects((current) => [project, ...current.filter((item) => item.id !== project.id)]);
           setProjectsLoading(false); setProjectsError(""); setProjectRefresh((value) => value + 1);
           setComposerProject(project); setComposerFiles(null); setComposerOrigin(null); setPendingKnowledgeRequest(null); setUnavailableProjectId(null);
-          setCreatingProject(false); setNotice({ text: "Project created and selected. Your task draft is kept." });
+          setCreatingProject(false); setComposerError(""); setComposerNotice("Project created and selected. Your task draft is kept.");
           window.requestAnimationFrame(() => objectiveRef.current?.focus());
         }} /> : null}
     </section>

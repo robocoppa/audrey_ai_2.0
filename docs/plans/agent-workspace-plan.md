@@ -1,6 +1,6 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** In progress, December 1, 2026. Saved task Agents, Private Agents,
+**Status:** In progress, December 2, 2026. Saved task Agents, Private Agents,
 unified lexical Search, Project Knowledge, public-page Watches with multiple
 sources, and ordinary and Private Project file Watches are implemented locally.
 The owner closed the earlier interactive acceptance work on November 13.
@@ -58,7 +58,10 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Private Agents.** Run general tasks against explicitly selected Private
   Project files with verified local processing. Generated files and saved reports
   retain their Private status. Local runtime, file, migration and browser checks
-  passed. Tower acceptance remains open.
+  passed. The owner confirmed the Private Agents Tower smoke test on December 2.
+- [x] **New Agent workspace.** Drafts open in the main pane with history in the
+  sidebar. Browser checks passed on laptop and phone widths. Tower UI verification
+  remains open.
 - [ ] **Semantic search.** Add owner-scoped concept matching and support deeper
   document or media navigation where stored source locations are available.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
@@ -101,29 +104,21 @@ the same first-row New project button. Shared widths and insets keep the docked
 creation buttons and segmented navigation aligned; the [style guide](../reference/style-guide.md)
 owns these layout tokens. Agents opens
 saved history by default, with status labels, active controls and an expandable
-Updates inbox. New agent reveals the compact Project picker and prompt composer;
-Back to agents returns to history while retaining the draft and workflow selection.
+Updates inbox. New agent opens the prompt, Project picker and optional file
+selection in the main pane. The sidebar keeps history available. Opening a saved
+agent preserves the draft for the next time New agent is opened.
 Watches also opens saved history, with New watch revealing its form and Back to
 watches retaining the draft. Clicking either tab returns to its history; a
 Project's New agent/New watch actions explicitly open the corresponding form. The New and Tasks tabs
 are removed. Switching sections preserves drafts and saved workflow selection;
 starting an Agent selects it in history. Workflow
 and sidebar scroll independently. Small screens keep section switching inside the
-controls drawer, closing it when opening saved work. Terminal
+controls drawer, closing it when opening a draft or saved work. Terminal
 Run again and the red two-click Delete remain at the workflow card's top right.
 
-The history-first change is UI-only. Local Agent/Watch/App navigation checks,
-type checking, lint and the production build pass. Browser fixtures at 320, 390
-and 1,366 pixels verify the two tabs, history-first entry, New/Back flows, retained
-Project and prompt/title drafts, open mobile navigation and no hidden focus or
-horizontal overflow. Owner verification remains manual: rebuild `audrey-ui` on
-Tower, open Agents and confirm history appears without a form. Open New agent,
-choose a Project and enter a draft, then Back and New agent again; both choices
-must remain. Start a new Agent with “Write a short welcome message for a new
-community member. Do not browse.” It must select the saved Agent in history and
-complete normally. In Watches, open New watch, enter a draft title, then Back and
-New watch again; the draft must remain without creating or running a watch.
-No upload, backend rebuild, configuration edit or migration is required.
+Browser fixtures at 320, 390 and 1,366 pixels verify the main Agent draft,
+retained Project and file selections, mobile focus, the Project shortcut,
+submission and Watch navigation. This UI change deploys with `audrey-ui`.
 
 Top-bar hover uses the filled, soft glow of My Files, with distinct keyboard focus
 retained. Agent headings/history use a saved

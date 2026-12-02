@@ -23,6 +23,10 @@ function waitingTask(patch: Partial<AgentTask> = {}): AgentTask {
 }
 
 function agentSection(name: "New" | "Watches" | "Agents") {
+  if (!screen.queryByRole("navigation", { name: "Agent sections" })) {
+    const toggle = screen.queryByRole("button", { name: /^(Agent|Watch) controls$/ });
+    if (toggle?.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  }
   if (name === "New") {
     agentSection("Agents");
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
@@ -151,9 +155,11 @@ describe("AgentsWorkspace", () => {
     expect(screen.queryByText("Draft supply total:")).not.toBeInTheDocument();
   });
 
-  it("defaults to Agents history and keeps its creation entry available without replacing the draft", async () => {
+  it("opens one main creation form while retaining sidebar history and restoring the draft after saved work", async () => {
     const saved = task();
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.listProjects).mockResolvedValue({ items: [project], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
+    vi.spyOn(api, "listProjectFiles").mockResolvedValue({ items: [selectedProjectFile], limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
     const create = vi.spyOn(api, "createAgentTask");
     render(<AgentsWorkspace />);
     const navigation = within(screen.getByRole("navigation", { name: "Agent sections" }));
@@ -166,18 +172,88 @@ describe("AgentsWorkspace", () => {
     expect(screen.queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
     expect(await screen.findByRole("button", { name: `Open agent: ${saved.objective}` })).toBeVisible();
     agentSection("New");
+    const composer = screen.getByRole("region", { name: "New agent" });
+    const sidebar = screen.getByRole("complementary", { name: "Agents" });
+    expect(composer).toContainElement(screen.getByRole("textbox", { name: "Task objective" }));
+    expect(sidebar).not.toContainElement(composer);
+    expect(within(sidebar).getByRole("group", { name: "Filter agents" })).toBeVisible();
+    expect(within(sidebar).getByText("Updates", { selector: "summary" })).toBeVisible();
+    expect(within(sidebar).getByRole("button", { name: `Open agent: ${saved.objective}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Back to agents" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: saved.objective })).not.toBeInTheDocument();
     expect(navigation.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("combobox", { name: "Project" })).toBeVisible();
+    fireEvent.change(screen.getByRole("combobox", { name: "Project" }), { target: { value: project.id } });
+    fireEvent.click(await screen.findByRole("button", { name: "Project files Optional" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: selectedProjectFile.filename }));
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep my next task" } });
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep my next task");
-    fireEvent.click(screen.getByRole("button", { name: "Back to agents" }));
+    fireEvent.click(within(sidebar).getByRole("button", { name: `Open agent: ${saved.objective}` }));
+    expect(await screen.findByRole("heading", { name: saved.objective })).toBeVisible();
     expect(screen.getByRole("button", { name: `Open agent: ${saved.objective}` })).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
     agentSection("New");
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep my next task");
-    expect(screen.getByRole("heading", { name: saved.objective })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(project.id);
+    const files = screen.getByRole("button", { name: "Project files 1 / 3 selected" });
+    if (files.getAttribute("aria-expanded") === "false") fireEvent.click(files);
+    expect(await screen.findByRole("checkbox", { name: selectedProjectFile.filename })).toBeChecked();
+    expect(screen.queryByRole("heading", { name: saved.objective })).not.toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps the main draft active when a catalog refresh and a saved-detail read finish late", async () => {
+    const saved = task({ status: "completed", result: "Original saved report." });
+    const latest = { ...saved, revision: 5, result: "Late refreshed report." };
+    let finishDetail!: (value: AgentTask) => void;
+    let finishCatalog!: (value: { items: AgentTask[] }) => void;
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockImplementationOnce(() => new Promise((resolve) => { finishDetail = resolve; }))
+      .mockResolvedValue(latest);
+    render(<AgentsWorkspace />);
+    await screen.findByRole("heading", { name: saved.objective });
+    await waitFor(() => expect(api.getAgentTask).toHaveBeenCalled());
+    agentSection("New");
+    fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep this unsent main draft" } });
+    vi.mocked(api.listAgentTasks).mockImplementationOnce(() => new Promise((resolve) => { finishCatalog = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+    await waitFor(() => expect(finishCatalog).toBeTypeOf("function"));
+    await act(async () => finishDetail(latest));
+    await act(async () => finishCatalog({ items: [{ ...latest, summary: true, result: "" }] }));
+    expect(screen.getByRole("region", { name: "New agent" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this unsent main draft");
+    expect(screen.queryByRole("heading", { name: saved.objective })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: `Open agent: ${saved.objective}` }));
+    expect(await screen.findByText(latest.result)).toBeVisible();
+    agentSection("New");
+    expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this unsent main draft");
+  });
+
+  it("records a submitted Agent without replacing saved work selected while creation is pending", async () => {
+    const saved = task({ status: "completed", title: "Previously saved Agent", result: "Keep this saved report open." });
+    const created = task({ id: "new-agent", title: "New Agent saved in history", objective: "Prepare a new checklist", status: "queued" });
+    let finishCreate!: (value: AgentTask) => void;
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockImplementation(async (id) => id === saved.id ? saved : created);
+    const create = vi.spyOn(api, "createAgentTask").mockImplementation(() => new Promise((resolve) => { finishCreate = resolve; }));
+    render(<AgentsWorkspace />);
+    await screen.findByRole("heading", { name: saved.title });
+    agentSection("New");
+    fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: created.objective } });
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: `Open agent: ${saved.title}` }));
+    expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [created, saved] });
+    await act(async () => finishCreate(created));
+    expect(await screen.findByRole("button", { name: `Open agent: ${created.title}` })).toBeVisible();
+    expect(screen.getByRole("heading", { name: saved.title })).toBeVisible();
+    expect(screen.getByText(saved.result)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: created.title })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: `Open agent: ${created.title}` }));
+    expect(await screen.findByRole("heading", { name: created.title })).toBeVisible();
+    expect(create).toHaveBeenCalledOnce();
   });
 
   it("shows every running and past task with its saved status", async () => {
@@ -259,11 +335,12 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith("Make a checklist from this file.", expect.any(String), project.id, undefined, [selectedProjectFile.id]));
     await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Agent sections" })).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page"));
-    agentSection("New");
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue(""));
-    expect(screen.getByRole("checkbox", { name: "project-instructions.txt" })).not.toBeChecked();
     fireEvent.click(await screen.findByText("Input files · 1", { selector: "summary" }));
     expect(screen.getByText(/500 of 900 characters · Shortened/)).toBeVisible();
+    agentSection("New");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue(""));
+    fireEvent.click(screen.getByRole("button", { name: "Project files Optional" }));
+    expect(await screen.findByRole("checkbox", { name: "project-instructions.txt" })).not.toBeChecked();
   });
 
   it("keeps the objective and file selection after the server rejects unavailable saved text", async () => {
@@ -536,7 +613,8 @@ describe("AgentsWorkspace", () => {
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     render(<AgentsWorkspace />);
     expect(await screen.findByRole("note", { name: "Private agent" })).toBeVisible();
-    const { private_required: _privateRequired, ...legacy } = saved;
+    const legacy = { ...saved };
+    delete legacy.private_required;
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [{ ...legacy, revision: 3, summary: true }] });
     vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
@@ -779,7 +857,7 @@ describe("AgentsWorkspace", () => {
     const create = vi.spyOn(api, "createAgentTask");
     render(<AgentsWorkspace />);
     agentSection("New");
-    await screen.findByRole("heading", { name: saved.title });
+    await screen.findByRole("button", { name: `Open agent: ${saved.title}` });
     expect(feed).not.toHaveBeenCalled(); expect(api.getActivityUnreadCount).toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "My next unsaved agent objective" } });
     await openUpdates();
@@ -962,7 +1040,7 @@ describe("AgentsWorkspace", () => {
     expect(workflow).not.toContainElement(title);
     await waitFor(() => expect(workflow.scrollTop).toBe(0));
     expect(savedTask).toHaveFocus();
-    expect(workflow).not.toContainElement(screen.getByLabelText("Task objective"));
+    expect(within(workflow).queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
   });
 
   it("keeps mobile navigation in a focus-trapped drawer and shows actions in the selected workflow", async () => {
@@ -1001,25 +1079,44 @@ describe("AgentsWorkspace", () => {
     expect(within(workflow).getByRole("button", { name: "Pause" })).toBeVisible();
   });
 
-  it("keeps a failed mobile creation visible inside the controls drawer", async () => {
+  it("closes mobile navigation for New agent and keeps a failed creation visible in its main form", async () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
     vi.spyOn(api, "createAgentTask").mockRejectedValue(new Error("No local worker is available."));
     render(<AgentsWorkspace />);
     fireEvent.click(screen.getByRole("button", { name: "Agent controls" }));
-    const controls = within(screen.getByRole("dialog", { name: "Agents" }));
     agentSection("New");
-    fireEvent.change(controls.getByRole("textbox", { name: "Task objective" }), { target: { value: "Research public sources" } });
-    fireEvent.click(controls.getByRole("button", { name: "Start agent" }));
-    expect(await controls.findByRole("alert")).toHaveTextContent("No local worker is available.");
-    expect(screen.getByRole("dialog", { name: "Agents" })).toHaveAttribute("aria-modal", "true");
+    const composer = screen.getByRole("region", { name: "New agent" });
+    expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument();
+    const objective = within(composer).getByRole("textbox", { name: "Task objective" });
+    await waitFor(() => expect(objective).toHaveFocus());
+    fireEvent.change(objective, { target: { value: "Research public sources" } });
+    fireEvent.click(within(composer).getByRole("button", { name: "Start agent" }));
+    expect(await within(composer).findByRole("alert")).toHaveTextContent("No local worker is available.");
+    expect(objective).toHaveValue("Research public sources");
+    expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument();
   });
 
-  it("keeps mobile navigation open across Agents history, creation and Watches while preserving the objective", async () => {
+  it("opens a Project-prefilled main draft on mobile and closes the history drawer before focusing it", async () => {
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    const create = vi.spyOn(api, "createAgentTask");
+    const { rerender } = render(<AgentsWorkspace />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent controls" }));
+    expect(screen.getByRole("dialog", { name: "Agents" })).toBeVisible();
+    rerender(<AgentsWorkspace composerProjectRequest={{ project, serial: 1 }} />);
+    const composer = await screen.findByRole("region", { name: "New agent" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument());
+    expect(within(composer).getByRole("combobox", { name: "Project" })).toHaveValue(project.id);
+    await waitFor(() => expect(within(composer).getByRole("textbox", { name: "Task objective" })).toHaveFocus());
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps mobile history and Watch navigation available while New agent focuses its retained main draft", async () => {
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
     vi.spyOn(api, "listWatches").mockResolvedValue({ items: [] });
     render(<AgentsWorkspace />);
     fireEvent.click(screen.getByRole("button", { name: "Agent controls" }));
     agentSection("New");
+    expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "My compact-screen draft" } });
     agentSection("Watches");
     const watchDrawer = await screen.findByRole("dialog", { name: "Saved watches" });
@@ -1030,11 +1127,9 @@ describe("AgentsWorkspace", () => {
     expect(taskDrawer).toHaveAttribute("aria-modal", "true");
     expect(within(taskDrawer).getByRole("group", { name: "Filter agents" })).toBeVisible();
     agentSection("New");
-    expect(screen.getByRole("dialog", { name: "Agents" })).toBe(taskDrawer);
+    expect(screen.queryByRole("dialog", { name: "Agents" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("My compact-screen draft");
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Task objective" }), { key: "Escape" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Agent controls" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveFocus());
   });
 
   it("does not close Chat navigation when hidden Agents crosses its sidebar breakpoint", () => {
@@ -1103,11 +1198,12 @@ describe("AgentsWorkspace", () => {
     });
     render(<AgentsWorkspace />);
     agentSection("Agents");
-    const runAgain = await screen.findByRole("button", { name: "Run again" });
+    await screen.findByRole("button", { name: "Run again" });
     fireEvent.click(screen.getByRole("button", { name: "Finished" }));
     agentSection("New");
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep this next task draft" } });
-    fireEvent.click(runAgain);
+    fireEvent.click(screen.getByRole("button", { name: `Open agent: ${original.objective}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Run again" }));
     expect(await screen.findByRole("button", { name: "Pause" })).toBeEnabled();
     expect(action).toHaveBeenCalledExactlyOnceWith(original.id, "rerun", 7);
     expect(create).not.toHaveBeenCalled();
