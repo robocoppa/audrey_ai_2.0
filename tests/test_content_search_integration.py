@@ -209,6 +209,9 @@ async def test_pdf_search_opens_the_canonical_physical_page_and_revalidates_the_
             + "Field notes describe the specimens and sample boxes.\n" * 9
             + "The last clue is iridescent beryl.",
         ])
+        pdf_path.with_suffix(".summary.txt").write_text(
+            "Cinnabar cinnabar cinnabar. Generated overview of the document.", encoding="utf-8",
+        )
         plain_path = directory / "text-one.txt"
         plain_path.write_text("The plain text mentions pyrite.", encoding="utf-8")
         legacy_path = directory / "legacy.pdf"
@@ -238,7 +241,10 @@ async def test_pdf_search_opens_the_canonical_physical_page_and_revalidates_the_
         ) as client:
             result = await client.get("/api/search", params={"q": "cinnabar", "kind": "file"})
             assert result.status_code == 200, result.text
-            [hit] = result.json()["items"]
+            hit, summary = result.json()["items"]
+            assert hit["target"]["artifact"] == "text"
+            assert summary["target"]["artifact"] == "summary"
+            assert "location" not in summary
             # The first excerpt starts on page 1. Navigation uses the actual term on page 3.
             assert hit["excerpt"].startswith("Contents and project outline.")
             anchor = hit["offset"] + hit["highlights"][0]["start"]
@@ -287,8 +293,8 @@ async def test_pdf_search_opens_the_canonical_physical_page_and_revalidates_the_
             for query in ("summitbriefing", "pyrite", "glimmerstone"):
                 plain = await client.get("/api/search", params={"q": query, "kind": "file"})
                 assert plain.status_code == 200, plain.text
-                [other_hit] = plain.json()["items"]
-                assert "location" not in other_hit
+                plain_hits = plain.json()["items"]
+                assert plain_hits and all("location" not in other_hit for other_hit in plain_hits)
 
             _write_pdf(pdf_path, ["The revised copy moves cinnabar to page one."])
             stale = await client.get("/api/search/source", params=source_params)

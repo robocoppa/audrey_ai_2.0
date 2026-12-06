@@ -310,11 +310,28 @@ describe("SearchWorkspace", () => {
     const open = vi.fn();
     render(<SearchWorkspace onOpenResult={open} />);
     search();
-    fireEvent.click(await screen.findByRole("button", { name: "Open file: Trees.mp4" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open transcript: Trees.mp4" }));
     expect(screen.getByText("Saved text · original unavailable")).toBeVisible();
     expect(screen.getByText("Transcript")).toBeVisible();
     expect(screen.getByText("Private", { exact: true })).toBeVisible();
     expect(open).toHaveBeenCalledWith(item);
+  });
+
+  it("distinguishes a PDF page match from a generated summary for the same file", async () => {
+    const title = "Sample search.pdf";
+    const summary = result({ id: "summary", kind: "file", title, excerpt: "Page 3 refers to copper marigold.", target: { kind: "file", file_id: "fil_pdf", artifact: "summary" } });
+    const page = result({ id: "pdf-text", kind: "file", title, excerpt: "The phrase copper marigold is here.", target: { kind: "file", file_id: "fil_pdf", artifact: "text" }, location: { kind: "pdf_page", page: 3, offset: 112 } });
+    vi.mocked(api.searchContent).mockResolvedValue(response({ items: [summary, page] }));
+    const open = vi.fn();
+    render(<SearchWorkspace onOpenResult={open} />);
+    search("copper marigold");
+    const summaryAction = await screen.findByRole("button", { name: `Open summary: ${title}` });
+    const pageAction = screen.getByRole("button", { name: `Open PDF page 3 match: ${title}` });
+    expect(summaryAction).toHaveTextContent("Open summary");
+    expect(pageAction).toHaveTextContent("Open PDF page 3 match");
+    fireEvent.click(summaryAction);
+    fireEvent.click(pageAction);
+    expect(open.mock.calls).toEqual([[summary], [page]]);
   });
 
   it("labels generated summaries, visual notes, and saved agent reports", async () => {

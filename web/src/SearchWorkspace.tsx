@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   listProjects,
   searchContent,
+  searchPdfLocation,
   type AudreyProject,
   type SearchArchiveFilter,
   type SearchKind,
@@ -21,6 +22,12 @@ const KINDS: ReadonlyArray<{ value: SearchKind; label: string }> = [
   { value: "knowledge", label: "Knowledge" },
 ];
 const MAX_RESULTS = 200;
+const FILE_ARTIFACTS = {
+  text: { label: "Saved text", action: "Open saved text" },
+  transcript: { label: "Transcript", action: "Open transcript" },
+  visual: { label: "Generated visual notes", action: "Open visual notes" },
+  summary: { label: "Generated summary", action: "Open summary" },
+};
 
 interface SearchRequest {
   query: string;
@@ -252,24 +259,32 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
         {!request ? <div className="search-welcome"><span aria-hidden="true">⌕</span><h2>Your work, easier to find</h2><p>Search the contents of saved messages, file text, and agent reports.</p></div> : null}
         {response && !results.length && !loading && !error ? <p className="search-state">No matches found. Try fewer words or broader filters.</p> : null}
         {results.length ? <ul className="search-result-list">
-          {results.map((result) => <li key={result.id}>
-            <article className="search-result-card">
-              <div className="search-result-meta">
-                <span className={`search-source-badge search-source-${result.kind}`}>{result.kind === "message" ? "Chat" : result.kind === "file" ? "File" : result.kind === "knowledge" ? "Knowledge" : "Agent"}</span>
-                {result.match_kind === "semantic" ? <span>Related match</span> : null}
-                {result.private_required ? <span className="search-private">Private</span> : null}
-                {result.target.kind === "file" ? <span>{artifactLabel(result.target.artifact)}</span> : null}
-                {result.kind === "agent" ? <span>Generated report</span> : null}
-                {result.target.kind === "knowledge" && "stale" in result.target && result.target.stale ? <span>Source needs review</span> : null}
-                {result.target.kind === "agent" && result.target.step_id ? <span>Saved {result.target.step_id}</span> : null}
-                {result.availability === "text_only" ? <span>Saved text · original unavailable</span> : null}
-                <time dateTime={result.updated_at}>{timestamp(result.updated_at)}</time>
-              </div>
-              <h3>{result.title || "Untitled"}</h3>
-              <p className="search-excerpt">{result.match_kind === "semantic" ? result.excerpt : <HighlightedExcerpt text={result.excerpt} ranges={result.highlights} />}</p>
-              <button type="button" className="search-open" onClick={() => onOpenResult(result)} aria-label={`Open ${result.kind === "message" ? "chat" : result.kind}: ${result.title || "Untitled"}`}>Open {result.kind === "message" ? "message" : result.kind === "file" ? "saved text" : result.kind === "knowledge" ? "knowledge" : "agent"}<span aria-hidden="true"> ↗</span></button>
-            </article>
-          </li>)}
+          {results.map((result) => {
+            const title = result.title || "Untitled";
+            const artifact = result.target.kind === "file" ? FILE_ARTIFACTS[result.target.artifact] : undefined;
+            const pdfLocation = searchPdfLocation(result);
+            const fileAction = pdfLocation ? `Open PDF page ${pdfLocation.page} match` : artifact?.action;
+            const action = fileAction ?? `Open ${result.kind === "message" ? "message" : result.kind}`;
+            const actionLabel = fileAction ?? `Open ${result.kind === "message" ? "chat" : result.kind}`;
+            return <li key={result.id}>
+              <article className="search-result-card">
+                <div className="search-result-meta">
+                  <span className={`search-source-badge search-source-${result.kind}`}>{result.kind === "message" ? "Chat" : result.kind === "file" ? "File" : result.kind === "knowledge" ? "Knowledge" : "Agent"}</span>
+                  {result.match_kind === "semantic" ? <span>Related match</span> : null}
+                  {result.private_required ? <span className="search-private">Private</span> : null}
+                  {artifact ? <span>{artifact.label}</span> : null}
+                  {result.kind === "agent" ? <span>Generated report</span> : null}
+                  {result.target.kind === "knowledge" && "stale" in result.target && result.target.stale ? <span>Source needs review</span> : null}
+                  {result.target.kind === "agent" && result.target.step_id ? <span>Saved {result.target.step_id}</span> : null}
+                  {result.availability === "text_only" ? <span>Saved text · original unavailable</span> : null}
+                  <time dateTime={result.updated_at}>{timestamp(result.updated_at)}</time>
+                </div>
+                <h3>{title}</h3>
+                <p className="search-excerpt">{result.match_kind === "semantic" ? result.excerpt : <HighlightedExcerpt text={result.excerpt} ranges={result.highlights} />}</p>
+                <button type="button" className="search-open" onClick={() => onOpenResult(result)} aria-label={`${actionLabel}: ${title}`}>{action}<span aria-hidden="true"> ↗</span></button>
+              </article>
+            </li>;
+          })}
         </ul> : null}
         {response?.next_cursor && !atLimit ? <div className="search-pagination"><button type="button" className="search-secondary" disabled={loading} onClick={() => { if (request) begin(request.query, { ...request.options, cursor: response.next_cursor! }, true); }}>Load more results</button></div> : null}
         {atLimit && response?.next_cursor ? <p className="search-state">Showing the first {MAX_RESULTS} matches. Narrow your query or filters to find more.</p> : null}
@@ -295,10 +310,6 @@ function HighlightedExcerpt({ text, ranges }: { text: string; ranges: SearchResu
     return [before, <mark key={`${start}:${end}`}>{characters.slice(start, end).join("")}</mark>];
   });
   return <>{parts}{characters.slice(offset).join("")}</>;
-}
-
-function artifactLabel(artifact: "text" | "transcript" | "visual" | "summary") {
-  return artifact === "transcript" ? "Transcript" : artifact === "visual" ? "Generated visual notes" : artifact === "summary" ? "Generated summary" : "Saved text";
 }
 
 function timestamp(value: string) {

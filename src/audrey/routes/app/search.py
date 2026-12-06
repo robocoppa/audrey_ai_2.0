@@ -83,6 +83,21 @@ def _pdf_location(document: SearchDocument, start: int, end: int) -> dict:
     return {}
 
 
+def _prefer_pdf_page_matches(items: list[dict]) -> None:
+    """Order a located PDF match ahead of its own generated summary on this page."""
+    earlier_summaries: dict[str, int] = {}
+    for index, item in enumerate(items):
+        target = item["target"]
+        file_id = target.get("file_id")
+        if target.get("kind") != "file" or not file_id:
+            continue
+        if target.get("artifact") == "summary":
+            earlier_summaries[file_id] = index
+        elif item.get("location", {}).get("kind") == "pdf_page" and file_id in earlier_summaries:
+            summary_index = earlier_summaries.pop(file_id)
+            items[summary_index], items[index] = item, items[summary_index]
+
+
 def _coverage_warnings(scan, kind, project_id, archived, since, until) -> list[str]:
     counts = Counter()
     for issue in scan.coverage.values():
@@ -257,6 +272,7 @@ async def search_content(
                         if key not in {"owner_id", "body_hash", "archived"}
                     }
                 )
+            _prefer_pdf_page_matches(items)
             for passage in related:
                 document = passage.document
                 if not service.reader.is_current(document):

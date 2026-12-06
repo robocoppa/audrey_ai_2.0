@@ -172,7 +172,7 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
       <section className={`search-source-dialog${inline ? " search-source-inline" : ""}`} role={inline ? undefined : "dialog"} aria-modal={inline ? undefined : true} aria-labelledby={titleId} ref={dialogRef}>
         <header>
           <div>
-            <span>Saved source · {result.kind === "message" ? "Chat message" : result.kind === "file" ? "File text" : result.kind === "knowledge" ? "Project knowledge" : "Agent work"}</span>
+            <span>Saved source · {result.kind === "message" ? "Chat message" : result.kind === "file" ? "File" : result.kind === "knowledge" ? "Project knowledge" : "Agent work"}</span>
             <h2 id={titleId}>{source?.title || result.title || "Untitled"}</h2>
           </div>
           <button type="button" ref={closeRef} onClick={() => close.current()} aria-label={inline ? "Back to search results" : "Close saved source"}>{inline ? "←" : "×"}</button>

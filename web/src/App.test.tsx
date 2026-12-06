@@ -346,7 +346,8 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Search" }));
     fireEvent.change(screen.getByRole("searchbox", { name: "Search your content" }), { target: { value: "local" } });
     fireEvent.submit(screen.getByRole("search"));
-    fireEvent.click(await screen.findByRole("button", { name: `Open ${kind === "message" ? "chat" : kind}: Matching work` }));
+    const resultAction = pdf ? "Open PDF page 2 match" : kind === "file" ? "Open saved text" : `Open ${kind === "message" ? "chat" : kind}`;
+    fireEvent.click(await screen.findByRole("button", { name: `${resultAction}: Matching work` }));
     const label = pdf ? "Open PDF page 3" : kind === "message" ? "Open conversation" : kind === "knowledge" ? "Open Project" : `Open ${kind}`;
     fireEvent.click(await screen.findByRole("button", { name: label }));
     if (kind === "message") expect(await screen.findByText("Opened conversation saved-chat at saved-message")).toBeVisible();
