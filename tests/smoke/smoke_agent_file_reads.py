@@ -269,13 +269,13 @@ async def execute(s):
 
     async def provider(request):
         if request.url.path == "/api/tags":
-            return r.httpx.Response(200, json={"models": [{"name": "qwen3.8:latest", "digest": "a" * 64}]})
+            return r.httpx.Response(200, json={"models": [{"name": "qwen4:latest", "digest": "a" * 64}]})
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {
                 "general.architecture": "qwen3", "general.parameter_count": 27000000000}})
         require(request.url.path == "/api/chat" and len(requests) < 7, "An unexpected local model operation was dispatched.")
         payload = json.loads(request.content)
-        require(payload["model"] == "qwen3.8:latest", "A selected-file read used an unverified or nonlocal model.")
+        require(payload["model"] == "qwen4:latest", "A selected-file read used an unverified or nonlocal model.")
         require(unselected.text not in json.dumps(payload), "An unselected file reached the model.")
         index = len(requests)
         requests.append(payload)
@@ -397,7 +397,7 @@ async def selected_owner_private_and_scope_fences(s):
     result = await s.r.dispatch_one(s.client, registry, {"function": {"name": "read_selected_file",
         "arguments": {"file_id": chosen.id}}}, max_result_chars=6000, timeout_s=2, user_id=s.owner.storage_namespace)
     require(result.is_error and chosen.text not in result.content, "A reader without an Agent scope returned source text or used HTTP.")
-    policy = s.r.ProcessingPolicy(local_models={"qwen3.8:latest": "a" * 64}, ollama_base_url="http://mock-local.invalid")
+    policy = s.r.ProcessingPolicy(local_models={"qwen4:latest": "a" * 64}, ollama_base_url="http://mock-local.invalid")
     with s.r.processing_scope(policy):
         await denied(s, lambda: read(s, task, {"file_id": chosen.id}))
 

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from audrey.auth import require_scope
 from audrey.content_search import (
+    MAX_SOURCE_CHARS,
     ContentSearchError,
     ContentSearchQueryError,
     SearchDocument,
@@ -71,6 +72,15 @@ def _updated_date(value: str) -> date | None:
         return timestamp.replace(tzinfo=timestamp.tzinfo or UTC).astimezone(UTC).date()
     except (ValueError, TypeError):
         return None
+
+
+def _pdf_location(document: SearchDocument, start: int, end: int) -> dict:
+    """Return a page only when the entire evidence range belongs to that page."""
+    if document.availability == "available" and start < end:
+        for span in document.pdf_pages:
+            if span.start <= start < end <= span.end:
+                return {"location": {"kind": "pdf_page", "page": span.page, "offset": start}}
+    return {}
 
 
 def _coverage_warnings(scan, kind, project_id, archived, since, until) -> list[str]:
@@ -228,6 +238,13 @@ async def search_content(
                 if not service.reader.is_current(document):
                     stale = True
                     continue
+                location = {}
+                if candidate["highlights"]:
+                    first = candidate["highlights"][0]
+                    location = _pdf_location(
+                        document, candidate["offset"] + first["start"],
+                        candidate["offset"] + first["end"],
+                    )
                 items.append(
                     {
                         key: value
@@ -235,6 +252,7 @@ async def search_content(
                             **candidate,
                             "id": document.source_id,
                             "revision": str(document.revision),
+                            **location,
                         }.items()
                         if key not in {"owner_id", "body_hash", "archived"}
                     }
@@ -244,6 +262,7 @@ async def search_content(
                 if not service.reader.is_current(document):
                     stale = True
                     continue
+                excerpt = passage.text
                 items.append({
                     "id": document.source_id,
                     "source_id": document.source_id,
@@ -255,10 +274,11 @@ async def search_content(
                     "target": document.target,
                     "availability": document.availability,
                     "private_required": False,
-                    "excerpt": passage.text,
+                    "excerpt": excerpt,
                     "offset": passage.offset,
                     "highlights": [],
                     "match_kind": "semantic",
+                    **_pdf_location(document, passage.offset, passage.offset + len(excerpt)),
                 })
             next_offset = offset + scanned
             more = (
@@ -302,7 +322,8 @@ async def open_search_source(
     response: Response,
     source_id: str = Query(min_length=1, max_length=256),
     revision: str = Query(min_length=1, max_length=256),
-    offset: int = Query(default=0, ge=0, le=500_000),
+    offset: int = Query(default=0, ge=0, le=MAX_SOURCE_CHARS),
+    location_offset: int | None = Query(default=None, ge=0, lt=MAX_SOURCE_CHARS),
     principal: Principal = Depends(_access),
 ):
     response.headers["Cache-Control"] = "private, no-store"
@@ -338,4 +359,6 @@ async def open_search_source(
             "target": document.target,
             "availability": document.availability,
             "private_required": document.private_required,
+            **(_pdf_location(document, location_offset, location_offset + 1)
+               if location_offset is not None else {}),
         }

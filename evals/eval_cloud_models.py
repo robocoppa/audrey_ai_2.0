@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 import time
 import traceback
 from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
+from statistics import median
 
 import httpx
 from eval_compare import build_table
@@ -33,23 +35,66 @@ BASELINES = (
     "minimax-m3.1-flash:cloud",
 )
 MODELS = CANDIDATES + BASELINES
+QWEN4_PRESET = "qwen4-performance"
+QWEN4_MODELS = (
+    "qwen4:latest",
+    "qwen3.8:latest",
+    "muse-glimmer:latest",
+    "kimi-k3.1-pro:cloud",
+    "deepseek-v4-pro:cloud",
+    "glm-5.3:cloud",
+    "minimax-m3.1-flash:cloud",
+    "hy4:cloud",
+)
+QWEN4_CASES = frozenset({
+    "code-hard-tokenizer",
+    "code-word-frequency",
+    "reasoning-markup-discount",
+    "reasoning-decimal-compare",
+    "ground-fact-present",
+    "ground-fact-absent",
+    "writing-eli5-rewrite",
+    "synth-conflicting-drafts",
+})
+_TAG_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+_MODEL_TAG = re.compile(rf"{_TAG_PART}(?:/{_TAG_PART})*(?::{_TAG_PART})?")
+_MAX_MODELS = 12
+_MAX_BENCHMARK_REQUESTS = 1024
+_WARMUP_PROMPT = "Reply with only the word ready."
+_NATIVE_DURATIONS = {
+    "load_duration": "load_s",
+    "prompt_eval_duration": "prompt_eval_s",
+    "eval_duration": "eval_s",
+    "total_duration": "provider_total_s",
+}
 
 
-def inventory(client: httpx.Client) -> dict[str, str]:
+def _selected_models(override: str | None, *, benchmark: bool) -> tuple[str, ...]:
+    if override is None:
+        return QWEN4_MODELS if benchmark else MODELS
+    tags = tuple(tag.strip() for tag in override.split(","))
+    if len(tags) > _MAX_MODELS or any(len(tag) > 128 or not _MODEL_TAG.fullmatch(tag) for tag in tags):
+        raise ValueError(f"--models requires a list of at most {_MAX_MODELS} valid Ollama tags")
+    if len(tags) != len(set(tags)):
+        raise ValueError("--models must not contain duplicate tags")
+    return tags
+
+
+def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS) -> dict[str, str]:
     response = client.get("/api/tags", timeout=10)
     response.raise_for_status()
     tags = {entry["name"]: entry.get("digest") or "" for entry in response.json()["models"]}
-    missing = [tag for tag in MODELS if tag not in tags]
+    missing = [tag for tag in models if tag not in tags]
     if missing:
         raise ValueError(f"missing Ollama tags: {', '.join(missing)}")
-    return {tag: tags[tag] for tag in MODELS}
+    return {tag: tags[tag] for tag in models}
 
 
 def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
     """Record visible content and native stream termination without retaining thinking."""
     body = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": True}
     timing = StreamTiming()
-    tokens: dict = {}
+    native: dict = {}
     parts: list[str] = []
     error = ""
     start = time.monotonic()
@@ -72,10 +117,14 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
                     parts.append(content)
                 if frame.get("done") is True:
                     timing.done_reason = frame.get("done_reason") or ""
-                    tokens = {
+                    native = {
                         "prompt_tokens": frame.get("prompt_eval_count"),
                         "output_tokens": frame.get("eval_count"),
                     }
+                    for reported, field in _NATIVE_DURATIONS.items():
+                        value = frame.get(reported)
+                        if type(value) in (int, float) and 0 <= value <= (1 << 63) - 1:
+                            native[field] = value / 1_000_000_000
                     break
             else:
                 error = "Ollama stream ended before its done frame"
@@ -84,32 +133,55 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
     except (httpx.RequestError, ValueError, TypeError, AttributeError) as exc:
         error = f"Ollama stream {type(exc).__name__}: {str(exc)[:240]}"
     timing.total_s = time.monotonic() - start
-    return {"answer": "".join(parts), "error": error, "timing": asdict(timing), **tokens}
+    return {"answer": "".join(parts), "error": error, "timing": asdict(timing), **native}
 
 
 def collect(args: argparse.Namespace) -> int:
-    if args.repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
+    benchmark = args.preset == QWEN4_PRESET
+    repeat = args.repeat if args.repeat is not None else (3 if benchmark else 1)
+    if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--repeat must be positive and --timeout must be positive and finite")
+    models = _selected_models(args.models, benchmark=benchmark)
     cases = json.loads(SUITE.read_text())
-    filter_text = args.only.lower()
-    cases = [case for case in cases if filter_text in case["name"].lower()]
+    if benchmark and not args.full and not args.only:
+        cases = [case for case in cases if case["name"] in QWEN4_CASES]
+        if {case["name"] for case in cases} != QWEN4_CASES:
+            raise ValueError("the compact benchmark suite is missing required cases")
+    if args.only:
+        filter_text = args.only.lower()
+        cases = [case for case in cases if filter_text in case["name"].lower()]
     if not cases:
         raise ValueError(f"no cases match --only {args.only!r}")
-    cases = _expand_repeats(cases, args.repeat)
-    requests = _expand_sweep(cases, MODELS)
+    if benchmark and (len(cases) * len(models) * repeat + len(models)) > _MAX_BENCHMARK_REQUESTS:
+        raise ValueError(f"benchmark exceeds {_MAX_BENCHMARK_REQUESTS} requests; narrow the cases, models or repeats")
+    cases = _expand_repeats(cases, repeat)
+    requests = _expand_sweep(cases, list(models))
     with httpx.Client(base_url=args.ollama_url, timeout=args.timeout, trust_env=False) as client:
-        tags = inventory(client)
+        tags = inventory(client, models)
         for tag, digest in tags.items():
             print(f">> {tag} ({digest or 'no digest reported'})")
-        print(f">> inventory OK · {len(requests)} planned requests · provider defaults", flush=True)
+        warmups = f" · {len(models)} additional priming requests" if benchmark else ""
+        print(f">> inventory OK · {len(requests)} planned requests{warmups} · provider defaults", flush=True)
         if args.check:
             return 0
         # Flush each response so an interrupted collection still leaves the raw evidence.
         with args.capture.open("x") as out:
-            out.write(json.dumps({"cases": cases, "tags": tags}) + "\n")
+            manifest = {"cases": cases, "tags": tags}
+            if benchmark:
+                manifest.update(preset=QWEN4_PRESET, warmups=True)
+            out.write(json.dumps(manifest) + "\n")
+            out.flush()
+            previous_model = None
             for case in requests:
+                model = case["model"]
+                if benchmark and model != previous_model:
+                    print(f"priming: {model}…", file=sys.stderr)
+                    response = fetch(client, model, _WARMUP_PROMPT)
+                    out.write(json.dumps({"model": model, "warmup": True, **response}) + "\n")
+                    out.flush()
+                previous_model = model
                 print(f"running: {case['name']}…", file=sys.stderr)
-                response = fetch(client, case["model"], case["prompt"])
+                response = fetch(client, model, case["prompt"])
                 out.write(json.dumps({"name": case["name"], **response}) + "\n")
                 out.flush()
     return 0
@@ -150,16 +222,140 @@ def comparison(records: list[dict], tags: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def _sample(value: object) -> float | None:
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return None
+
+
+def _rate(row: dict, count_key: str, duration_key: str) -> float | None:
+    telemetry = row["ollama"]
+    count = _sample(telemetry.get(count_key))
+    duration = _sample(telemetry.get(duration_key))
+    return count / duration if count and duration else None
+
+
+def _distribution(samples: list[float | None]) -> str:
+    values = sorted(sample for sample in samples if sample is not None)
+    if not values:
+        return "— (n=0)"
+    p95 = values[math.ceil(0.95 * len(values)) - 1]
+    return f"{median(values):.2f} / {p95:.2f} (n={len(values)})"
+
+
+def _shown_seconds(value: object) -> str:
+    seconds = _sample(value)
+    return f"{seconds:.2f}" if seconds is not None else "—"
+
+
+def performance_comparison(records: list[dict], tags: dict[str, str], warmups: dict[str, dict]) -> str:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for row in records:
+        groups[row["model"]].append(row)
+
+    lines = [
+        "# Qwen 4 and model baselines performance",
+        "",
+        "Every model received the same text cases and used its Ollama defaults. "
+        "Requests ran sequentially in model order. Each model's first request is shown separately.",
+        "",
+        "| Model | Location by tag | Cases passed / measured | Completed streams | Stream errors | "
+        "Truncated answers | Python cases passed / checked | Ollama tag digest |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
+    ]
+    latency_rows = []
+    first_rows = []
+    for model, rows in groups.items():
+        completed = [row for row in rows if not row["error"]]
+        backend = "Cloud" if model.endswith(":cloud") or model.endswith("-cloud") else "Local"
+        code = [
+            row["checks"]["code_runs"] for row in completed if row["checks"].get("code_runs") is not None
+        ]
+        assertions = f"{sum(code)}/{len(code)}" if code else "—"
+        passed = sum(row["ok"] for row in rows)
+        truncated = sum(row["checks"].get("not_truncated") is False for row in completed)
+        lines.append(f"| `{model}` | {backend} | {passed}/{len(rows)} | {len(completed)} | "
+                     f"{len(rows) - len(completed)} | {truncated} | {assertions} | `{tags[model] or 'unavailable'}` |")
+
+        first_text = _distribution([_sample(row["ttft_s"]) for row in completed])
+        wall = _distribution([_sample(row["total_s"]) for row in completed])
+        prefill = _distribution([_rate(row, "prompt_tokens", "prompt_eval_s") for row in completed])
+        generation = _distribution([_rate(row, "output_tokens", "eval_s") for row in completed])
+        latency_rows.append(f"| `{model}` | {first_text} | {wall} | {prefill} | {generation} |")
+
+        first = warmups[model]
+        timing = first["timing"]
+        status = "Stream error" if first["error"] else "Completed"
+        first_rows.append(
+            f"| `{model}` | {status} | {_shown_seconds(timing.get('ttft_s'))} | "
+            f"{_shown_seconds(timing.get('total_s'))} | {_shown_seconds(first.get('load_s'))} |"
+        )
+
+    lines += [
+        "",
+        "## Measured requests",
+        "",
+        "Cells show p50 (median), nearest-rank p95 and sample count. Latencies use completed streams. "
+        "First visible text may arrive after a reasoning delay. End-to-end wall time includes the "
+        "provider and network on cloud calls. Stream errors are counted in the results above.",
+        "",
+        "Native rates use matching positive token counts and Ollama durations. Generation counts can "
+        "include reasoning tokens. A cell with n=0 had no usable samples.",
+        "",
+        "| Model | First visible text (s) | Total (s) | Prompt (tokens/s) | Generation (tokens/s) |",
+        "|---|---:|---:|---:|---:|",
+        *latency_rows,
+        "",
+        "## First request per model",
+        "",
+        "The warm-up is excluded from measured timings and quality scores. Ollama can start with the "
+        "model already loaded and can evict it during the run. The reported load times reflect these "
+        "specific first requests.",
+        "",
+        "| Model | Outcome | First visible text (s) | Total (s) | Reported load (s) |",
+        "|---|---|---:|---:|---:|",
+        *first_rows,
+        "",
+        "The case matrix includes stream failures and their observed durations. The paired answers "
+        "show the evidence and writing that the automated checks only partly assess.",
+        "",
+        build_table(records),
+    ]
+    return "\n".join(lines)
+
+
+def _match_capture(cases: list[dict], replies: list[dict], *, performance: bool) -> tuple[list[dict], dict[str, dict]]:
+    expected: list[tuple[str, str]] = []
+    seen_models: set[str] = set()
+    for case in cases:
+        model = case["model"]
+        if performance and model not in seen_models:
+            expected.append(("warmup", model))
+            seen_models.add(model)
+        expected.append(("case", case["name"]))
+    actual = [
+        ("warmup", reply.get("model")) if reply.get("warmup") is True else ("case", reply.get("name"))
+        for reply in replies
+    ]
+    if actual != expected:
+        raise ValueError("capture is incomplete or does not match the run manifest")
+    measured = [reply for reply in replies if reply.get("warmup") is not True]
+    warmups = {reply["model"]: reply for reply in replies if reply.get("warmup") is True}
+    return measured, warmups
+
+
 def score(args: argparse.Namespace) -> int:
     with args.capture.open() as capture:
         manifest = json.loads(capture.readline())
         replies = [json.loads(line) for line in capture]
     tags = manifest["tags"]
     cases = _expand_sweep(manifest["cases"], list(tags))
-    if [case["name"] for case in cases] != [reply["name"] for reply in replies]:
-        raise ValueError("capture is incomplete or does not match the run manifest")
+    performance = manifest.get("preset") == QWEN4_PRESET
+    if performance and manifest.get("warmups") is not True:
+        raise ValueError("performance capture manifest is missing the warm-up policy")
+    measured, warmups = _match_capture(cases, replies, performance=performance)
     results = []
-    for case, reply in zip(cases, replies, strict=True):
+    for case, reply in zip(cases, measured, strict=True):
         timing = StreamTiming(**reply["timing"])
         result = evaluate_case(
             case, case["model"], reply["answer"], [], reply["error"], timing, direct_ollama=True,
@@ -170,11 +366,18 @@ def score(args: argparse.Namespace) -> int:
             "prompt_tokens": reply.get("prompt_tokens"),
             "output_tokens": reply.get("output_tokens"),
         }
+        if performance:
+            result.ollama.update({
+                field: reply.get(field) for field in ("load_s", "prompt_eval_s", "eval_s", "provider_total_s")
+            })
         results.append(result)
-    render(results, show_answers=False, verbose=False, title="Audrey cloud model bake-off")
+    title = "Audrey Qwen 4 performance benchmark" if performance else "Audrey cloud model bake-off"
+    render(results, show_answers=False, verbose=False, title=title)
     save_results(results, args.answers)
     save_json(results, args.results)
-    args.compare.write_text(comparison(json.loads(args.results.read_text()), tags))
+    records = json.loads(args.results.read_text())
+    report = performance_comparison(records, tags, warmups) if performance else comparison(records, tags)
+    args.compare.write_text(report)
     return 0 if all(result.ok for result in results) else 1
 
 
@@ -184,8 +387,11 @@ def main() -> int:
     collector = commands.add_parser("collect")
     collector.add_argument("--ollama-url", default="http://ollama:11434")
     collector.add_argument("--capture", type=Path, required=True)
+    collector.add_argument("--preset", choices=("cloud-bakeoff", QWEN4_PRESET), default="cloud-bakeoff")
+    collector.add_argument("--models", help="comma-separated installed Ollama tags")
+    collector.add_argument("--full", action="store_true", help="use all cases for the Qwen 4 performance preset")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, default=1)
+    collector.add_argument("--repeat", type=int, help="passes per model (default: 3 for Qwen 4 performance, 1 for cloud bake-off)")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")
@@ -196,7 +402,8 @@ def main() -> int:
         try:
             return collect(args)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            print(f"error: cloud bake-off collection: {exc}", file=sys.stderr)
+            label = "Qwen 4 benchmark" if args.preset == QWEN4_PRESET else "cloud bake-off"
+            print(f"error: {label} collection: {exc}", file=sys.stderr)
             return 2
     return score(args)
 

@@ -242,13 +242,13 @@ async def local_execution_uses_selected_text_only(s):
 
     async def provider(request):
         if request.url.path == "/api/tags":
-            return r.httpx.Response(200, json={"models": [{"name": "qwen3.8:latest", "model": "qwen3.8:latest", "digest": "a" * 64}]})
+            return r.httpx.Response(200, json={"models": [{"name": "qwen4:latest", "model": "qwen4:latest", "digest": "a" * 64}]})
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {
                 "general.architecture": "qwen3", "general.parameter_count": 27000000000}})
         require(request.url.path == "/api/chat" and len(requests) < len(replies), "An unexpected model operation was dispatched.")
         payload = json.loads(request.content)
-        require(payload["model"] == "qwen3.8:latest", "Selected files were not processed with verified local Qwen.")
+        require(payload["model"] == "qwen4:latest", "Selected files were not processed with verified local Qwen.")
         index = len(requests)
         serialized = json.dumps(payload["messages"])
         require(unselected.text not in serialized, "A local model received unselected Project file text.")

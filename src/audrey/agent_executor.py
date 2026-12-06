@@ -1,4 +1,4 @@
-"""Saved task agents use verified local qwen3.8 for every model step."""
+"""Saved task agents use a verified local model for every model step."""
 
 from __future__ import annotations
 
@@ -517,7 +517,7 @@ def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool, private: 
 class AgentSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool = True
-    model: Literal["qwen3.8:latest"] = "qwen3.8:latest"
+    model: Literal["qwen4:latest"] = "qwen4:latest"
     poll_seconds: float = Field(default=2.0, gt=0, le=60)
     lease_seconds: int = Field(default=60, ge=2, le=300)
     max_attempts: int = Field(default=6, ge=1, le=20, description="Worker claims per explicitly started run.")
@@ -581,7 +581,7 @@ async def _verify_local(client, model, endpoint, policy=None, *, private=False):
                 row for row in installed if row.get("name") == model or row.get("model") == model
             ]
             if len(matches) != 1:
-                raise AgentDispatchStoppedError("Local qwen3.8 is not installed.")
+                raise AgentDispatchStoppedError(f"Local {model} is not installed.")
             policy = ProcessingPolicy(
                 local_models={model: matches[0].get("digest")}, ollama_base_url=endpoint,
                 allowed_tools=_PRIVATE_AGENT_TOOLS if private else frozenset(),
@@ -594,7 +594,7 @@ async def _verify_local(client, model, endpoint, policy=None, *, private=False):
         return policy
     except (OllamaError, ProcessingPolicyError, TypeError, AttributeError):
         raise AgentDispatchStoppedError(
-            "Local qwen3.8 could not be verified. Cloud fallback is disabled."
+            f"Local {model} could not be verified. Cloud fallback is disabled."
         ) from None
 
 
@@ -655,7 +655,7 @@ class _LocalOnlyClient:
     async def chat(self, *, model, **kwargs):
         self._require_active()
         if model != self.model:
-            raise AgentDispatchStoppedError("Agents may only use local qwen3.8.")
+            raise AgentDispatchStoppedError(f"Agents may only use local {self.model}.")
         call = self._Call()
         token = self._call.set(call)
         try:

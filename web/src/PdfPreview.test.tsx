@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { PdfPreviewContent, type PdfPreviewMetadata } from "./PdfPreview";
@@ -24,7 +25,21 @@ it("loads protected metadata and displays a PDF raster page without a download o
   expect(screen.getByRole("button", { name: "Previous PDF page" })).toBeDisabled();
 });
 
-it("reuses metadata, clears the old image on navigation, supports direct page choice and bounded zoom", () => {
+it.each([0, -1, 1.5, 4, 2001])("uses page 1 when the requested initial page %s is invalid", (initialPdfPage) => {
+  render(<PdfPreviewContent fileId="file_pdf" metadata={metadata} initialPdfPage={initialPdfPage} />);
+  expect(screen.getByRole("spinbutton", { name: "PDF page number" })).toHaveValue(1);
+  expect(pageImage()).toHaveAttribute("src", "/api/files/file_pdf/preview/pages/1");
+});
+
+it("keeps the linked page image after Strict Mode replays mount effects", async () => {
+  render(<StrictMode><PdfPreviewContent fileId="file_pdf" metadata={metadata} initialPdfPage={3} /></StrictMode>);
+  await Promise.resolve();
+  expect(pageImage()).toHaveAttribute("src", "/api/files/file_pdf/preview/pages/3");
+  fireEvent.load(pageImage());
+  expect(screen.getByText("Page 3 of 3")).toBeVisible();
+});
+
+it("reuses metadata, clears the old image on navigation, supports direct page choice and bounded zoom", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   render(<PdfPreviewContent fileId="file_pdf" metadata={metadata} />);
@@ -36,7 +51,7 @@ it("reuses metadata, clears the old image on navigation, supports direct page ch
   expect(fetch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Next PDF page" }));
   expect(first).not.toBeInTheDocument();
-  expect(first).not.toHaveAttribute("src");
+  await waitFor(() => expect(first).not.toHaveAttribute("src"));
   expect(pageImage()).toHaveAttribute("src", "/api/files/file_pdf/preview/pages/2");
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(screen.getByText("Loading page 2…")).toBeVisible();
@@ -97,7 +112,7 @@ it("removes a loaded page immediately when another file is selected", async () =
   fireEvent.load(previous);
   rerender(<PdfPreviewContent fileId="second_pdf" />);
   expect(previous).not.toBeInTheDocument();
-  expect(previous).not.toHaveAttribute("src");
+  await waitFor(() => expect(previous).not.toHaveAttribute("src"));
   expect(await screen.findByText("Loading PDF preview…")).toBeVisible();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });

@@ -15,8 +15,7 @@ router:
   # both the graph and streaming paths, so `FairLocalGate` — which serialises
   # deep workers in-process — never sees the router call. Under
   # GPU_CONCURRENCY=1 a large local router does not QUEUE behind the deep
-  # worker, it EVICTS it. That rules out the big general model (qwen3.8 is
-  # 17 GB) however good it would be at the classification itself.
+  # worker, it EVICTS it. Keep the general model out of this hot-path slot.
   # ▶ Before changing this: `scripts/probes/router_probe.py` measures parse rate,
   # accuracy, latency AND the confidence distribution on a candidate.
   # ⚠️ Confidence matters as much as accuracy here — the escalation trigger is
@@ -39,8 +38,8 @@ router:
   #
   # ⚠️ The accuracy drop is the CHEAP kind, which is why it is accepted. The
   # case no_thinking loses ("draft a polite email" → code) routes `general` and
-  # `code`, and BOTH fast-path pools lead with `qwen3.8:latest` — the same
-  # model answers either way. The expensive misroute (a DB question → reasoning)
+  # `code`, and both fast-path pools share a lead model. The expensive misroute
+  # (a DB question → reasoning)
   # happens in EVERY arm, thinking or not, so thinking never bought it.
   #
   # ⚠️⚠️ And that expensive one is worth knowing generally: **`reasoning` is
@@ -87,7 +86,7 @@ content_search:
 # Limits persist with each task; retries and resume retain consumed allowance.
 agent_tasks:
   enabled: true
-  model: "qwen3.8:latest"
+  model: "qwen4:latest"
   poll_seconds: 2.0
   lease_seconds: 60
   # Worker claims per run; Run again renews this cap, retaining lifetime usage.
@@ -136,7 +135,7 @@ model_registry:
     # ⚠️ `devstral-small-2:latest` briefly replaced them here and is ALSO not on
     # the box — the same mistake twice in one day, because `pull-models.sh` was
     # read as proof of what is installed. It is not. `ollama list` is.
-    - { name: "qwen3.8:latest",           priority: 100, location: local }
+    - { name: "qwen4:latest",           priority: 100, location: local }
     - { name: "kimi-k2.7-code:cloud",     priority:  92, location: cloud }
     # ⚠️ 2026-08-29: `glm-5.3:cloud` REPLACES `glm-5.2:cloud` at the same
     # priority in every role glm held. `ollama list` on the box confirms 5.3 is
@@ -145,7 +144,7 @@ model_registry:
     - { name: "deepseek-v4-pro:cloud",    priority:  82, location: cloud }
     # The sole LOCAL worker on `deep_panel.code` from 2026-08-16. Registered
     # here because `_validate_deep_panel_pools` requires it, at a priority below
-    # qwen3.8 so it is a fast-path failover, not a primary — the panel slot is
+    # Qwen 4 so it is a fast-path failover, not a primary — the panel slot is
     # the deliberate use.
     # ⚠️ `devstral-small-2:latest` was briefly listed here and is NOT on the
     # box — see the note on the local pools below.
@@ -172,7 +171,7 @@ model_registry:
     # `general` deliberately keeps its local lead — see the cost note there.
     - { name: "deepseek-v4-pro:cloud",    priority: 100, location: cloud }
     - { name: "kimi-k2.6:cloud",          priority:  96, location: cloud }
-    - { name: "qwen3.8:latest",           priority:  94, location: local }
+    - { name: "qwen4:latest",           priority:  94, location: local }
     - { name: "kimi-k2.7-code:cloud",     priority:  88, location: cloud }
     # ⚠️ 2026-08-16: `deepseek-r1:32b` (85, local) and `cogito-2.1:671b-cloud`
     # (75) REMOVED — neither was pulled. `qwen3.5:35b-a3b` was put here as the
@@ -186,7 +185,7 @@ model_registry:
     - { name: "minimax-m3.1-flash:cloud", priority: 55, location: cloud }
 
   general:
-    - { name: "qwen3.8:latest",           priority: 100, location: local }
+    - { name: "qwen4:latest",           priority: 100, location: local }
     - { name: "deepseek-v4-pro:cloud",    priority:  97, location: cloud }
     - { name: "kimi-k2.6:cloud",          priority:  95, location: cloud }
     - { name: "kimi-k2.7-code:cloud",     priority:  88, location: cloud }
@@ -298,15 +297,12 @@ fast_path:
   no_thinking_prose: false
 
   tool_capable_models:
-    # ⚠️ One entry where there were three (2026-08-15): qwen3.6:35b,
-    # qwen3-coder-next:latest and qwen2.5-coder:32b all became qwen3.8:latest.
-    # ✅ `ollama show qwen3.8:latest` declares `tools` (2026-08-15), so its place
-    # in this list is verified capability, not assumption. It also declares
-    # `thinking` and `vision` — see `vision.also_capable` for the second one.
+    # Ollama lists tools for Qwen 4. Verify the installed tag on Tower.
+    # https://ollama.com/library/qwen4:latest
     # ⚠️ 2026-08-16: `granite4.1:30b` and `cogito-2.1:671b-cloud` removed — not
     # pulled. A phantom here is worse than a phantom in a pool: this list gates
     # whether the fast path runs the TOOL loop at all.
-    - "qwen3.8:latest"
+    - "qwen4:latest"
     # Installed Ollama metadata confirms Kimi K3 supports tools. This list
     # gates file/search access for analysis and research workers too.
     - "kimi-k3:cloud"
@@ -380,24 +376,24 @@ deep_panel:
     # survives the 2026-08-15 swap. The local model stays as the fallback if
     # the cloud synth call fails.
     synthesizer: "glm-5.3:cloud"
-    fallback_synth: "qwen3.8:latest"
+    fallback_synth: "qwen4:latest"
   # MiniMax is a new draft candidate, not a measured synthesizer promotion.
   # Keep the existing worker count and Kimi lead; code retains DeepSeek.
   reasoning:
-    workers: ["kimi-k3.1-pro:cloud", "qwen3.8:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
     synthesizer: "glm-5.3:cloud"
-    fallback_synth: "qwen3.8:latest"
+    fallback_synth: "qwen4:latest"
   general:
-    workers: ["kimi-k3.1-pro:cloud", "qwen3.8:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
     synthesizer: "glm-5.3:cloud"
-    fallback_synth: "qwen3.8:latest"
+    fallback_synth: "qwen4:latest"
   # vl stays one local + one cloud: the deep path rebuilds prompts text-only,
   # so the cloud workers never see the image — and image turns force the fast
   # path anyway (the local qwen3-vl is the real worker). A second cloud draft
   # here would merge a blind text take, so it isn't worth the call.
   vl:
     workers: ["kimi-k3.1-pro:cloud", "qwen3-vl:32b"]
-    synthesizer: "qwen3.8:latest"
+    synthesizer: "qwen4:latest"
     fallback_synth: "glm-5.3:cloud"
 
 # ─── Deep panel: cloud-only (audrey_cloud) ─────────────────────────────
@@ -442,7 +438,7 @@ deep_panel_local:
   # led with `deepseek-r1:32b` — a model that was never pulled, so the de-facto
   # primary of both pools burned a GPU-gate slot and degraded on every request.
   # Second workers are now models that are actually on the box.
-  # ⚠️ qwen3.8 is deliberately LAST in each pool because it is also the
+  # ⚠️ Qwen 4 is deliberately last in each pool because it is also the
   # synthesizer: under GPU_CONCURRENCY=1 the synth cannot co-reside with a
   # worker, so running it last leaves it resident and skips one cold load.
   # ⚠️ SECOND CORRECTION, same day. The first repair named `devstral-small-2`
@@ -463,13 +459,13 @@ deep_panel_local:
   # scheduling hazard, not just a slow case — the pool behind it waits.
   # `nemotron` was clean on both code cases and takes the slot.
   code:
-    workers: ["nemotron-3.5-lightning:latest", "qwen3.8:latest"]
-    synthesizer: "qwen3.8:latest"
-    fallback_synth: "qwen3.8:latest"
+    workers: ["nemotron-3.5-lightning:latest", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen4:latest"
   reasoning:
-    workers: ["muse-glimmer:latest", "qwen3.8:latest"]
-    synthesizer: "qwen3.8:latest"
-    fallback_synth: "qwen3.8:latest"
+    workers: ["muse-glimmer:latest", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen4:latest"
   # ▶ **`general` LEADS WITH muse-glimmer FROM 2026-08-25 (user decision).**
   # ornith-1.5:35b held this slot from 2026-08-19 and is now OUT of it. This
   # REVERSES a cost tie-break in favour of accuracy, deliberately.
@@ -499,13 +495,13 @@ deep_panel_local:
   # registry comment still says "REGISTERED SO IT CAN BE A PANEL WORKER" —
   # that purpose is now stale, but the entry is harmless where it is.
   general:
-    workers: ["muse-glimmer:latest", "qwen3.8:latest"]
-    synthesizer: "qwen3.8:latest"
-    fallback_synth: "qwen3.8:latest"
+    workers: ["muse-glimmer:latest", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen4:latest"
   vl:
     workers: ["qwen3-vl:32b", "llava:34b"]
-    synthesizer: "qwen3.8:latest"
-    fallback_synth: "qwen3.8:latest"
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen4:latest"
 
 # ─── Deep panel: research (audrey_research) ────────────────────────────
 # A STAGED pipeline, not a flat panel. Each task type carries:
@@ -573,21 +569,21 @@ deep_panel_research:
   # existing two-cloud cap. Code/VL researchers and all verification/writer
   # roles stay as configured; this is an unmeasured draft candidate.
   code:
-    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud", "qwen3.8:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud", "qwen4:latest"]
     verifier: "glm-5.3:cloud"
     factchecker: "deepseek-v4-pro:cloud"
     fallback_factcheck: "kimi-k2.6:cloud"
     writer: "glm-5.3:cloud"
     fallback_synth: "kimi-k3:cloud"
   reasoning:
-    researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen3.8:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
     verifier: "glm-5.3:cloud"
     factchecker: "deepseek-v4-pro:cloud"
     fallback_factcheck: "kimi-k2.6:cloud"
     writer: "glm-5.3:cloud"
     fallback_synth: "kimi-k3:cloud"
   general:
-    researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen3.8:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
     verifier: "glm-5.3:cloud"
     factchecker: "deepseek-v4-pro:cloud"
     fallback_factcheck: "kimi-k2.6:cloud"
@@ -1195,12 +1191,13 @@ kb:
 
     # Local by default after the former GLM cloud model repeated the writing
     # instruction twice in live use and left a re-upload with no summary. Qwen
-    # and Ornith were then probed with the production prompt and identical
+    # 3.8 and Ornith were then probed with the production prompt and identical
     # synthetic video material on 2026-09-29; both returned complete, natural
-    # three-sentence descriptions. The FairLocalGate makes this asynchronous
+    # three-sentence descriptions. Qwen 4 inherits the local primary slot.
+    # The FairLocalGate makes this asynchronous
     # work queue behind interactive chat, and keeps private video-derived text
     # on the owner's machine.
-    summarise_model: "qwen3.8:latest"
+    summarise_model: "qwen4:latest"
     summarise_fallback_model: "ornith-1.5:35b"
 
     # Characters of transcript + descriptions handed to the summariser. A
@@ -1216,7 +1213,7 @@ kb:
     summary_timeout_s: 180
 
     # Tell each summariser not to think. Measured on the former GLM summary
-    # model; not re-measured on the current Qwen/Ornith pair, but the
+    # model; not re-measured on the Qwen 4/Ornith pair, but the
     # argument is about the role — the reasoning is never shown to anyone.
     # 2026-08-06, three samples per state:
     #
@@ -1581,8 +1578,8 @@ native_models:
     max_tokens: 4096
 
   entries:
-    qwen3.8:latest:
-      label: Qwen 3.8
+    qwen4:latest:
+      label: Qwen 4
       description: Direct local Qwen, without Audrey routing or tools.
       audience: admins
       presentation: local
@@ -1631,15 +1628,8 @@ passthrough:
   allowed_models:                        # concrete models clients may target
     # Config is bind-mounted; recreate Audrey to load allowlist changes.
     # Direct /v1 clients read the current list from /v1/models.
-    # ⚠️ NO 64k VARIANT ANY MORE, AND DO NOT BUILD ONE (2026-08-15).
-    # `qwen3.6:35b-64k` and `qwen3-coder-next-64k:latest` were Modelfile builds
-    # that RAISED a small default window to 65536. `ollama show qwen3.8:latest`
-    # reports **context length 262144** natively, so a 64k variant would CAP the
-    # model at a quarter of what it already does. The base tag below is the
-    # long-context entry now.
-  # ⚠️ The OpenAI-compatible passthrough route does not set `num_ctx`, so
-  # Ollama's per-model default is what those calls get — the whole 262144 here.
-  # Native direct entries have their own bounded `native_models` defaults.
+    # Ollama controls the context budget for compatibility passthrough calls.
+    # Native direct entries use the bounded `native_models` defaults above.
     # Registry text-pool models approved for direct use, exposed
     # for the per-model eval sweeps (evals/eval_research.py --models
     # 'audrey_passthrough/<name>,…'): testing panel candidates in isolation is
@@ -1650,20 +1640,14 @@ passthrough:
     # 25 GB + muse 18 GB + qwen3.6 23 GB was 66 GB against 48 GB of VRAM, so a
     # sweep across all three WILL swap models. `_expand_sweep` groups by model
     # so each loads once; do not reorder it into per-case grouping.
-    # ✅ **qwen3.8:latest is 17 GB** (27.3B Q4_K_M, measured 2026-08-15) — the
-    # smallest of the three and 6 GB under the qwen3.6 it replaced, so that sum
-    # is now 60 GB. Still over 48 GB: a three-model sweep STILL swaps.
     - nemotron-3.5-lightning:latest
     - muse-glimmer:latest
-    # One entry where there were three (qwen3.6:35b, qwen3-coder-next:latest,
-    # qwen2.5-coder:32b) — deduped 2026-08-15.
     # ⚠️ 2026-08-16: granite4.1:30b, cogito-2.1:671b-cloud, deepseek-r1:32b and
     # olmo-3.1:32b removed — none were pulled. Here a phantom is quieter still:
     # it is offered to compatibility clients and only fails when picked.
-    - qwen3.8:latest
+    - qwen4:latest
     # ── Quant bake-off arms, 2026-08-25. NOT in any pool; passthrough only.
-    # Same 27.3B weights as `qwen3.8:latest` (Q4_K_M, 17 GB) at a different
-    # quantization, so `_expand_sweep` can A-B them against it directly.
+    # Quantization variants of the former `qwen3.8:latest` (Q4_K_M, 17 GB).
     # ⚠️ mtp-q8_0 IS 29 GB AGAINST 24 GB PER CARD. It cannot sit on one card;
     # Ollama will span both or spill to CPU, and either way the tokens/sec that
     # follows is partly a memory-bandwidth measurement. Run `ollama ps` after

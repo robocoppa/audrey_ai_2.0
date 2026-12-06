@@ -166,12 +166,12 @@ async def local_agent_creates_owned_download(s):
 
     async def provider(request):
         if request.url.path == "/api/tags":
-            return r.httpx.Response(200, json={"models": [{"name": "qwen3.8:latest", "model": "qwen3.8:latest", "digest": "a" * 64}]})
+            return r.httpx.Response(200, json={"models": [{"name": "qwen4:latest", "model": "qwen4:latest", "digest": "a" * 64}]})
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {"general.architecture": "qwen3", "general.parameter_count": 27000000000}})
         require(request.url.path == "/api/chat" and len(requests) < len(replies), "An unexpected model operation was dispatched.")
         payload = json.loads(request.content)
-        require(payload["model"] == "qwen3.8:latest", "The Agent did not use verified local Qwen.")
+        require(payload["model"] == "qwen4:latest", "The Agent did not use verified local Qwen.")
         index = len(requests)
         requests.append(payload)
         message = {"content": replies[index] or ""}

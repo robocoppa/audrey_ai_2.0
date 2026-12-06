@@ -21,7 +21,7 @@ import anyio
 from audrey.app_state.titles import fallback_conversation_title
 from audrey.canonical_db_sources import database_source_rows
 from audrey.canonical_db_sources import source_digest as _digest
-from audrey.content_search import MAX_SOURCE_CHARS, SearchDocument
+from audrey.content_search import MAX_SOURCE_CHARS, PdfPageSpan, SearchDocument
 from audrey.kb.extract import EmptyExtractionError, extract_text, ocr_text_path
 from audrey.kb.user_store import sanitize_user
 
@@ -95,19 +95,19 @@ def _validate_archive(path: Path) -> None:
         raise _UnavailableSourceError from None
 
 
-def _extract_search_text(path: Path) -> str:
-    """Keep canonical PDF separators while bounding expanded streams/pages."""
+def _extract_search_text(path: Path) -> tuple[str, tuple[PdfPageSpan, ...]]:
+    """Keep PDF text unchanged while retaining physical page ranges."""
     _validate_archive(path)
     if path.suffix.lower() != ".pdf":
-        return extract_text(path)
+        return extract_text(path), ()
     from pypdf import PdfReader
 
     try:
         reader = PdfReader(str(path))
         if not 0 < len(reader.pages) <= 2000:
             raise _SourceSizeLimitError
-        parts, characters, expanded = [], 0, 0
-        for page in reader.pages:
+        parts, spans, characters, expanded = [], [], 0, 0
+        for number, page in enumerate(reader.pages, start=1):
             contents = page.get_contents()
             if contents is not None:
                 expanded += len(contents.get_data())
@@ -118,8 +118,10 @@ def _extract_search_text(path: Path) -> str:
             if characters > MAX_SOURCE_CHARS:
                 raise _SourceSizeLimitError
             if text.strip():
+                start = spans[-1].end + 2 if spans else 0
+                spans.append(PdfPageSpan(number, start, start + len(text)))
                 parts.append(text)
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), tuple(spans)
     except _SourceSizeLimitError:
         raise
     except Exception:  # noqa: BLE001 - untrusted PDF parser failures are content-free refusals
@@ -352,18 +354,17 @@ class ContentSourceReader:
     def _read_file(self, namespace: str, row: dict, artifact: str):
         source, paths, text_path = self._file_paths(namespace, row, artifact)
         pins = self._file_path_pins(source, paths)
-        text = (
-            _read_text(text_path, dict(pins)[text_path])
-            if text_path is not None
-            else _extract_search_text(source)
-        )
+        if text_path is not None:
+            text, pages = _read_text(text_path, dict(pins)[text_path]), ()
+        else:
+            text, pages = _extract_search_text(source)
         if not text.strip():
             raise _UnavailableSourceError
         if len(text) > MAX_SOURCE_CHARS:
             raise _SourceSizeLimitError
         if not self._pins_current(pins):
             raise _UnavailableSourceError
-        return text, pins
+        return text, pins, pages
 
     @staticmethod
     def _pins_current(pins) -> bool:
@@ -399,7 +400,7 @@ class ContentSourceReader:
         if projects is None:
             return None
         try:
-            text, pins = await self._disk(self._read_file, namespace, row, artifact)
+            text, pins, pages = await self._disk(self._read_file, namespace, row, artifact)
             fresh = await self.uploads.get_owned_search_row(user=namespace, file_id=row["file_id"])
             if fresh != row or not await self._disk(self._pins_current, pins):
                 return None
@@ -427,6 +428,7 @@ class ContentSourceReader:
             availability="text_only"
             if row["source_freed_at"] or pins[-1][1] is None
             else "available",
+            pdf_pages=pages if row["mime"] == "application/pdf" and row["origin"] == "upload" else (),
             target={
                 "kind": "file",
                 "file_id": row["file_id"],

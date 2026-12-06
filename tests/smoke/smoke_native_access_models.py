@@ -42,7 +42,7 @@ def _auth_headers(token: str) -> dict[str, str]:
 
 DIRECT_MODEL_ID = os.getenv(
     "AUDREY_DIRECT_SMOKE_MODEL_ID",
-    "direct/qwen3.8:latest",
+    "direct/qwen4:latest",
 ).strip()
 RUN_TIMEOUT_SECONDS = float(os.getenv("AUDREY_DIRECT_SMOKE_TIMEOUT_SECONDS", "600"))
 

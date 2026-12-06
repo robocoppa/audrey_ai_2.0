@@ -462,12 +462,34 @@ it("shows the native document text failure honestly when its original was reclai
   listPreviewFiles([file]);
   vi.spyOn(api, "getFileText").mockRejectedValue(new api.ApiError(410, "The original document is no longer available."));
   vi.spyOn(api, "getFileArtifact");
-  render(<FileManager onClose={() => undefined} initialFileId={file.id} initialArtifact="text" />);
+  render(<FileManager onClose={() => undefined} initialFileId={file.id} initialArtifact="text" initialPdfPage={2} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("The original document is no longer available.");
   expect(screen.getByRole("button", { name: "Transcript" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("button", { name: "Original PDF" })).not.toBeInTheDocument();
   expect(screen.queryByText(file.summary)).not.toBeInTheDocument();
   expect(api.getFileArtifact).not.toHaveBeenCalled();
+});
+
+it("opens a searched PDF at its matching page and clears the page target when returning to the library", async () => {
+  const file = previewFile({ filename: "inspection.pdf", mime: "application/pdf" });
+  listPreviewFiles([file]);
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({
+    id: file.id, filename: file.filename, kind: "pdf", format: "pdf", page_count: 4, truncated: false,
+  }), { headers: { "Content-Type": "application/json" } }))));
+  const readText = vi.spyOn(api, "getFileText");
+
+  render(<FileManager onClose={() => undefined} initialFileId={file.id} initialArtifact="text" initialPdfPage={3} />);
+  const linkedPage = await screen.findByAltText("inspection.pdf — page 3 of 4");
+  expect(linkedPage).toHaveAttribute("src", "/api/files/preview_file/preview/pages/3");
+  expect(screen.getByRole("button", { name: "Original PDF" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("spinbutton", { name: "PDF page number" })).toHaveValue(3);
+  expect(readText).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Next PDF page" }));
+  expect(screen.getByAltText("inspection.pdf — page 4 of 4")).toHaveAttribute("src", "/api/files/preview_file/preview/pages/4");
+  fireEvent.click(screen.getByRole("button", { name: "← All files" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preview inspection.pdf" }));
+  expect(await screen.findByAltText("inspection.pdf — page 1 of 4")).toHaveAttribute("src", "/api/files/preview_file/preview/pages/1");
 });
 
 it("opens the actual PDF directly from its filename while Open keeps the summary default", async () => {

@@ -33,7 +33,7 @@ from audrey.watch_executor import (
 )
 from audrey.watch_runtime import WatchRuntime
 
-_MODEL = "qwen3.8:latest"
+_MODEL = "qwen4:latest"
 _URL = "https://example.org/releases"
 
 

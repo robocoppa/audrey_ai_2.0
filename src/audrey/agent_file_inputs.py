@@ -256,7 +256,9 @@ class AgentFileInputs:
             if row["kind"] not in {"text", "image", "audio", "video"}:
                 raise AgentTaskError("Selected Project file has no supported saved text.")
             try:
-                text, disk_pins = await self.reader._disk(self.reader._read_file, principal.storage_namespace, row, artifact)
+                text, disk_pins, _pages = await self.reader._disk(
+                    self.reader._read_file, principal.storage_namespace, row, artifact,
+                )
                 prefix = await self.reader._disk(_prefix, text, 1500)
                 if not prefix:
                     raise ValueError
@@ -291,7 +293,9 @@ class AgentFileInputs:
         if row is None:
             raise AgentTaskContextError(FILES_CHANGED)
         try:
-            text, _pins = await self.reader._disk(self.reader._read_file, pin["namespace"], row, pin["artifact"])
+            text, _pins, _pages = await self.reader._disk(
+                self.reader._read_file, pin["namespace"], row, pin["artifact"],
+            )
         except Exception:  # noqa: BLE001 - untrusted saved text has only content-free failure details
             raise AgentTaskContextError(FILES_CHANGED) from None
         if scope_guard is not None:

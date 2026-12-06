@@ -31,7 +31,7 @@
 # USAGE (on the box, from ${APPDATA}):
 #
 #   scripts/probes/probe-onbox.sh router_probe.py MODEL=qwen3.5:4b BOTH=1 ROUNDS=3
-#   scripts/probes/probe-onbox.sh thinking_probe.py MODEL=qwen3.8:latest TOOLS=1
+#   scripts/probes/probe-onbox.sh thinking_probe.py MODEL=qwen4:latest TOOLS=1
 #   scripts/probes/probe-onbox.sh check_model_inventory.py \
 #       ARGS='--config /app/config.yaml --tags-url http://ollama:11434'
 #

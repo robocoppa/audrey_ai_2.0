@@ -279,7 +279,7 @@ class TestSummariseVideo:
             ollama=ollama, registry=_Registry(), gate=_Gate(), cfg=_cfg())
 
         assert [call["model"] for call in ollama.calls] == [
-            "qwen3.8:latest",
+            "qwen4:latest",
             "ornith-1.5:35b",
         ]
         assert got.startswith("Gordon Ryan demonstrates")
@@ -303,7 +303,7 @@ class TestSummariseVideo:
             ollama=ollama, registry=_Registry(), gate=_Gate(), cfg=_cfg())
 
         assert [call["model"] for call in ollama.calls] == [
-            "qwen3.8:latest",
+            "qwen4:latest",
             "ornith-1.5:35b",
         ]
         assert got.startswith("A coach demonstrates")
@@ -321,7 +321,7 @@ class TestSummariseVideo:
         assert len(ollama.calls) == 2
 
     @pytest.mark.asyncio
-    async def test_the_default_summariser_is_the_probed_local_primary(self):
+    async def test_the_default_summariser_is_the_local_primary(self):
         gate = _Gate()
         ollama = _Ollama()
         await summarise_video(
@@ -329,8 +329,8 @@ class TestSummariseVideo:
             ollama=ollama, registry=_Registry(), gate=gate, cfg=_cfg(),
             user_id="user-1")
 
-        assert ollama.calls[0]["model"] == "qwen3.8:latest"
-        assert gate.acquired == [("qwen3.8:latest", "local", "user-1")]
+        assert ollama.calls[0]["model"] == "qwen4:latest"
+        assert gate.acquired == [("qwen4:latest", "local", "user-1")]
 
     @pytest.mark.asyncio
     async def test_a_local_summariser_still_takes_the_gate(self):
@@ -612,7 +612,7 @@ class TestConfig:
             (Path(__file__).resolve().parent.parent / "config.yaml").read_text())
         video = cfg["kb"]["video"]
 
-        assert video["summarise_model"] == "qwen3.8:latest"
+        assert video["summarise_model"] == "qwen4:latest"
         assert video["summarise_fallback_model"] == "ornith-1.5:35b"
         assert video["summarise_model"] != video["summarise_fallback_model"]
         assert video["summary_input_chars"] > 0
@@ -622,7 +622,7 @@ class TestThinkingIsOffForSummaries:
     """Summary reasoning is discarded output and avoidable GPU work.
 
     The comparative measurement was made on the former GLM summarizer. The
-    current Qwen and Ornith production-prompt probe confirmed that think=false
+    Qwen 3.8 and Ornith production-prompt probe confirmed that think=false
     is accepted and both returned complete summaries without thinking text.
     """
 

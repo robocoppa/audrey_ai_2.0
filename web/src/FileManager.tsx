@@ -8,6 +8,7 @@ import {
   getFileDownloadUrl,
   getFileImageUrl,
   getFileText,
+  isPdfPageNumber,
   listFiles,
   uploadFile,
   uploadPrecheck,
@@ -40,10 +41,11 @@ const FILE_FOLDERS: ReadonlyArray<{
   { kind: "video", label: "Videos", symbol: "▶" },
 ];
 
-export function FileManager({ onClose, initialFileId, initialArtifact }: {
+export function FileManager({ onClose, initialFileId, initialArtifact, initialPdfPage }: {
   onClose: () => void;
   initialFileId?: string;
   initialArtifact?: "text" | AudreyFileArtifactKind;
+  initialPdfPage?: number;
 }) {
   const [listing, setListing] = useState<AudreyFileList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -221,9 +223,15 @@ export function FileManager({ onClose, initialFileId, initialArtifact }: {
   const accept = listing?.limits.allowed_extensions.join(",") ?? undefined;
   const fetchHosts = listing?.limits.fetch_hosts ?? [];
   const selectedFile = listing?.items.find((file) => file.id === selectedFileId) ?? null;
-  const selectedArtifact = initialSelection && selectedFileId === initialFileId ? initialArtifact : undefined;
-  const initialDocumentView = selectedArtifact === "text" || selectedArtifact === "transcript" ? "transcript"
-    : selectedArtifact === "summary" ? "summary" : undefined;
+  const openedFromSearch = initialSelection && selectedFileId === initialFileId;
+  const selectedArtifact = openedFromSearch ? initialArtifact : undefined;
+  const selectedPdfPage = openedFromSearch && selectedFile?.mime === "application/pdf"
+    && selectedFile.origin !== "generated" && selectedFile.status === "ready"
+    && !selectedFile.source_freed_at && isPdfPageNumber(initialPdfPage)
+    ? initialPdfPage : undefined;
+  const initialDocumentView = selectedPdfPage !== undefined ? "pdf"
+    : selectedArtifact === "text" || selectedArtifact === "transcript" ? "transcript"
+      : selectedArtifact === "summary" ? "summary" : undefined;
   const visibleFiles = useMemo(() => {
     const search = fileSearch.trim().toLocaleLowerCase();
     return (listing?.items ?? [])
@@ -325,6 +333,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact }: {
               key={selectedFile.id}
               file={selectedFile}
               initialView={initialDocumentView ?? (previewSelectedFile ? (selectedFile.mime === "application/pdf" && !selectedFile.source_freed_at ? "pdf" : "transcript") : "summary")}
+              initialPdfPage={selectedPdfPage}
               onBack={backToFiles}
             />
           )
@@ -634,8 +643,8 @@ function artifactLabel(artifact: AudreyFileArtifactKind): string {
   return artifact[0].toUpperCase() + artifact.slice(1);
 }
 
-function DocumentTextViewer({ file, onBack, initialView = "summary" }: {
-  file: AudreyFile; onBack: () => void; initialView?: "summary" | "transcript" | "pdf";
+function DocumentTextViewer({ file, onBack, initialView = "summary", initialPdfPage }: {
+  file: AudreyFile; onBack: () => void; initialView?: "summary" | "transcript" | "pdf"; initialPdfPage?: number;
 }) {
   const [view, setView] = useState<"summary" | "transcript" | "pdf">(initialView);
 
@@ -662,7 +671,7 @@ function DocumentTextViewer({ file, onBack, initialView = "summary" }: {
           onClick={() => setView("transcript")}
         >Transcript</button>
       </div>
-      {view === "pdf" ? <PdfPreviewContent fileId={file.id} filename={file.filename} /> : <ArtifactPage
+      {view === "pdf" ? <PdfPreviewContent fileId={file.id} filename={file.filename} initialPdfPage={initialPdfPage} /> : <ArtifactPage
         key={file.id + ":" + view}
         file={file}
         artifact={view === "summary" ? "summary" : undefined}

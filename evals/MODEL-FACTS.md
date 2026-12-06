@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated November 27, 2026 · Measurements collected July–November 2026
+Updated December 6, 2026 · Measurements collected July–November 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -46,6 +46,17 @@ comparisons used **0.40.4**. Ollama serves models locally and through hosted tag
 Exact tested tags are retained because `latest` can change over time.
 Immutable weight identifiers were not consistently recorded, which limits
 exact reproduction of older runs.
+
+**Qwen 4 rollout, December 6.** `qwen4:latest` replaces `qwen3.8:latest` in
+Audrey's active generation slots. Ollama lists tools, vision and thinking for
+the tag and introduced Qwen 4 support in v0.40.21. Tower installation,
+latency and answer quality remain unverified. The Qwen 3.8 measurements below
+refer to the earlier tag. [Ollama model card](https://ollama.com/library/qwen4:latest)
+[Ollama v0.40.21 release](https://github.com/ollama/ollama/releases/tag/v0.40.21)
+
+The [Qwen 4 benchmark](HARNESS-COMMANDS.md#qwen-4-performance-benchmark-on-tower)
+uses matched prompts, three measured passes and separate priming requests to
+compare Qwen 4 with local and cloud baselines. Live results are pending.
 
 **Thinking** means extra generated reasoning before the visible answer.
 **Grounding** means answering from supplied text rather than filling gaps from

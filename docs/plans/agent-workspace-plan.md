@@ -64,10 +64,13 @@ and Review can reopen an Agent's saved deliverables.
   remains open.
 - [x] **Related matches in Search.** Opt-in concept matching for recent ordinary
   chats, files, Agent reports and Project Knowledge. Results open the ranked text
-  passage. Tower acceptance with the installed embedding models remains open.
+  passage. The owner confirmed the Tower Project Knowledge related-match and
+  exact-search check on December 2.
+- [x] **PDF page navigation.** Open the matching page of a retained PDF with
+  embedded text. Tower UI verification remains open.
 - [ ] **Search coverage and navigation.** Extend related matching across more of
-  the saved corpus, evaluate a verified Private adapter, and use real page or
-  media locators where the original extraction preserves them.
+  the saved corpus, evaluate a verified Private adapter, and extend page or
+  media navigation where extraction preserves unambiguous locators.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
   checks, Find text, the Agent/Watch header refresh, a controlled public-page
   change and alert, multiple-page coverage, restart without duplicate Agent
@@ -89,6 +92,11 @@ profile, using Nomic for Chat and Qwen for the other sources. Passages carry
 canonical character offsets. The related search keeps embeddings in memory for
 the request. Exact search covers Private sources and remains available during
 embedding outages.
+Exact PDF matches use the physical page of the highlighted term. Related
+matches offer the page when their whole passage falls on that page. The source
+reader verifies the locator against the current original before opening the
+existing PDF preview there. Files without verified page ranges retain saved-text
+navigation. Canonical reads derive the page ranges directly from the original.
 Agents save Plan, Work and Review. Users can create tasks, inspect
 saved step results/reports, pause/resume/cancel, rerun the same agent and delete
 terminal history. Run again preserves completed checkpoints on unfinished tasks;
@@ -206,7 +214,7 @@ files and use explicitly selected Project files as bounded local inputs. Work an
 Review can read more pages of the same selected versions.
 Automatic personal-memory recall and other write
 tools remain pending. Every model step uses only verified local
-`qwen3.8:latest`. The worker verifies
+`qwen4:latest`. The worker verifies
 installed local weights before generation and pins their digest within each step;
 missing or changed metadata stops execution. Public web tools still fetch source
 material. Model calls share existing admission and generation limits. Account
@@ -916,7 +924,7 @@ backend/UI rebuilds; no schema or configuration change is required.
 ### On-demand report suggestions
 
 The report proposal dialog offers Generate suggestions for a completed owned
-Agent report. One verified local `qwen3.8:latest` call returns up to three typed
+Agent report. One verified local `qwen4:latest` call returns up to three typed
 suggestions, with no tools, classifier, cloud fallback or automatic retry. The
 helper reads only that saved report; it does not send Project instructions,
 notes, files or the browser's proposed text to the model. Report text is quoted
@@ -1393,7 +1401,7 @@ decision; then schedule a weekly check of a selected public release page.
 | Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
 | Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
 | Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. | |
-| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, bounded projection and Project filters | Broader related search, real page/media locators where available and Tower model acceptance |
+| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, embedded-text PDF page links, bounded projection and Project filters | Broader related search, additional stored page/media locators and Tower PDF navigation acceptance |
 | Projects | Compact overview with Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents | Automatic proposals |
 | Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
 
@@ -1471,7 +1479,7 @@ One coordinator owns each objective:
 The next action is another step, a bounded replan, a saved user question, or a
 terminal result. Existing local generation and tool capabilities perform the actual
 work. Trusted code validates the proposed steps, dependencies, tools and source
-scope. Agent model work is local-only, currently restricted to `qwen3.8:latest`
+scope. Agent model work is local-only, currently restricted to `qwen4:latest`
 for planning, execution and review. Cloud models and fallback are excluded.
 All child work counts against the same allowance.
 

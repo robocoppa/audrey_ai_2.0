@@ -38,7 +38,7 @@ async def _private_text(s, project, file_id, text, *, indexed=True):
             "2026-12-01T16:00:00+00:00", "ready", private_required=True,
         )
     policy = ProcessingPolicy(
-        local_models={"qwen3.8:latest": "a" * 64}, ollama_base_url=s.app.state.cfg.env.ollama_host,
+        local_models={"qwen4:latest": "a" * 64}, ollama_base_url=s.app.state.cfg.env.ollama_host,
     )
     with processing_scope(policy):
         await s.store.projects.add_file(

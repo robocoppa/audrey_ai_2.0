@@ -49,7 +49,7 @@ async def test_work_checkpoint_is_typed_after_actual_local_lookup(state, replann
         "Compare the supported upgrade paths.", replanned,
     )
     assert len(state.tool_requests) == 1 and len(_content_requests(state)) == 2
-    assert all(request["model"] == "qwen3.8:latest" for request in _content_requests(state))
+    assert all(request["model"] == "qwen4:latest" for request in _content_requests(state))
     assert not state.app.state.inflight.pressure_snapshot()["in_use"]
     assert not state.app.state.gate.pressure_snapshot()["in_use"]
     assert all(client._client.is_closed for client in state.clients)

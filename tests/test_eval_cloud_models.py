@@ -59,6 +59,117 @@ def test_missing_tag_stops_before_inference(monkeypatch, bakeoff, tmp_path, caps
     assert not capture.exists()
 
 
+@pytest.mark.parametrize(("extra", "planned"), [([], 192), (["--full"], 624)])
+def test_qwen4_preflight_lists_local_and_cloud_models_without_inference(
+    monkeypatch, bakeoff, tmp_path, capsys, extra, planned,
+):
+    calls = []
+
+    def response(request):
+        calls.append((request.method, request.url.path))
+        return _tags(bakeoff.QWEN4_MODELS)
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(
+        monkeypatch, bakeoff, "collect", "--preset", "qwen4-performance",
+        "--check", "--capture", capture, *extra,
+    ) == 0
+    assert calls == [("GET", "/api/tags")]
+    output = capsys.readouterr().out
+    assert f"{planned} planned requests" in output
+    assert "8 additional priming requests" in output
+    assert "qwen4:latest (digest-0)" in output
+    assert "hy4:cloud" in output
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize(
+    ("arg", "message"),
+    [
+        ("qwen4:latest,qwen4:latest", "--models must not contain duplicate tags"),
+        ("qwen4:latest,../../secrets", "--models requires a list"),
+    ],
+)
+def test_qwen4_rejects_invalid_lineup_before_contacting_ollama(
+    monkeypatch, bakeoff, tmp_path, capsys, arg, message,
+):
+    def response(request):
+        pytest.fail(f"Invalid lineup reached {request.url.path}")
+
+    _client(monkeypatch, bakeoff, response)
+    assert _run(
+        monkeypatch, bakeoff, "collect", "--preset", "qwen4-performance",
+        "--capture", tmp_path / "unused", "--models", arg,
+    ) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_qwen4_collects_one_priming_request_before_each_matched_measurement_block(
+    monkeypatch, bakeoff, tmp_path,
+):
+    models = ("qwen4:latest", "kimi-k3.1-pro:cloud")
+    payloads = []
+    prime = "Reply with only the word ready."
+
+    def response(request):
+        assert "authorization" not in request.headers
+        if request.url.path == "/api/tags":
+            return _tags(models)
+        assert request.method == "POST" and request.url.path == "/api/chat"
+        body = json.loads(request.content)
+        assert set(body) == {"model", "messages", "stream"}
+        assert body["stream"] is True
+        payloads.append((body["model"], body["messages"][0]["content"]))
+        done = {
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 60,
+            "eval_count": 12,
+            "load_duration": 1_000_000_000,
+            "prompt_eval_duration": 250_000_000,
+            "eval_duration": 500_000_000,
+            "total_duration": 2_000_000_000,
+        }
+        if body["model"] == models[1]:
+            # Some cloud streams supply counts only. The collector must leave
+            # unavailable timing fields empty instead of making up throughput.
+            done = {key: value for key, value in done.items() if not key.endswith("_duration")}
+        frames = [
+            {"message": {"thinking": "unpublished reasoning"}, "done": False},
+            {"message": {"content": "ready" if payloads[-1][1] == prime else "Fixture answer"}},
+            done,
+        ]
+        return httpx.Response(200, text="\n".join(json.dumps(frame) for frame in frames))
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(
+        monkeypatch, bakeoff, "collect", "--preset", "qwen4-performance",
+        "--capture", capture, "--models", ",".join(models),
+        "--only", "ground-fact-present", "--repeat", 2,
+    ) == 0
+
+    prompt = payloads[1][1]
+    assert prompt != prime
+    assert payloads == [
+        (model, text) for model in models for text in (prime, prompt, prompt)
+    ]
+    raw = capture.read_text()
+    assert "unpublished reasoning" not in raw
+    manifest, *records = (json.loads(line) for line in raw.splitlines())
+    assert tuple(manifest["tags"]) == models
+    assert manifest["preset"] == "qwen4-performance"
+    assert manifest["warmups"] is True
+    assert [row.get("warmup") for row in records] == [True, None, None, True, None, None]
+    assert records[0]["model"] == models[0] and records[3]["model"] == models[1]
+    assert records[1]["prompt_tokens"] == 60 and records[1]["output_tokens"] == 12
+    assert records[1]["timing"]["ttft_s"] is not None
+    assert records[1]["load_s"] == 1.0 and records[1]["provider_total_s"] == 2.0
+    assert records[1]["prompt_eval_s"] == 0.25 and records[1]["eval_s"] == 0.5
+    assert not {"load_s", "prompt_eval_s", "eval_s", "provider_total_s"} & records[-1].keys()
+
+
 def test_paired_run_scores_code_truncation_and_service_errors(monkeypatch, bakeoff, tmp_path):
     requests = []
     code = r"""import re

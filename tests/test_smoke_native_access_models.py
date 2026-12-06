@@ -40,7 +40,7 @@ class _FakeDeployment:
             "roles": ["users"],
             "label": "Live Qwen",
             "profile_display_name": "Live Qwen",
-            "concrete_model": "qwen3.8:latest",
+            "concrete_model": smoke.DIRECT_MODEL_ID.removeprefix("direct/"),
             "policy_overridden": True,
             "access_policy_overridden": False,
             "publication_profile_overridden": True,
@@ -157,8 +157,8 @@ class _FakeDeployment:
                 "status": "succeeded",
                 "mode": "direct",
                 "requested_model_id": smoke.DIRECT_MODEL_ID,
-                "concrete_model": "qwen3.8:latest",
-                "virtual_model": "audrey_passthrough/qwen3.8:latest",
+                "concrete_model": self.model["concrete_model"],
+                "virtual_model": f"audrey_passthrough/{self.model['concrete_model']}",
             }
         if path == "/api/conversations/con_smoke/messages?limit=100":
             return 200, {"items": list(self.messages)}

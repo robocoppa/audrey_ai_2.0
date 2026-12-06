@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 
-import { ApiError, apiJson } from "./api";
+import { ApiError, apiJson, isPdfPageNumber } from "./api";
 import "./PdfPreview.css";
 
 export interface PdfPreviewMetadata {
@@ -12,7 +12,7 @@ export interface PdfPreviewMetadata {
   truncated: false;
 }
 
-type PdfPreviewProps = { fileId: string; filename?: string; metadata?: PdfPreviewMetadata };
+type PdfPreviewProps = { fileId: string; filename?: string; metadata?: PdfPreviewMetadata; initialPdfPage?: number };
 
 /** Raster pages are fetched from the owned-file API, never from document URLs. */
 export function PdfPreviewContent(props: PdfPreviewProps) {
@@ -23,7 +23,7 @@ function validMetadata(value: unknown, fileId: string): value is PdfPreviewMetad
   if (!value || typeof value !== "object") return false;
   const info = value as Partial<PdfPreviewMetadata>;
   return info.id === fileId && typeof info.filename === "string" && info.format === "pdf" && info.kind === "pdf"
-    && info.truncated === false && Number.isInteger(info.page_count) && info.page_count! >= 1 && info.page_count! <= 2000;
+    && info.truncated === false && isPdfPageNumber(info.page_count);
 }
 
 function previewError(reason: unknown): string {
@@ -32,17 +32,20 @@ function previewError(reason: unknown): string {
     : "PDF preview is unavailable. You can still download the file.";
 }
 
-function PdfReader({ fileId, filename, metadata }: PdfPreviewProps) {
+function PdfReader({ fileId, filename, metadata, initialPdfPage }: PdfPreviewProps) {
   const [fetched, setFetched] = useState<PdfPreviewMetadata | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageText, setPageText] = useState("1");
+  const [selectedPage, setSelectedPage] = useState<number | null>(null);
+  const [pageText, setPageText] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const pageId = useId();
   const zoomId = useId();
   const provided = validMetadata(metadata, fileId) ? metadata : undefined;
   const info = provided ?? fetched;
+  const firstPage = info && isPdfPageNumber(initialPdfPage) && initialPdfPage <= info.page_count ? initialPdfPage : 1;
+  const page = selectedPage ?? firstPage;
+  const pageInput = pageText ?? String(page);
   useEffect(() => {
     if (provided) return;
     const controller = new AbortController();
@@ -58,7 +61,7 @@ function PdfReader({ fileId, filename, metadata }: PdfPreviewProps) {
   function goToPage(value: number) {
     if (!info) return;
     const next = Number.isInteger(value) ? Math.max(1, Math.min(info.page_count, value)) : page;
-    setPage(next);
+    setSelectedPage(next);
     setPageText(String(next));
   }
   return <section className="pdf-preview" aria-label="PDF preview">
@@ -72,10 +75,10 @@ function PdfReader({ fileId, filename, metadata }: PdfPreviewProps) {
           <button type="button" aria-label="Previous PDF page" disabled={page === 1} onClick={() => goToPage(page - 1)}>
             <span aria-hidden="true">‹</span><span className="pdf-preview-direction">Previous</span>
           </button>
-          <form className="pdf-preview-page-form" onSubmit={(event) => { event.preventDefault(); goToPage(Number(pageText)); }}>
+          <form className="pdf-preview-page-form" onSubmit={(event) => { event.preventDefault(); goToPage(Number(pageInput)); }}>
             <label htmlFor={pageId}>Page</label>
             <input id={pageId} className="pdf-preview-page-number" type="number" inputMode="numeric" min={1} max={info.page_count}
-              step={1} value={pageText} onChange={(event) => setPageText(event.currentTarget.value)} aria-label="PDF page number" />
+              step={1} value={pageInput} onChange={(event) => setPageText(event.currentTarget.value)} aria-label="PDF page number" />
             <span className="pdf-preview-total">of {info.page_count.toLocaleString()}</span>
             <button type="submit" className="pdf-preview-go">Go</button>
           </form>
@@ -106,8 +109,11 @@ function RasterPage({ fileId, page, total, zoom, filename, retry }: PdfPageProps
   const image = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const node = image.current;
-    // Dropping the source also cancels a pending image request when leaving a page.
-    return () => node?.removeAttribute("src");
+    // Cancel a pending image only after the page leaves the DOM. React can replay
+    // effect cleanup while the same image is still mounted.
+    return () => queueMicrotask(() => {
+      if (node && !node.isConnected) node.removeAttribute("src");
+    });
   }, []);
   return <>
     <span className="pdf-preview-page-status" role="status" aria-live="polite">

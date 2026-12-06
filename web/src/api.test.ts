@@ -364,6 +364,20 @@ describe("native content search requests", () => {
     expect(Object.fromEntries(params)).toEqual({ source_id: "file / transcript", revision: "sha/+=", offset: "150" });
     expect(fetchMock).toHaveBeenLastCalledWith("/api/search/source?source_id=file+%2F+transcript&revision=sha%2F%2B%3D&offset=4150", expect.objectContaining({ credentials: "same-origin", cache: "no-store", signal }));
   });
+
+  it("requests a valid PDF anchor independently from the saved text page offset", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ text: "Saved PDF text" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const item = {
+      kind: "file", availability: "available", source_id: "file:pdf:text", revision: "saved", offset: 180,
+      target: { kind: "file", file_id: "pdf", artifact: "text" },
+      location: { kind: "pdf_page", page: 3, offset: 195 },
+    } as SearchResult;
+    await getSearchSource(item, 4180);
+    await getSearchSource({ ...item, location: { kind: "pdf_page", page: 2001, offset: 195 } });
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/search/source?source_id=file%3Apdf%3Atext&revision=saved&offset=4180&location_offset=195", expect.objectContaining({ cache: "no-store" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/search/source?source_id=file%3Apdf%3Atext&revision=saved&offset=180", expect.objectContaining({ cache: "no-store" }));
+  });
 });
 
 describe("saved agent task requests", () => {

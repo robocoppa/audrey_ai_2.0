@@ -20,7 +20,7 @@ if __package__:
 else:
     import smoke_responses_file_inputs as http
 
-MODEL = os.getenv("AUDREY_RESPONSES_TOOL_MODEL", "audrey_passthrough/qwen3.8:latest")
+MODEL = os.getenv("AUDREY_RESPONSES_TOOL_MODEL", "audrey_passthrough/qwen4:latest")
 FUNCTION_NAME = "get_smoke_marker"
 _PROGRESS_BANNERS = ("> _Thinking", "> _Planning", "> _Dispatching panel", "> _Synthesizing")
 _ALLOWED_EVENTS = {

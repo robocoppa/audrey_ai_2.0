@@ -29,7 +29,7 @@ def require(condition, explanation):
         raise SmokeFailureError(explanation)
 
 
-MODEL = "qwen3.8:latest"
+MODEL = "qwen4:latest"
 SUGGESTIONS = [
     {"kind": "fact", "text": "The saved report describes version two as available."},
     {"kind": "question", "text": "Does the release support the required export format?"},

@@ -371,7 +371,7 @@ async def general_task_without_web(s):
         if request.url.path == "/api/tags":
             metadata_calls.append("tags")
             return r.httpx.Response(200, json={"models": [{
-                "name": "qwen3.8:latest", "model": "qwen3.8:latest", "digest": "a" * 64,
+                "name": "qwen4:latest", "model": "qwen4:latest", "digest": "a" * 64,
             }]})
         if request.url.path == "/api/show":
             metadata_calls.append("show")
@@ -383,7 +383,7 @@ async def general_task_without_web(s):
         payload = json.loads(request.content)
         stage = stages[len(calls)]
         calls.append(payload)
-        require(payload["model"] == "qwen3.8:latest", "A task step dispatched a nonlocal or unexpected model.")
+        require(payload["model"] == "qwen4:latest", "A task step dispatched a nonlocal or unexpected model.")
         require(r.current_local_workload() == "background"
                 and s.app.state.gate.pressure_snapshot()["in_use"] == 1
                 and s.app.state.inflight.snapshot().get(s.owner.storage_namespace) == 1,

@@ -222,13 +222,13 @@ async def execute(s, *, quota_failure=False):
 
     async def provider(request):
         if request.url.path == "/api/tags":
-            return r.httpx.Response(200, json={"models": [{"name": "qwen3.8:latest", "digest": "a" * 64}]})
+            return r.httpx.Response(200, json={"models": [{"name": "qwen4:latest", "digest": "a" * 64}]})
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {
                 "general.architecture": "qwen3", "general.parameter_count": 27000000000}})
         require(request.url.path == "/api/chat" and len(requests) < len(replies), "Unexpected model operation.")
         payload = json.loads(request.content)
-        require(payload["model"] == "qwen3.8:latest", "Execution history changed local model selection.")
+        require(payload["model"] == "qwen4:latest", "Execution history changed local model selection.")
         index = len(requests)
         requests.append(payload)
         message = {"content": replies[index] or "", "thinking": "REASONING_MUST_NOT_BE_COPIED_TO_EVENTS"}

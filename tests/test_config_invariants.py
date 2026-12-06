@@ -495,7 +495,7 @@ class TestEvalOnboxWaitsForTheStack:
     def test_readiness_defaults_match_the_eval_backend(self):
         text = self._text()
         assert re.search(
-            r'READY_DEFAULT=audrey\nif \[\[ "\$\{CLOUD_BAKEOFF\}" == "1" \]\]; then\n'
+            r'READY_DEFAULT=audrey\nif \[\[ "\$\{DIRECT_BAKEOFF\}" == "1" \]\]; then\n'
             r'\s+READY_DEFAULT=ollama\nfi', text,
         )
         assert 'READY_CONTAINERS="${READY_CONTAINERS:-${READY_DEFAULT}}"' in text

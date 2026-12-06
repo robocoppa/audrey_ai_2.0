@@ -1,0 +1,198 @@
+"""Exercise the Tower launcher without Docker, Ollama, or Telegram access."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[1]
+_RUNNER = _ROOT / "evals" / "eval-onbox.sh"
+
+_FAKE_DOCKER = """
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+root = Path(os.environ["TEST_RUNNER_ROOT"])
+with (root / "docker.jsonl").open("a") as stream:
+    stream.write(json.dumps(args) + "\\n")
+
+if args[0] == "exec":
+    print("2026-12-06-143012")
+elif args[0] == "inspect" and ".State.Status" in " ".join(args):
+    print("running")
+elif args[0] == "run" and "collect" in args:
+    if "--check" in args:
+        print(">> inventory OK")
+    else:
+        print("ae01bbc")
+elif args[0] == "wait":
+    (root / "waiting").touch()
+    deadline = time.monotonic() + 10
+    while not (root / "release").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    print("0" if (root / "release").exists() else "3")
+elif args[0] == "stop":
+    (root / "release").touch()
+elif args[0] == "run" and "score" in args:
+    mount = next(args[i + 1] for i, arg in enumerate(args) if arg == "-v" and args[i + 1].endswith(":/out"))
+    report_dir = Path(mount.removesuffix(":/out"))
+    for flag, content in {
+        "--answers": "# Fixture answers\\n",
+        "--results": "[]\\n",
+        "--compare": "# Fixture performance comparison\\n",
+    }.items():
+        (report_dir / Path(args[args.index(flag) + 1]).name).write_text(content)
+    print("1/2 cases passed all applicable checks")
+    sys.exit(1)
+elif args[0] == "logs":
+    print("Fixture collector log")
+"""
+
+_FAKE_CURL = """
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+url = next(arg for arg in args if arg.startswith("https://"))
+row = {"method": url.rsplit("/", 1)[-1]}
+for arg in args:
+    if arg.startswith("text="):
+        row["message"] = arg.removeprefix("text=")
+    elif arg.startswith("document=@"):
+        document = Path(arg.removeprefix("document=@"))
+        row["document"] = document.name
+        row["content"] = document.read_text()
+with (Path(os.environ["TEST_RUNNER_ROOT"]) / "telegram.jsonl").open("a") as stream:
+    stream.write(json.dumps(row) + "\\n")
+"""
+
+
+@pytest.fixture
+def runner_env(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {"docker": _FAKE_DOCKER, "curl": _FAKE_CURL}.items():
+        path = bin_dir / name
+        path.write_text(f"#!{sys.executable}\n{body}")
+        path.chmod(0o700)
+    watchdog = tmp_path / "watchdog.env"
+    watchdog.write_text("WATCHDOG_TOKEN=fake-token\nWATCHDOG_CHAT_ID=fake-chat\n")
+    env = {
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "APPDATA": str(tmp_path),
+        "SCRIPT_DIR": str(_ROOT / "evals"),
+        "WATCHDOG_ENV": str(watchdog),
+        "TEST_RUNNER_ROOT": str(tmp_path),
+    }
+    return tmp_path, env
+
+
+def _calls(path: Path) -> list:
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _wait_for_file(path: Path) -> None:
+    deadline = time.monotonic() + 8
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert path.exists(), f"launcher did not reach {path.name}"
+
+
+@pytest.mark.parametrize("flag", ["--qwen4-performance", "--cloud-bakeoff"])
+def test_preflight_foreground_skips_scoring_and_notifications(runner_env, flag):
+    root, env = runner_env
+    result = subprocess.run(
+        ["bash", str(_RUNNER), flag, "--check"],
+        env=env, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "inventory OK" in result.stdout
+    assert "running detached" not in result.stdout
+    [check] = [call for call in _calls(root / "docker.jsonl") if call[0] == "run"]
+    assert "--rm" in check and "-d" not in check
+    assert "--read-only" in check and "--env-file" not in check
+    assert "collect" in check and "score" not in check and "--check" in check
+    assert ("qwen4-performance" in check) == (flag == "--qwen4-performance")
+    assert not _calls(root / "telegram.jsonl")
+
+
+def test_detached_qwen4_run_scores_offline_and_sends_comparison(runner_env):
+    root, env = runner_env
+    result = subprocess.run(
+        ["bash", str(_RUNNER), "--qwen4-performance", "--repeat", "2"],
+        env=env, capture_output=True, text=True, timeout=5,
+    )
+    try:
+        assert result.returncode == 0, result.stderr
+        assert "Safe to close this session." in result.stdout
+        launch_log = Path(next(
+            line.removeprefix(">> log: ") for line in result.stdout.splitlines()
+            if line.startswith(">> log: ")
+        ))
+        _wait_for_file(root / "waiting")
+        assert not any("score" in call for call in _calls(root / "docker.jsonl"))
+        [started] = _calls(root / "telegram.jsonl")
+        assert "qwen4-performance started" in started["message"]
+    finally:
+        (root / "release").touch()
+
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if _calls(root / "telegram.jsonl") and ">> comparison:" in launch_log.read_text():
+            break
+        time.sleep(0.01)
+    assert ">> comparison:" in launch_log.read_text(), launch_log.read_text()
+    operations = _calls(root / "docker.jsonl")
+    [collect, score] = [call for call in operations if call[0] == "run"]
+    assert collect[collect.index("--network") + 1] == "ollama-net"
+    assert collect[collect.index("--preset") + 1] == "qwen4-performance"
+    assert collect[collect.index("--repeat") + 1] == "2"
+    assert score[score.index("--network") + 1] == "none"
+    assert any(mount.endswith(":/raw:ro") for mount in score)
+    assert all("--env-file" not in command for command in (collect, score))
+    assert sum(call[0] == "exec" and "date" in call for call in operations) == 1
+    sends = _calls(root / "telegram.jsonl")
+    finished = next(row for row in sends if "finished" in row.get("message", ""))
+    assert "finished (exit 1)" in finished["message"]
+    assert "1/2 cases passed" in finished["message"]
+    comparison, answers = (row for row in sends if row["method"] == "sendDocument")
+    assert comparison["document"].endswith("-onbox-compare.md")
+    assert answers["document"].endswith("-onbox-answers.md")
+    assert comparison["content"] == "# Fixture performance comparison\n"
+    assert "fake-token" not in launch_log.read_text()
+
+
+def test_interrupt_stops_only_the_collector_and_reports_exit_130(runner_env):
+    root, env = runner_env
+    with subprocess.Popen(
+        ["bash", str(_RUNNER), "--qwen4-performance"],
+        env={**env, "FOREGROUND": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as process:
+        try:
+            _wait_for_file(root / "waiting")
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=5)
+        finally:
+            (root / "release").touch()
+            if process.poll() is None:
+                process.kill()
+    assert process.returncode == 130, (stdout, stderr)
+    operations = _calls(root / "docker.jsonl")
+    assert [call for call in operations if call[0] == "stop"] == [["stop", "-t", "3", "ae01bbc"]]
+    assert not any("score" in call for call in operations)
+    started, interrupted = _calls(root / "telegram.jsonl")
+    assert "started" in started["message"]
+    assert "interrupted (exit 130)" in interrupted["message"]

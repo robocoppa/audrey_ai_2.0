@@ -461,6 +461,12 @@ export type SearchTarget =
   | { kind: "agent"; task_id: string; step_id?: "plan" | "research" | "review" }
   | { kind: "knowledge"; project_id: string; entry_id: string };
 
+export interface SearchPdfLocation {
+  kind: "pdf_page";
+  page: number;
+  offset: number;
+}
+
 export interface SearchResult {
   id: string;
   source_id: string;
@@ -476,6 +482,7 @@ export interface SearchResult {
   private_required: boolean;
   availability: "available" | "text_only";
   target: SearchTarget;
+  location?: SearchPdfLocation;
 }
 
 export interface SearchResponse extends ListResponse<SearchResult> {
@@ -507,6 +514,7 @@ export interface SearchSource {
   target: SearchTarget;
   availability: "available" | "text_only";
   private_required: boolean;
+  location?: SearchPdfLocation;
 }
 
 export function searchContent(query: string, options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResponse> {
@@ -521,7 +529,23 @@ export function searchContent(query: string, options: SearchOptions = {}, signal
 
 export function getSearchSource(result: SearchResult, offset = result.offset, signal?: AbortSignal): Promise<SearchSource> {
   const params = new URLSearchParams({ source_id: result.source_id, revision: result.revision, offset: String(offset) });
+  const location = searchPdfLocation(result);
+  if (location) params.set("location_offset", String(location.offset));
   return apiJson<SearchSource>(`/api/search/source?${params}`, { signal, cache: "no-store" });
+}
+
+export function isPdfPageNumber(page: unknown): page is number {
+  return typeof page === "number" && Number.isInteger(page) && page >= 1 && page <= 2000;
+}
+
+export function searchPdfLocation(source: SearchResult | SearchSource): SearchPdfLocation | undefined {
+  const location = source.location;
+  if (location?.kind !== "pdf_page" || source.kind !== "file" || source.target?.kind !== "file"
+    || source.target.artifact !== "text" || source.availability !== "available"
+    || !isPdfPageNumber(location.page)
+    || !Number.isInteger(location.offset) || location.offset < 0 || location.offset >= 500_000
+    || ("total_chars" in source && location.offset >= source.total_chars)) return;
+  return location;
 }
 
 export type AgentTaskStatus = "queued" | "running" | "paused" | "waiting_for_input" | "completed" | "cancelled" | "failed";

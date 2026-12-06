@@ -18,7 +18,7 @@ from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.routes.inflight import UserInflightRegistry
 from audrey.scheduling import current_local_workload
 
-MODEL = "qwen3.8:latest"
+MODEL = "qwen4:latest"
 
 
 def answer(suggestions=None, **changes):

@@ -302,13 +302,13 @@ async def execute_note_only(s, *, request_file_read=False):
 
     async def provider(request):
         if request.url.path == "/api/tags":
-            return r.httpx.Response(200, json={"models": [{"name": "qwen3.8:latest", "digest": "a" * 64}]})
+            return r.httpx.Response(200, json={"models": [{"name": "qwen4:latest", "digest": "a" * 64}]})
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {
                 "general.architecture": "qwen3", "general.parameter_count": 27000000000}})
         require(request.url.path == "/api/chat" and len(requests) < 5, "Unexpected Knowledge Agent model work was dispatched.")
         payload = json.loads(request.content)
-        require(payload["model"] == "qwen3.8:latest", "File-backed notes reached a nonlocal model.")
+        require(payload["model"] == "qwen4:latest", "File-backed notes reached a nonlocal model.")
         serialized = json.dumps(payload["messages"])
         require(chosen.text not in serialized and chosen.id not in serialized and chosen.name not in serialized,
                 "Knowledge reuse dispatched a file body, filename or implicit file-tool ID.")

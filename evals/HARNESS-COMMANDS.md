@@ -55,6 +55,39 @@ cat testing-out/last-research-run.log                                    # launc
 
 **Output:** `testing-out/<stamp>-<LABEL>-onbox-answers.md` (+ `-results.json`).
 
+### Qwen 4 performance benchmark on Tower
+
+From `/mnt/user/appdata/audrey_ai_2.0`, check the installed Ollama tags and the
+request count. This uses the existing eval image and live checkout files.
+
+```bash
+evals/eval-onbox.sh --qwen4-performance --check
+```
+
+Once preflight prints `192 planned requests`, start the detached run.
+
+```bash
+evals/eval-onbox.sh --qwen4-performance
+```
+
+The launcher prints the log path and returns the terminal. Telegram sends a start
+notice and attaches the comparison and answers on completion. The run's
+`testing-out/<stamp>-qwen4-performance/` directory holds the reports, per-case
+JSON and raw replies. `docker logs --follow audrey-eval` shows collection progress.
+
+The default runs the same eight saved coding, reasoning, grounding and writing
+cases three times on Qwen 4, Qwen 3.8, Muse Glimmer, Kimi K3.1 Pro, DeepSeek V4 Pro,
+GLM 5.3, MiniMax M3.1 Flash and Hy4. It records one separate priming request per
+model. The report shows first visible text, wall time, native token rates when
+reported, and automated quality checks. Provider thinking defaults and network
+latency contribute to these timings. First-request timing depends on existing
+model residency.
+
+`--repeat 1` runs 64 measured cases and eight priming calls. `--full` uses all
+26 cases. Use `--models` with comma-separated installed tags to select a lineup
+and `--only` with a case-name substring to isolate a prompt. Add `--check` to
+the exact intended options to verify the model list and count before generation.
+
 ---
 
 ## 2. Eval compare — `eval_compare.py`  (LAPTOP or BOX)

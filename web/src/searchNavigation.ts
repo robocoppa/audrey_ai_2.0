@@ -1,12 +1,12 @@
 import {
-  ApiError, getAgentTask, getConversation, getFile, getProject, getSearchSource,
+  ApiError, getAgentTask, getConversation, getFile, getProject, getSearchSource, searchPdfLocation,
   type AgentTask, type AudreyFile, type AudreyProject, type Conversation,
-  type SearchResult, type SearchTarget,
+  type SearchResult, type SearchSource, type SearchTarget,
 } from "./api";
 
 type WorkspaceTarget =
   | { kind: "message"; conversation: Conversation; messageId: string }
-  | { kind: "file"; file: AudreyFile; artifact: Extract<SearchTarget, { kind: "file" }>["artifact"] }
+  | { kind: "file"; file: AudreyFile; artifact: Extract<SearchTarget, { kind: "file" }>["artifact"]; initialPdfPage?: number }
   | { kind: "agent"; task: AgentTask }
   | { kind: "knowledge"; project: AudreyProject; entryId: string };
 
@@ -19,6 +19,12 @@ function sameTarget(left: SearchTarget, right: SearchTarget): boolean {
     case "agent": return right.kind === "agent" && left.task_id === right.task_id && left.step_id === right.step_id;
     case "knowledge": return right.kind === "knowledge" && left.project_id === right.project_id && left.entry_id === right.entry_id;
   }
+}
+
+export function confirmedPdfLocation(result: SearchResult, source: SearchSource) {
+  const requested = searchPdfLocation(result);
+  const current = searchPdfLocation(source);
+  return requested && current?.offset === requested.offset ? current : undefined;
 }
 
 /** Read owned canonical work, then recheck the original source revision before following it. */
@@ -61,5 +67,10 @@ export async function resolveSearchWorkspace(result: SearchResult, signal: Abort
   if (signal.aborted) throw new DOMException("Navigation cancelled.", "AbortError");
   if (source.source_id !== result.source_id || source.revision !== result.revision || source.kind !== result.kind
     || source.private_required !== result.private_required || !sameTarget(source.target, result.target)) throw changed();
+  if (destination.kind === "file" && destination.file.kind === "text" && destination.file.origin !== "generated"
+    && destination.file.status === "ready" && destination.file.mime === "application/pdf" && !destination.file.source_freed_at) {
+    const location = confirmedPdfLocation(result, source);
+    if (location) destination.initialPdfPage = location.page;
+  }
   return destination;
 }

@@ -312,18 +312,22 @@ describe("App", () => {
     expect(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
   });
 
-  it.each(["message", "file", "agent", "knowledge"] as const)("follows a Search %s into its existing workspace after revalidating the source", async (kind) => {
+  it.each(["message", "file", "pdf", "agent", "knowledge"] as const)("follows a Search %s into its existing workspace after revalidating the source", async (variant) => {
     workspaceMock.enabled = workspaceMock.projectBridge = true;
     const base = mockCapabilitySession("degraded").getMockImplementation()!;
+    const kind = variant === "pdf" ? "file" : variant;
+    const pdf = variant === "pdf";
     const target: SearchTarget = kind === "message" ? { kind, conversation_id: "saved-chat", message_id: "saved-message", sequence: 2 }
       : kind === "file" ? { kind, file_id: "saved-file", artifact: "text" }
       : kind === "agent" ? { kind, task_id: BRIDGE_AGENT.id, step_id: "review" }
       : { kind, project_id: BRIDGE_PROJECT.id, entry_id: "note" };
     const result = { id: "match", source_id: "source", kind, revision: "saved", title: "Matching work", excerpt: "local text", highlights: [], offset: 0,
-      updated_at: BRIDGE_PROJECT.updated_at, project_id: null, private_required: false, availability: "available", target };
-    const file = { id: "saved-file", filename: "Linked file.txt", kind: "text", mime: "text/plain", bytes: 12,
+      updated_at: BRIDGE_PROJECT.updated_at, project_id: null, private_required: false, availability: "available", target,
+      ...(pdf ? { location: { kind: "pdf_page", page: 2, offset: 10 } } : {}) };
+    const file = { id: "saved-file", filename: pdf ? "Linked file.pdf" : "Linked file.txt", kind: "text", mime: pdf ? "application/pdf" : "text/plain", bytes: 12,
       uploaded_at: BRIDGE_PROJECT.created_at, chunks: 1, status: "ready", failure_reason: "", duration_s: 0, summary: "", source_freed_at: "", leased_at: "", source_url: "", transcript_source: "", fetch_downloaded_bytes: 0, fetch_total_bytes: 0 };
-    const source = { ...result, text: "Canonical local text", total_chars: 20, next_offset: null };
+    const source = { ...result, text: "Canonical local text", total_chars: 20, next_offset: null,
+      ...(pdf ? { location: { kind: "pdf_page", page: 3, offset: 10 } } : {}) };
     const fetchMock = vi.fn<(path: string, options?: RequestInit) => Promise<Response>>((path) => {
       const payload = path.startsWith("/api/search/source?") ? source
         : path.startsWith("/api/search?") ? { items: [result], next_cursor: null, warnings: [], partial: false, indexing: false }
@@ -331,7 +335,8 @@ describe("App", () => {
         : path === `/api/agents/${BRIDGE_AGENT.id}` ? BRIDGE_AGENT
         : path === `/api/projects/${BRIDGE_PROJECT.id}` ? BRIDGE_PROJECT
         : path === "/api/files/saved-file" ? file
-        : path === "/api/files" ? { items: [file], total_bytes: 12, limits: { max_user_bytes: 1000, allowed_extensions: [".txt"], fetch_hosts: [] } }
+        : path === "/api/files" ? { items: [file], total_bytes: 12, limits: { max_user_bytes: 1000, allowed_extensions: [pdf ? ".pdf" : ".txt"], fetch_hosts: [] } }
+        : path === "/api/files/saved-file/preview" && pdf ? { id: file.id, filename: file.filename, kind: "pdf", format: "pdf", page_count: 4, truncated: false }
         : path.startsWith("/api/files/saved-file/text") ? { id: file.id, text: "Linked file text", offset: 0, next_offset: null, total_chars: 16 }
         : null;
       return payload ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })) : base(path);
@@ -342,15 +347,21 @@ describe("App", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search your content" }), { target: { value: "local" } });
     fireEvent.submit(screen.getByRole("search"));
     fireEvent.click(await screen.findByRole("button", { name: `Open ${kind === "message" ? "chat" : kind}: Matching work` }));
-    const label = kind === "message" ? "Open conversation" : kind === "knowledge" ? "Open Project" : `Open ${kind}`;
+    const label = pdf ? "Open PDF page 3" : kind === "message" ? "Open conversation" : kind === "knowledge" ? "Open Project" : `Open ${kind}`;
     fireEvent.click(await screen.findByRole("button", { name: label }));
     if (kind === "message") expect(await screen.findByText("Opened conversation saved-chat at saved-message")).toBeVisible();
     if (kind === "knowledge") expect(await screen.findByRole("heading", { name: BRIDGE_PROJECT.name })).toBeVisible();
     if (kind === "agent") expect(await screen.findByRole("heading", { name: BRIDGE_AGENT.title })).toBeVisible();
-    if (kind === "file") {
+    if (variant === "file") {
       expect(await screen.findByRole("heading", { name: file.filename })).toBeVisible();
       expect(screen.getByRole("button", { name: "Transcript" })).toHaveAttribute("aria-pressed", "true");
       expect(await screen.findByText("Linked file text")).toBeVisible();
+    }
+    if (pdf) {
+      const page = await screen.findByRole("region", { name: "PDF page 3" });
+      expect(page.querySelector("img")).toHaveAttribute("src", "/api/files/saved-file/preview/pages/3");
+      expect(screen.queryByRole("region", { name: "PDF page 1" })).not.toBeInTheDocument();
+      expect(fetchMock.mock.calls.filter(([path]) => path.includes("location_offset=10"))).toHaveLength(2);
     }
     expect(screen.queryByRole("complementary", { name: "Search" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([path]) => path.startsWith("/api/search/source?"))).toHaveLength(2);

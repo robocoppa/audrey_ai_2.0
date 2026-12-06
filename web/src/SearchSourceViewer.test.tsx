@@ -66,6 +66,31 @@ describe("SearchSourceViewer", () => {
     expect(container.querySelector("mark")).toBeNull();
   });
 
+  it("opens the PDF page verified by the source read instead of the list suggestion", async () => {
+    const saved = deferred<SearchSource>();
+    const target = { kind: "file", file_id: "pdf", artifact: "text" } as const;
+    const item = result({ kind: "file", target, location: { kind: "pdf_page", page: 2, offset: 102 } });
+    const confirmed = { kind: "pdf_page", page: 3, offset: 102 } as const;
+    const open = vi.fn();
+    vi.mocked(api.getSearchSource).mockReturnValue(saved.promise);
+    render(<SearchSourceViewer presentation="inline" result={item} onClose={vi.fn()} onOpenWorkspace={open} />);
+    expect(screen.queryByRole("button", { name: /^Open PDF page/u })).not.toBeInTheDocument();
+    await act(async () => saved.resolve(source({ kind: "file", target, location: confirmed })));
+    fireEvent.click(await screen.findByRole("button", { name: "Open PDF page 3" }));
+    expect(open).toHaveBeenCalledExactlyOnceWith({ ...item, location: confirmed }, expect.any(AbortSignal));
+  });
+
+  it("opens the file normally when the source no longer confirms its PDF locator", async () => {
+    const target = { kind: "file", file_id: "pdf", artifact: "text" } as const;
+    const item = result({ kind: "file", target, location: { kind: "pdf_page", page: 3, offset: 102 } });
+    const open = vi.fn();
+    vi.mocked(api.getSearchSource).mockResolvedValue(source({ kind: "file", target, availability: "text_only" }));
+    render(<SearchSourceViewer presentation="inline" result={item} onClose={vi.fn()} onOpenWorkspace={open} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open file" }));
+    expect(screen.getByText("Saved text retained · original unavailable")).toBeVisible();
+    expect(open.mock.calls[0][0]).not.toHaveProperty("location");
+  });
+
   it("clears navigation while a replacement source loader revalidates the same result", async () => {
     const pendingNavigation = deferred<void>();
     const pendingSource = deferred<SearchSource>();

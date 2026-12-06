@@ -325,7 +325,7 @@ class WatchExecutor:
                 policy = await _verify_local(client, model, endpoint)
             except AgentDispatchStoppedError:
                 await authorize()
-                raise WatchCheckError("Local qwen3.8 could not be verified; cloud fallback is disabled.") from None
+                raise WatchCheckError(f"Local {model} could not be verified; cloud fallback is disabled.") from None
 
             async def check_generation():
                 await authorize()
@@ -333,7 +333,7 @@ class WatchExecutor:
                     await _verify_local(client, model, endpoint, policy)
                 except AgentDispatchStoppedError:
                     await authorize()
-                    raise WatchCheckError("Local qwen3.8 could not be verified; cloud fallback is disabled.") from None
+                    raise WatchCheckError(f"Local {model} could not be verified; cloud fallback is disabled.") from None
                 await authorize()
                 await repository.reserve_operation(**operation_scope, kind="model")
                 check_source_time()

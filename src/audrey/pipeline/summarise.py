@@ -134,7 +134,7 @@ def brief_video_summary(raw: str) -> str:
 #: pool and is roughly 45 minutes of speech.
 DEFAULT_INPUT_BUDGET = 24_000
 
-DEFAULT_MODEL = "qwen3.8:latest"
+DEFAULT_MODEL = "qwen4:latest"
 DEFAULT_FALLBACK_MODEL = "ornith-1.5:35b"
 DEFAULT_TIMEOUT_S = 180.0
 

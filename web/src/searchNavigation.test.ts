@@ -43,6 +43,29 @@ describe("Search workspace navigation", () => {
     expect(await resolveSearchWorkspace(result, new AbortController().signal)).toEqual({ kind: "file", file, artifact: "text" });
   });
 
+  it("uses the final authoritative PDF location for the selected file", async () => {
+    const result: api.SearchResult = { ...item({ kind: "file", file_id: file.id, artifact: "text" }), availability: "available", location: { kind: "pdf_page", page: 2, offset: 5 } };
+    const pdf = { ...file, filename: "Owned document.pdf", mime: "application/pdf", source_freed_at: "" };
+    vi.spyOn(api, "getFile").mockResolvedValue(pdf);
+    const read = vi.spyOn(api, "getSearchSource").mockResolvedValue({ ...proof(result), location: { kind: "pdf_page", page: 3, offset: 5 } });
+    const signal = new AbortController().signal;
+    expect(await resolveSearchWorkspace(result, signal)).toEqual({ kind: "file", file: pdf, artifact: "text", initialPdfPage: 3 });
+    expect(read).toHaveBeenCalledExactlyOnceWith(result, result.offset, signal);
+  });
+
+  it.each([
+    { location: undefined },
+    { location: { kind: "pdf_page", page: 3, offset: 6 } as const },
+    { location: { kind: "pdf_page", page: 0, offset: 5 } as const },
+    { availability: "text_only" as const },
+  ])("falls back to the ordinary file when the PDF locator is unavailable or invalid %j", async (patch) => {
+    const result: api.SearchResult = { ...item({ kind: "file", file_id: file.id, artifact: "text" }), availability: "available", location: { kind: "pdf_page", page: 3, offset: 5 } };
+    const pdf = { ...file, filename: "Owned document.pdf", mime: "application/pdf", source_freed_at: "" };
+    vi.spyOn(api, "getFile").mockResolvedValue(pdf);
+    vi.spyOn(api, "getSearchSource").mockResolvedValue({ ...proof(result), ...patch });
+    expect(await resolveSearchWorkspace(result, new AbortController().signal)).toEqual({ kind: "file", file: pdf, artifact: "text" });
+  });
+
   it("opens the existing report task without requiring its former Project to exist", async () => {
     const result = item({ kind: "agent", task_id: "agent", step_id: "review" });
     const task = { id: "agent", project_context: { available: false } } as api.AgentTask;

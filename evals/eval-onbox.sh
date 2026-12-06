@@ -22,6 +22,8 @@
 #   evals/eval-onbox.sh audrey_deep eval_prompts_deep.json
 #   evals/eval-onbox.sh --cloud-bakeoff --check
 #   nohup evals/eval-onbox.sh --cloud-bakeoff > testing-out/cloud-bakeoff.log 2>&1 &
+#   evals/eval-onbox.sh --qwen4-performance --check
+#   evals/eval-onbox.sh --qwen4-performance               # self-detaching
 #   MODEL=audrey_fast CASES=eval_prompts_fast.json evals/eval-onbox.sh
 #
 #   # Code / topics protocols (LABEL de-collides the answers file from a plain
@@ -70,19 +72,24 @@ CONTAINER="${CONTAINER:-audrey-eval}"
 # model + cases: first two positional args, or env, or the research defaults
 MODEL="${MODEL:-${1:-audrey_research}}"
 CASES="${CASES:-${2:-eval_prompts_protocol.json}}"
-CLOUD_BAKEOFF=0
-CLOUD_FOREGROUND=0
-CLOUD_ARGS=()
-if [[ "${1:-}" == "--cloud-bakeoff" ]]; then
-  CLOUD_BAKEOFF=1
+DIRECT_BAKEOFF=0
+DIRECT_FOREGROUND=0
+QWEN_PERFORMANCE=0
+DIRECT_ARGS=()
+if [[ "${1:-}" == "--cloud-bakeoff" || "${1:-}" == "--qwen4-performance" ]]; then
+  DIRECT_BAKEOFF=1
+  MODEL="${1#--}"
   shift
-  CLOUD_ARGS=("$@")
+  DIRECT_ARGS=("$@")
+  if [[ "${MODEL}" == "qwen4-performance" ]]; then
+    QWEN_PERFORMANCE=1
+    DIRECT_ARGS=("$@" --preset qwen4-performance)
+  fi
   for arg in "$@"; do
     if [[ "${arg}" == "--check" || "${arg}" == "--help" || "${arg}" == "-h" ]]; then
-      CLOUD_FOREGROUND=1
+      DIRECT_FOREGROUND=1
     fi
   done
-  MODEL=cloud-bakeoff
   CASES=eval_prompts_cloud_models.json
 fi
 # LABEL names the output files (default: the model — the historical naming).
@@ -102,7 +109,7 @@ LABEL="${LABEL:-${MODEL}}"
 # container what time it is needs no hardcoded zone and cannot drift if either
 # clock is changed later. Falls back to the host clock, loudly, if it is down.
 STAMP_FROM="${STAMP_FROM:-audrey}"
-STAMP="$(docker exec "${STAMP_FROM}" date +%F-%H%M%S 2>/dev/null || true)"
+STAMP="${_AUDREY_EVAL_STAMP:-$(docker exec "${STAMP_FROM}" date +%F-%H%M%S 2>/dev/null || true)}"
 if [[ -z "${STAMP}" ]]; then
   STAMP="$(date +%F-%H%M%S)"
   echo "WARN: could not read ${STAMP_FROM}'s clock; stamping with the host's" \
@@ -157,19 +164,47 @@ fi
 # reported exit 2 as "❌ setup error — nothing probed".
 notify_setup_failure() {
   local msg="$1"
+  [[ "${NOTIFY:-1}" != "0" ]] || return 0
   [[ -f "${WATCHDOG_ENV}" ]] || return 0
   # shellcheck disable=SC1090
   set -a; . "${WATCHDOG_ENV}"; set +a
   [[ -n "${WATCHDOG_TOKEN:-}" && -n "${WATCHDOG_CHAT_ID:-}" ]] || return 0
-  curl -s "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendMessage" \
+  curl -fs --max-time 20 "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendMessage" \
     -d chat_id="${WATCHDOG_CHAT_ID}" \
     -d "text=❌ Audrey eval SETUP ERROR (exit 2) — nothing ran.
 ${msg}" >/dev/null || true
+  if [[ -n "${_AUDREY_EVAL_LOG:-}" ]]; then
+    send_eval_document "${_AUDREY_EVAL_LOG}"
+  fi
+}
+
+send_eval_document() {
+  local report_file="$1"
+  if [[ -f "${report_file}" ]]; then
+    curl -fs --max-time 60 "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendDocument" \
+      -F chat_id="${WATCHDOG_CHAT_ID}" \
+      -F document=@"${report_file}" \
+      >/dev/null || echo "WARN: Telegram document send failed (file still on box)." >&2
+  fi
 }
 
 die() { echo "ERROR: $*" >&2; notify_setup_failure "$*"; exit 2; }
+if [[ "${QWEN_PERFORMANCE}" == "1" && "${DIRECT_FOREGROUND}" == "0" \
+    && "${FOREGROUND:-0}" != "1" && -z "${_AUDREY_EVAL_LOG:-}" ]]; then
+  command -v setsid >/dev/null && command -v nohup >/dev/null \
+    || die "setsid and nohup are required for detached runs."
+  mkdir -p -m 700 "${OUT_DIR}" || die "cannot create ${OUT_DIR}."
+  launch_log="$(mktemp "${OUT_DIR}/${STAMP}-qwen4-performance-XXXXXXXX.log")" \
+    || die "cannot create the benchmark log in ${OUT_DIR}."
+  _AUDREY_EVAL_LOG="${launch_log}" _AUDREY_EVAL_STAMP="${STAMP}" \
+    setsid nohup bash "${BASH_SOURCE[0]}" --qwen4-performance "$@" \
+    </dev/null >>"${launch_log}" 2>&1 &
+  echo ">> Qwen 4 benchmark running detached. Safe to close this session."
+  echo ">> log: ${launch_log}"
+  exit 0
+fi
 command -v docker >/dev/null || die "docker not found — run this on the box, not the laptop."
-if [[ "${CLOUD_BAKEOFF}" == "0" ]]; then
+if [[ "${DIRECT_BAKEOFF}" == "0" ]]; then
   [[ -f "${EVAL_ENV}" ]] || die "eval env-file missing: ${EVAL_ENV} (see phase-27 step 2)."
 fi
 docker image inspect "${IMAGE}" >/dev/null 2>&1 || die "image ${IMAGE} not built (see phase-27 step 1)."
@@ -191,7 +226,7 @@ mkdir -p "${OUT_DIR}"; chmod 700 "${OUT_DIR}"
 # this readiness gate.
 READY_TIMEOUT="${READY_TIMEOUT:-180}"
 READY_DEFAULT=audrey
-if [[ "${CLOUD_BAKEOFF}" == "1" ]]; then
+if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
   READY_DEFAULT=ollama
 fi
 READY_CONTAINERS="${READY_CONTAINERS:-${READY_DEFAULT}}"
@@ -253,27 +288,53 @@ else
   echo ">> harness: baked into ${IMAGE}"
 fi
 
-notify_cloud_start() (
+notify_direct_start() (
+  [[ "${NOTIFY:-1}" != "0" ]] || return 0
   [[ -f "${WATCHDOG_ENV}" ]] || return 0
   # shellcheck disable=SC1090
   set -a; . "${WATCHDOG_ENV}"; set +a
   [[ -n "${WATCHDOG_TOKEN:-}" && -n "${WATCHDOG_CHAT_ID:-}" ]] || return 0
-  curl -s "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendMessage" \
+  curl -fs --max-time 20 "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendMessage" \
     -d chat_id="${WATCHDOG_CHAT_ID}" \
-    -d "text=Audrey cloud bake-off started → ${RUN_DIR}" >/dev/null \
+    -d "text=Audrey ${MODEL} started → ${RUN_DIR}" >/dev/null \
     || echo "WARN: Telegram start message failed." >&2
 )
 
+interrupt_qwen_benchmark() {
+  trap - INT TERM
+  local score_id="" benchmark_container
+  if [[ -f "${RUN_DIR}/score.cid" ]]; then
+    score_id="$(cat "${RUN_DIR}/score.cid")"
+  fi
+  for benchmark_container in "${collector_id:-}" "${score_id}"; do
+    if [[ "${benchmark_container}" =~ ^[a-f0-9]+$ ]]; then
+      docker stop -t 3 "${benchmark_container}" >/dev/null 2>&1 || true
+    fi
+  done
+  echo ">> benchmark interrupted (exit 130)"
+  if [[ "${NOTIFY:-1}" != "0" && -f "${WATCHDOG_ENV}" ]]; then
+    # shellcheck disable=SC1090
+    set -a; . "${WATCHDOG_ENV}"; set +a
+    if [[ -n "${WATCHDOG_TOKEN:-}" && -n "${WATCHDOG_CHAT_ID:-}" ]]; then
+      curl -fs --max-time 20 "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendMessage" \
+        -d chat_id="${WATCHDOG_CHAT_ID}" \
+        -d "text=⛔ Audrey ${MODEL} interrupted (exit 130) → ${RUN_DIR}" >/dev/null || true
+      if [[ -n "${_AUDREY_EVAL_LOG:-}" ]]; then send_eval_document "${_AUDREY_EVAL_LOG}"; fi
+    fi
+  fi
+  exit 130
+}
+
 SCORE_LOG=""
-if [[ "${CLOUD_BAKEOFF}" == "1" ]]; then
+if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
   [[ "${LIVE_SCRIPTS:-1}" == "1" && -f "${SCRIPT_DIR}/eval_cloud_models.py" \
     && -f "${SCRIPT_DIR}/eval_compare.py" ]] \
-    || die "cloud bake-off requires the live eval scripts in ${SCRIPT_DIR}."
-  CLOUD_RUNTIME=(--entrypoint python --read-only --cap-drop ALL
+    || die "direct bake-offs require the live eval scripts in ${SCRIPT_DIR}."
+  DIRECT_RUNTIME=(--entrypoint python --read-only --cap-drop ALL
     --security-opt no-new-privileges "${SCRIPT_MOUNT[@]}")
-  if [[ "${CLOUD_FOREGROUND}" == "1" ]]; then
-    docker run --rm --network "${NETWORK}" "${CLOUD_RUNTIME[@]}" "${IMAGE}" \
-      /eval/eval_cloud_models.py collect --capture /unused "${CLOUD_ARGS[@]}"
+  if [[ "${DIRECT_FOREGROUND}" == "1" ]]; then
+    docker run --rm --network "${NETWORK}" "${DIRECT_RUNTIME[@]}" "${IMAGE}" \
+      /eval/eval_cloud_models.py collect --capture /unused "${DIRECT_ARGS[@]}"
     exit "$?"
   fi
 
@@ -282,26 +343,44 @@ if [[ "${CLOUD_BAKEOFF}" == "1" ]]; then
   OUT_DIR="${RUN_DIR}/reports"
   COMPARE_FILE="${STAMP}-${LABEL}-onbox-compare.md"
   mkdir -m 700 "${RUN_DIR}" && mkdir -m 700 "${RUN_DIR}/raw" "${OUT_DIR}" \
-    || die "cannot create new cloud bake-off directory ${RUN_DIR}."
+    || die "cannot create new benchmark directory ${RUN_DIR}."
   docker rm "${CONTAINER}" >/dev/null 2>&1 || true
-  docker run -d --name "${CONTAINER}" --network "${NETWORK}" \
-    "${CLOUD_RUNTIME[@]}" -v "${RUN_DIR}/raw:/raw" "${IMAGE}" \
-    /eval/eval_cloud_models.py collect "${CLOUD_ARGS[@]}" --capture /raw/responses.jsonl \
+  collector_id="$(docker run -d --name "${CONTAINER}" --network "${NETWORK}" \
+    "${DIRECT_RUNTIME[@]}" -v "${RUN_DIR}/raw:/raw" "${IMAGE}" \
+    /eval/eval_cloud_models.py collect "${DIRECT_ARGS[@]}" --capture /raw/responses.jsonl)" \
     || die "could not start the Ollama collector."
-  echo ">> collecting cloud replies → ${RUN_DIR}/raw/responses.jsonl"
-  notify_cloud_start
-  rc="$(docker wait "${CONTAINER}")" || rc=3
+  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then trap interrupt_qwen_benchmark INT TERM; fi
+  echo ">> collecting Ollama replies → ${RUN_DIR}/raw/responses.jsonl"
+  notify_direct_start
+  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+    docker wait "${collector_id}" > "${RUN_DIR}/collect.status" &
+    if wait "$!"; then
+      read -r rc < "${RUN_DIR}/collect.status" || rc=3
+    else
+      rc=3
+    fi
+  else
+    rc="$(docker wait "${CONTAINER}")" || rc=3
+  fi
   if [[ "${rc}" == "0" ]]; then
     SCORE_LOG="${RUN_DIR}/score.log"
     echo ">> scoring recorded replies offline → ${OUT_DIR}"
-    docker run --rm --init --network none --pids-limit 64 --memory 512m \
-      "${CLOUD_RUNTIME[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+    SCORE_ARGS=(--rm --init --network none --pids-limit 64 --memory 512m \
+      "${DIRECT_RUNTIME[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=64m \
       -v "${RUN_DIR}/raw:/raw:ro" -v "${OUT_DIR}:/out" "${IMAGE}" \
       /eval/eval_cloud_models.py score --capture /raw/responses.jsonl \
       --answers "/out/${SAVE_FILE}" --results "/out/${RESULTS_FILE}" \
-      --compare "/out/${COMPARE_FILE}" > "${SCORE_LOG}" 2>&1
-    rc="$?"
+      --compare "/out/${COMPARE_FILE}")
+    if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+      docker run --cidfile "${RUN_DIR}/score.cid" "${SCORE_ARGS[@]}" > "${SCORE_LOG}" 2>&1 &
+      wait "$!"
+      rc="$?"
+    else
+      docker run "${SCORE_ARGS[@]}" > "${SCORE_LOG}" 2>&1
+      rc="$?"
+    fi
   fi
+  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then trap - INT TERM; fi
 else
   # Remove stopped containers. Docker refuses to remove an active run.
   docker rm "${CONTAINER}" >/dev/null 2>&1 || true
@@ -351,7 +430,9 @@ fi
 #   2. the ANSWERS FILE as a document (the full output — text messages cap at
 #      4096 chars, but the answers file is ~68 KB, so it must go as sendDocument,
 #      which allows up to 50 MB).
-if [[ -f "${WATCHDOG_ENV}" ]]; then
+if [[ "${NOTIFY:-1}" == "0" ]]; then
+  :
+elif [[ -f "${WATCHDOG_ENV}" ]]; then
   # shellcheck disable=SC1090
   set -a; . "${WATCHDOG_ENV}"; set +a
   if [[ -n "${WATCHDOG_TOKEN:-}" && -n "${WATCHDOG_CHAT_ID:-}" ]]; then
@@ -365,25 +446,26 @@ if [[ -f "${WATCHDOG_ENV}" ]]; then
       1) verdict="⚠️ completed — some checks FAILED (read the [FAIL] blocks)" ;;
       2) verdict="❌ SETUP ERROR (exit 2) — nothing ran" ;;
       3) verdict="❌ HARNESS CRASHED (exit 3) — traceback in docker logs" ;;
+      130|143) verdict="⛔ interrupted" ;;
       *) verdict="❌ exit ${rc}" ;;
     esac
     # Pull the harness's own pass/fail summary line from the container logs.
     summary="$(run_log 2>&1 | grep -E 'cases passed' | tail -1)"
     api="https://api.telegram.org/bot${WATCHDOG_TOKEN}"
 
-    curl -s "${api}/sendMessage" \
+    curl -fs --max-time 20 "${api}/sendMessage" \
       -d chat_id="${WATCHDOG_CHAT_ID}" \
       -d "text=${verdict} Audrey eval ${MODEL} finished (exit ${rc}) → ${SAVE_FILE}
 ${summary:-（summary unavailable）}" \
       >/dev/null || echo "WARN: Telegram summary send failed." >&2
 
-    # Attach the full answers file as a document.
-    if [[ -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
-      curl -s "${api}/sendDocument" \
-        -F chat_id="${WATCHDOG_CHAT_ID}" \
-        -F document=@"${OUT_DIR}/${SAVE_FILE}" \
-        >/dev/null || echo "WARN: Telegram document send failed (file still on box)." >&2
+    if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+      send_eval_document "${OUT_DIR}/${COMPARE_FILE}"
+      if [[ ! -f "${OUT_DIR}/${COMPARE_FILE}" && ! -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
+        send_eval_document "${_AUDREY_EVAL_LOG:-${SCORE_LOG}}"
+      fi
     fi
+    send_eval_document "${OUT_DIR}/${SAVE_FILE}"
   else
     echo "WARN: WATCHDOG_TOKEN/CHAT_ID not in ${WATCHDOG_ENV}; skipped notify." >&2
   fi
@@ -393,7 +475,7 @@ fi
 
 echo ">> answers: ${OUT_DIR}/${SAVE_FILE}"
 echo ">> results: ${OUT_DIR}/${RESULTS_FILE}  (feed to evals/eval_compare.py)"
-if [[ "${CLOUD_BAKEOFF}" == "1" ]]; then
+if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
   echo ">> comparison: ${OUT_DIR}/${COMPARE_FILE}"
 fi
 exit "${rc}"

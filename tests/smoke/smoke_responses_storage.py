@@ -26,7 +26,7 @@ else:
     import smoke_responses_client_tools as contract
     import smoke_responses_file_inputs as http
 
-MODEL = os.getenv("AUDREY_RESPONSES_STORAGE_MODEL", "audrey_passthrough/qwen3.8:latest")
+MODEL = os.getenv("AUDREY_RESPONSES_STORAGE_MODEL", "audrey_passthrough/qwen4:latest")
 DEFAULT_SNAPSHOT = Path("testing-out/smokes/c3-responses-storage.json")
 ROOT_ANSWER = "STORED_ROOT_OK"
 _TEXT_EVENTS = contract._ALLOWED_EVENTS - {"response.function_call_arguments.delta", "response.function_call_arguments.done"}

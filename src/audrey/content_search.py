@@ -56,6 +56,15 @@ class ContentSearchQuotaError(ContentSearchError):
 
 
 @dataclass(frozen=True)
+class PdfPageSpan:
+    """Physical PDF page and its exact half-open range in extracted text."""
+
+    page: int
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
 class SearchDocument:
     owner_id: str
     source_id: str
@@ -69,6 +78,7 @@ class SearchDocument:
     private_required: bool = False
     target: dict[str, Any] = field(default_factory=dict)
     availability: str = "available"
+    pdf_pages: tuple[PdfPageSpan, ...] = ()
 
 
 def _identifier(value: str, name: str) -> None:

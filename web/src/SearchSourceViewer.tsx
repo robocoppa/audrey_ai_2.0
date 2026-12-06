@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ApiError, getSearchSource, type SearchResult, type SearchSource } from "./api";
+import { confirmedPdfLocation } from "./searchNavigation";
 
 import "./SearchSourceViewer.css";
 
@@ -16,7 +17,7 @@ type ViewerProps = {
 };
 
 export function SearchSourceViewer(props: ViewerProps) {
-  return <SourceViewer key={JSON.stringify([props.result.id, props.result.source_id, props.result.revision, props.result.kind, props.result.target])} {...props} />;
+  return <SourceViewer key={JSON.stringify([props.result.id, props.result.source_id, props.result.revision, props.result.kind, props.result.target, props.result.offset, props.result.location])} {...props} />;
 }
 
 function SourceViewer({ result, onClose, loadSource, presentation = "modal", onOpenWorkspace }: ViewerProps) {
@@ -33,6 +34,13 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
   const close = useRef(onClose);
   const titleId = useId();
   const inline = presentation === "inline";
+  const pdfLocation = source ? confirmedPdfLocation(result, source) : undefined;
+  const workspaceLabels = {
+    message: "Open conversation",
+    file: pdfLocation ? `Open PDF page ${pdfLocation.page}` : "Open file",
+    agent: "Open agent",
+    knowledge: "Open Project",
+  };
 
   useEffect(() => {
     close.current = () => {
@@ -135,7 +143,10 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
     setOpening(true);
     setNavigationError("");
     try {
-      await onOpenWorkspace({ ...result, target: source.target, title: source.title, availability: source.availability, private_required: source.private_required }, controller.signal);
+      const freshResult = { ...result, target: source.target, title: source.title, availability: source.availability, private_required: source.private_required };
+      if (pdfLocation) freshResult.location = pdfLocation;
+      else delete freshResult.location;
+      await onOpenWorkspace(freshResult, controller.signal);
     } catch (reason) {
       if (!controller.signal.aborted && navigation.current === controller) {
         const boundaryError = sourceBoundaryError(reason, Boolean(loadSource));
@@ -171,12 +182,13 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
           {error ? <div className="search-source-error" role="alert"><p>{error}</p>{retryable ? <button type="button" onClick={() => loadPage(request.offset)}>Try again</button> : null}</div> : null}
           {source ? <>
             {onOpenWorkspace && !loading && !error ? <div className="search-source-workspace">
-              <button type="button" disabled={opening} aria-busy={opening} onClick={() => { void openWorkspace(); }}>{opening ? "Opening…" : source.target.kind === "message" ? "Open conversation" : source.target.kind === "file" ? "Open file" : source.target.kind === "agent" ? "Open agent" : "Open Project"}</button>
+              <button type="button" disabled={opening} aria-busy={opening} onClick={() => { void openWorkspace(); }}>{opening ? "Opening…" : workspaceLabels[source.target.kind]}</button>
               {navigationError ? <p role="alert">{navigationError}</p> : null}
             </div> : null}
             <div className="search-source-metadata">
               {source.private_required ? <span>Private</span> : null}
               {source.target.kind === "file" ? <span>{source.target.artifact === "summary" ? "Generated summary" : source.target.artifact === "transcript" ? "Transcript" : source.target.artifact === "visual" ? "Generated visual notes" : "Saved text"}</span> : null}
+              {pdfLocation && !onOpenWorkspace ? <span>PDF page {pdfLocation.page}</span> : null}
               {source.kind === "agent" ? <span>Generated report</span> : null}
               {source.target.kind === "agent" && source.target.step_id ? <span>Saved {source.target.step_id}</span> : null}
               {source.availability === "text_only" ? <span>Saved text retained · original unavailable</span> : null}

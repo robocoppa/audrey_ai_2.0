@@ -48,7 +48,7 @@ from audrey.routes.inflight import UserInflightRegistry
 from audrey.scheduling import current_local_workload
 from audrey.tools.discovery import ToolRegistry, ToolSpec
 
-_MODEL = "qwen3.8:latest"
+_MODEL = "qwen4:latest"
 _PUBLIC_URL = "https://example.com/releases"
 
 
@@ -555,7 +555,7 @@ def test_plan_output_limit_requires_an_integer_in_the_supported_range(invalid):
         AgentSettings(plan_max_tokens_per_call=invalid)
 
 
-@pytest.mark.parametrize("model", ["kimi-k3:cloud", "qwen3.8:cloud", "ornith-1.5:35b"])
+@pytest.mark.parametrize("model", ["kimi-k3:cloud", "qwen4:cloud", "qwen3.8:latest", "ornith-1.5:35b"])
 def test_configuration_cannot_select_a_cloud_or_other_local_model(model):
     with pytest.raises(ValidationError):
         AgentSettings(model=model)
@@ -565,6 +565,7 @@ def test_configuration_cannot_select_a_cloud_or_other_local_model(model):
     "invalid",
     [
         "missing",
+        "legacy_only",
         "remote_tag",
         "remote_show",
         "digest",
@@ -578,8 +579,10 @@ async def test_unverified_local_inventory_stops_before_content_and_has_no_fallba
     task = await _step(state)
     if invalid == "missing":
         state.installed.clear()
+    elif invalid == "legacy_only":
+        state.installed[0].update(name="qwen3.8:latest", model="qwen3.8:latest")
     elif invalid == "remote_tag":
-        state.installed[0]["remote_model"] = "qwen3.8"
+        state.installed[0]["remote_model"] = "qwen4"
     elif invalid == "remote_show":
         state.metadata["remote_host"] = "https://cloud.test"
     elif invalid == "digest":
@@ -592,7 +595,7 @@ async def test_unverified_local_inventory_stops_before_content_and_has_no_fallba
         state.metadata["model_info"] = {}
     else:
         state.installed.append(None)
-    with pytest.raises(AgentDispatchStoppedError, match=r"Local qwen3\.8"):
+    with pytest.raises(AgentDispatchStoppedError, match=r"Local qwen4:latest"):
         await state.executor(task, "plan")
     assert not _content_requests(state)
     assert all(client._client.is_closed for client in state.clients)
@@ -1141,7 +1144,7 @@ async def test_runner_cannot_change_the_pinned_model(state):
         await client.chat(model="kimi-k3:cloud", messages=[])
 
     state.executor.react_runner = wrong_model
-    with pytest.raises(AgentDispatchStoppedError, match=r"only use local qwen3\.8"):
+    with pytest.raises(AgentDispatchStoppedError, match=r"only use local qwen4:latest"):
         await state.executor(task, "research")
     assert not _content_requests(state)
 

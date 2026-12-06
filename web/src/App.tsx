@@ -117,7 +117,7 @@ export function App() {
   const [externalWatchRequest, setExternalWatchRequest] = useState<{ watch: PublicWatch; serial: number; owner: string }>();
   const [projectOpenRequest, setProjectOpenRequest] = useState<{ project: AudreyProject; serial: number; owner: string }>();
   const [conversationOpenRequest, setConversationOpenRequest] = useState<{ conversation: Conversation; messageId?: string; serial: number; owner: string }>();
-  const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; owner: string }>();
+  const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; initialPdfPage?: number; owner: string }>();
   const projectNavigation = useRef<{ serial: number; controller: AbortController | null }>({ serial: 0, controller: null });
   const workspaceOwner = session.status === "ready" ? `${session.user.id}:${workspaceRevision}` : "";
   const cancelProjectNavigation = useCallback(() => {
@@ -262,7 +262,7 @@ export function App() {
           setActiveWorkspace("chat");
           break;
         case "file":
-          setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact, owner: workspaceOwner });
+          setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact, initialPdfPage: target.initialPdfPage, owner: workspaceOwner });
           setFilesOpen(true);
           break;
         case "agent":
@@ -420,6 +420,7 @@ export function App() {
     return <SessionTimeout session={session} onRetry={retrySession} />;
   }
 
+  const selectedFileRequest = fileOpenRequest?.owner === workspaceOwner ? fileOpenRequest : undefined;
   const sessionActions = {
     user: session.user,
     capabilityHealth,
@@ -536,9 +537,10 @@ export function App() {
         <SearchSidebar key={`${session.user.id}:${workspaceRevision}`} open={searchOpen} modal={compactSearch} openRequest={searchOpenRequest} onClose={closeSearch} onOpenWorkspace={openSearchWorkspace} />
       </main>
       {filesOpen ? (
-        <FileManager key={`${workspaceOwner}:${fileOpenRequest?.owner === workspaceOwner ? `${fileOpenRequest.fileId}:${fileOpenRequest.artifact}` : "library"}`}
-          initialFileId={fileOpenRequest?.owner === workspaceOwner ? fileOpenRequest.fileId : undefined}
-          initialArtifact={fileOpenRequest?.owner === workspaceOwner ? fileOpenRequest.artifact : undefined} onClose={() => {
+        <FileManager key={JSON.stringify([workspaceOwner, selectedFileRequest?.fileId, selectedFileRequest?.artifact, selectedFileRequest?.initialPdfPage])}
+          initialFileId={selectedFileRequest?.fileId}
+          initialArtifact={selectedFileRequest?.artifact}
+          initialPdfPage={selectedFileRequest?.initialPdfPage} onClose={() => {
           setFilesOpen(false);
           restoreHeaderActionFocus("app-my-files-action");
         }} />
