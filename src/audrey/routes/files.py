@@ -62,6 +62,7 @@ from audrey.kb.user_store import (
     sanitize_user,
     user_text_collection,
 )
+from audrey.media.transcript import TIMING_SUFFIX, hhmmss, render_transcript
 from audrey.pipeline.summarise import summarise_document, summarise_video
 from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
 
@@ -1780,6 +1781,9 @@ class IngestResultRequest(BaseModel):
     # anyway, and a row that guessed would then be confidently wrong about the
     # one thing this field exists to be right about.
     transcript_source: str = ""
+    # Older workers demuxed Whisper input relative to the audio track, which
+    # can start later than the player timeline. Those results remain text-only.
+    transcript_on_source_timeline: bool = False
     # Phase 33 ships the envelope and the state machine around it. Phase 35
     # fills this with real whisper output; until then a stub worker posts one
     # segment, which is enough to prove the path end to end.
@@ -1836,12 +1840,6 @@ def _transcript_chunk_tokens(request: Request) -> int:
     the 0.53 floor, when an exact match should be near 0.9.
     """
     return int(_video_cfg(request).get("transcript_chunk_tokens", 250))
-
-
-def _hhmmss(seconds: float) -> str:
-    """Timestamp prefix for a transcript line, so a chunk carries its own position."""
-    total = max(0, int(seconds))
-    return f"{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
 
 
 def _source_path(request: Request, row) -> Path:
@@ -2166,13 +2164,17 @@ async def ingest_result(
     user = str(row["user"])
     stamp = _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds")
 
-    transcript = "\n".join(
-        f"[{_hhmmss(s.t_start)}] {s.text.strip()}"
-        for s in body.segments if s.text.strip()
+    segments = [segment.model_dump() for segment in body.segments if segment.text.strip()]
+    transcript, timing = render_transcript(
+        segments, body.duration_s, on_source_timeline=body.transcript_on_source_timeline,
     )
     frames = [f.model_dump() for f in body.frames if f.text.strip()]
     chunks = 0
     collection = ""
+    directory = _upload_root(request) / sanitize_user(user)
+    timing_path = directory / f"{file_id}{TIMING_SUFFIX}"
+    # A new job may complete with different timestamps or no speech at all.
+    await asyncio.to_thread(timing_path.unlink, missing_ok=True)
 
     # Clear the file_id once, here, rather than inside each ingest call.
     #
@@ -2200,14 +2202,17 @@ async def ingest_result(
         # `ingest_transcript_segments`.
         text_col, _image_col = await ensure_user_collections(qdrant, user)
         collection = text_col
-        sidecar = (
-            _upload_root(request) / sanitize_user(user) / f"{file_id}.transcript.txt"
-        )
+        sidecar = directory / f"{file_id}.transcript.txt"
         sidecar.parent.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(sidecar.write_text, transcript, "utf-8")
+        if timing is not None:
+            try:
+                await asyncio.to_thread(timing_path.write_text, timing, "utf-8")
+            except OSError:
+                log.warning("files: transcript timing could not be saved for %s", file_id)
         try:
             chunks = await ingest_transcript_segments(
-                [s.model_dump() for s in body.segments if s.text.strip()],
+                segments,
                 sidecar=sidecar, qdrant=qdrant, embedder=text_embedder,
                 collection=text_col, user=user, file_id=file_id,
                 filename=str(row["filename"]), mime=str(row["mime"]),
@@ -2236,7 +2241,7 @@ async def ingest_result(
         frame_sidecar.parent.mkdir(parents=True, exist_ok=True)
         await asyncio.to_thread(
             frame_sidecar.write_text,
-            "\n\n".join(f"[{_hhmmss(f['t_start'])}] {f['text'].strip()}" for f in frames),
+            "\n\n".join(f"[{hhmmss(f['t_start'])}] {f['text'].strip()}" for f in frames),
             "utf-8",
         )
         try:
@@ -2265,7 +2270,7 @@ async def ingest_result(
     if transcript or frames:
         try:
             summary = await summarise_video(
-                [s.model_dump() for s in body.segments if s.text.strip()],
+                segments,
                 frames,
                 filename=str(row["filename"]),
                 duration_s=float(body.duration_s or 0.0),

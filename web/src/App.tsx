@@ -117,7 +117,7 @@ export function App() {
   const [externalWatchRequest, setExternalWatchRequest] = useState<{ watch: PublicWatch; serial: number; owner: string }>();
   const [projectOpenRequest, setProjectOpenRequest] = useState<{ project: AudreyProject; serial: number; owner: string }>();
   const [conversationOpenRequest, setConversationOpenRequest] = useState<{ conversation: Conversation; messageId?: string; serial: number; owner: string }>();
-  const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; initialPdfPage?: number; owner: string }>();
+  const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; initialPdfPage?: number; initialMediaSeconds?: number; owner: string }>();
   const projectNavigation = useRef<{ serial: number; controller: AbortController | null }>({ serial: 0, controller: null });
   const workspaceOwner = session.status === "ready" ? `${session.user.id}:${workspaceRevision}` : "";
   const cancelProjectNavigation = useCallback(() => {
@@ -262,7 +262,8 @@ export function App() {
           setActiveWorkspace("chat");
           break;
         case "file":
-          setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact, initialPdfPage: target.initialPdfPage, owner: workspaceOwner });
+          setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact,
+            initialPdfPage: target.initialPdfPage, initialMediaSeconds: target.initialMediaSeconds, owner: workspaceOwner });
           setFilesOpen(true);
           break;
         case "agent":
@@ -537,10 +538,11 @@ export function App() {
         <SearchSidebar key={`${session.user.id}:${workspaceRevision}`} open={searchOpen} modal={compactSearch} openRequest={searchOpenRequest} onClose={closeSearch} onOpenWorkspace={openSearchWorkspace} />
       </main>
       {filesOpen ? (
-        <FileManager key={JSON.stringify([workspaceOwner, selectedFileRequest?.fileId, selectedFileRequest?.artifact, selectedFileRequest?.initialPdfPage])}
+        <FileManager key={JSON.stringify([workspaceOwner, selectedFileRequest?.fileId, selectedFileRequest?.artifact, selectedFileRequest?.initialPdfPage, selectedFileRequest?.initialMediaSeconds])}
           initialFileId={selectedFileRequest?.fileId}
           initialArtifact={selectedFileRequest?.artifact}
-          initialPdfPage={selectedFileRequest?.initialPdfPage} onClose={() => {
+          initialPdfPage={selectedFileRequest?.initialPdfPage}
+          initialMediaSeconds={selectedFileRequest?.initialMediaSeconds} onClose={() => {
           setFilesOpen(false);
           restoreHeaderActionFocus("app-my-files-action");
         }} />

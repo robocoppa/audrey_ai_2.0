@@ -21,6 +21,7 @@ from typing import Any
 import anyio
 
 from audrey.canonical_db_sources import MAX_DB_SOURCE_CHARS
+from audrey.media.transcript import TranscriptSpan
 
 MAX_QUERY_CHARS = 256
 MAX_QUERY_TERMS = 12
@@ -79,6 +80,7 @@ class SearchDocument:
     target: dict[str, Any] = field(default_factory=dict)
     availability: str = "available"
     pdf_pages: tuple[PdfPageSpan, ...] = ()
+    transcript_times: tuple[TranscriptSpan, ...] = ()
 
 
 def _identifier(value: str, name: str) -> None:

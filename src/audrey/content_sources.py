@@ -24,6 +24,7 @@ from audrey.canonical_db_sources import source_digest as _digest
 from audrey.content_search import MAX_SOURCE_CHARS, PdfPageSpan, SearchDocument
 from audrey.kb.extract import EmptyExtractionError, extract_text, ocr_text_path
 from audrey.kb.user_store import sanitize_user
+from audrey.media.transcript import MAX_TIMING_BYTES, TIMING_SUFFIX, transcript_spans
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 _ARTIFACTS = {"transcript": "transcript.txt", "visual": "frames.txt", "summary": "summary.txt"}
@@ -129,14 +130,14 @@ def _extract_search_text(path: Path) -> tuple[str, tuple[PdfPageSpan, ...]]:
         raise _UnavailableSourceError from None
 
 
-def _read_text(path: Path, expected: tuple[int, int, int, int]) -> str:
+def _read_text(path: Path, expected: tuple[int, int, int, int], limit: int = MAX_FILE_BYTES) -> str:
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != expected:
             raise _UnavailableSourceError
-        data = stream.read(MAX_FILE_BYTES + 1)
-    if len(data) > MAX_FILE_BYTES:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
         raise _SourceSizeLimitError
     return data.decode("utf-8")
 
@@ -366,6 +367,23 @@ class ContentSourceReader:
             raise _UnavailableSourceError
         return text, pins, pages
 
+    def _read_file_for_search(self, namespace: str, row: dict, artifact: str):
+        text, pins, pages = self._read_file(namespace, row, artifact)
+        times = ()
+        if artifact == "transcript" and not row["source_freed_at"] and pins[-1][1] is not None:
+            original, _ = pins[-1]
+            timing_path = original.with_name(row["file_id"] + TIMING_SUFFIX)
+            try:
+                timing_pin = _presence_pin(timing_path)
+                if timing_pin is not None and timing_pin[2] <= MAX_TIMING_BYTES:
+                    # Keep the original pin last so retention checks still use it.
+                    pins = (*pins[:-1], (timing_path, timing_pin), pins[-1])
+                    times = transcript_spans(text, _read_text(timing_path, timing_pin, MAX_TIMING_BYTES))
+            except (OSError, UnicodeError, _UnavailableSourceError):
+                # The canonical plain transcript remains usable.
+                pass
+        return text, pins, pages, times
+
     @staticmethod
     def _pins_current(pins) -> bool:
         try:
@@ -400,7 +418,7 @@ class ContentSourceReader:
         if projects is None:
             return None
         try:
-            text, pins, pages = await self._disk(self._read_file, namespace, row, artifact)
+            text, pins, pages, times = await self._disk(self._read_file_for_search, namespace, row, artifact)
             fresh = await self.uploads.get_owned_search_row(user=namespace, file_id=row["file_id"])
             if fresh != row or not await self._disk(self._pins_current, pins):
                 return None
@@ -429,6 +447,7 @@ class ContentSourceReader:
             if row["source_freed_at"] or pins[-1][1] is None
             else "available",
             pdf_pages=pages if row["mime"] == "application/pdf" and row["origin"] == "upload" else (),
+            transcript_times=times,
             target={
                 "kind": "file",
                 "file_id": row["file_id"],

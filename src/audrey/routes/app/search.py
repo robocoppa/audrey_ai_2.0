@@ -83,8 +83,16 @@ def _pdf_location(document: SearchDocument, start: int, end: int) -> dict:
     return {}
 
 
-def _prefer_pdf_page_matches(items: list[dict]) -> None:
-    """Order a located PDF match ahead of its own generated summary on this page."""
+def _source_location(document: SearchDocument, start: int, end: int) -> dict:
+    if document.availability == "available" and start < end:
+        for span in document.transcript_times:
+            if span.start <= start < end <= span.end:
+                return {"location": {"kind": "media_time", "seconds": span.seconds, "offset": start}}
+    return _pdf_location(document, start, end)
+
+
+def _prefer_located_matches(items: list[dict]) -> None:
+    """Order matches with a verified locator ahead of their own summaries."""
     earlier_summaries: dict[str, int] = {}
     for index, item in enumerate(items):
         target = item["target"]
@@ -93,7 +101,7 @@ def _prefer_pdf_page_matches(items: list[dict]) -> None:
             continue
         if target.get("artifact") == "summary":
             earlier_summaries[file_id] = index
-        elif item.get("location", {}).get("kind") == "pdf_page" and file_id in earlier_summaries:
+        elif "location" in item and file_id in earlier_summaries:
             summary_index = earlier_summaries.pop(file_id)
             items[summary_index], items[index] = item, items[summary_index]
 
@@ -256,7 +264,7 @@ async def search_content(
                 location = {}
                 if candidate["highlights"]:
                     first = candidate["highlights"][0]
-                    location = _pdf_location(
+                    location = _source_location(
                         document, candidate["offset"] + first["start"],
                         candidate["offset"] + first["end"],
                     )
@@ -272,7 +280,7 @@ async def search_content(
                         if key not in {"owner_id", "body_hash", "archived"}
                     }
                 )
-            _prefer_pdf_page_matches(items)
+            _prefer_located_matches(items)
             for passage in related:
                 document = passage.document
                 if not service.reader.is_current(document):
@@ -375,6 +383,6 @@ async def open_search_source(
             "target": document.target,
             "availability": document.availability,
             "private_required": document.private_required,
-            **(_pdf_location(document, location_offset, location_offset + 1)
+            **(_source_location(document, location_offset, location_offset + 1)
                if location_offset is not None else {}),
         }

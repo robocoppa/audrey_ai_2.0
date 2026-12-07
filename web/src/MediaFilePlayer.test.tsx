@@ -40,6 +40,28 @@ it("uses inline video and releases the previous playback when the selected file 
   expect(screen.getByLabelText("Video player for run.mp4")).toHaveAttribute("src", "/api/files/another_video/media");
 });
 
+it.each(["audio", "video"] as const)("seeks the %s once metadata loads without playing", (kind) => {
+  render(<MediaFilePlayer file={{ ...file, kind }} initialSeconds={12.5} />);
+  const media = screen.getByLabelText<HTMLMediaElement>(/player for interview.mp3/u);
+  Object.defineProperty(media, "duration", { configurable: true, value: 30 });
+  expect(media.currentTime).toBe(0);
+  fireEvent.loadedMetadata(media);
+  expect(media.currentTime).toBe(12.5);
+  expect(media.paused).toBe(true);
+  media.currentTime = 14;
+  fireEvent.loadedMetadata(media);
+  expect(media.currentTime).toBe(14);
+});
+
+it("explains when the saved position falls outside the retained media", () => {
+  render(<MediaFilePlayer file={file} initialSeconds={60} />);
+  const audio = screen.getByLabelText<HTMLAudioElement>("Audio player for interview.mp3");
+  Object.defineProperty(audio, "duration", { configurable: true, value: 12 });
+  fireEvent.loadedMetadata(audio);
+  expect(audio.currentTime).toBe(0);
+  expect(screen.getByRole("alert")).toHaveTextContent("The saved playback position is unavailable.");
+});
+
 it("explains unsupported formats and retains the original download", () => {
   render(<MediaFilePlayer file={file} />);
   const audio = screen.getByLabelText("Audio player for interview.mp3");

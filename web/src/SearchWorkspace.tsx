@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   listProjects,
   searchContent,
-  searchPdfLocation,
+  searchSourceLocation,
   type AudreyProject,
   type SearchArchiveFilter,
   type SearchKind,
@@ -11,6 +11,7 @@ import {
   type SearchResponse,
   type SearchResult,
 } from "./api";
+import { formatMediaTime } from "./searchNavigation";
 
 import "./SearchWorkspace.css";
 
@@ -262,8 +263,10 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
           {results.map((result) => {
             const title = result.title || "Untitled";
             const artifact = result.target.kind === "file" ? FILE_ARTIFACTS[result.target.artifact] : undefined;
-            const pdfLocation = searchPdfLocation(result);
-            const fileAction = pdfLocation ? `Open PDF page ${pdfLocation.page} match` : artifact?.action;
+            const location = searchSourceLocation(result);
+            const fileAction = location?.kind === "pdf_page" ? `Open PDF page ${location.page} match`
+              : location?.kind === "media_time" ? `Open transcript match at ${formatMediaTime(location.seconds)}`
+                : artifact?.action;
             const action = fileAction ?? `Open ${result.kind === "message" ? "message" : result.kind}`;
             const actionLabel = fileAction ?? `Open ${result.kind === "message" ? "chat" : result.kind}`;
             return <li key={result.id}>

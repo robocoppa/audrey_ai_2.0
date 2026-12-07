@@ -91,6 +91,18 @@ describe("SearchSourceViewer", () => {
     expect(open.mock.calls[0][0]).not.toHaveProperty("location");
   });
 
+  it("keeps the transcript readable when the fresh source has lost its playback position", async () => {
+    const target = { kind: "file", file_id: "audio", artifact: "transcript" } as const;
+    const item = result({ kind: "file", target, location: { kind: "media_time", seconds: 12.5, offset: 102 } });
+    const open = vi.fn();
+    vi.mocked(api.getSearchSource).mockResolvedValue(source({ kind: "file", target, availability: "text_only" }));
+    render(<SearchSourceViewer presentation="inline" result={item} onClose={vi.fn()} onOpenWorkspace={open} />);
+    expect(await screen.findByLabelText("Saved source text")).toHaveTextContent("More saved source content.");
+    expect(screen.queryByRole("button", { name: /^Open at /u })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    expect(open.mock.calls[0][0]).not.toHaveProperty("location");
+  });
+
   it("clears navigation while a replacement source loader revalidates the same result", async () => {
     const pendingNavigation = deferred<void>();
     const pendingSource = deferred<SearchSource>();

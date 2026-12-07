@@ -1,28 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 
-import { getFileDownloadUrl, type AudreyFile } from "./api";
+import { getFileDownloadUrl, isMediaTime, type AudreyFile } from "./api";
 import "./MediaFilePlayer.css";
 
 type MediaFile = Pick<AudreyFile, "id" | "filename" | "kind" | "source_freed_at" | "source_url">;
 
-export function MediaFilePlayer({ file }: { file: MediaFile }) {
-  return <Player key={file.id} file={file} />;
+type PlayerProps = { file: MediaFile; initialSeconds?: number };
+
+export function MediaFilePlayer({ file, initialSeconds }: PlayerProps) {
+  return <Player key={JSON.stringify([file.id, initialSeconds])} file={file} initialSeconds={initialSeconds} />;
 }
 
-function Player({ file }: { file: MediaFile }) {
+function Player({ file, initialSeconds }: PlayerProps) {
   const player = useRef<HTMLMediaElement | null>(null);
+  const pendingSeek = useRef(initialSeconds);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const label = file.kind === "audio" ? "Audio" : "Video";
+  const src = file.source_freed_at ? undefined : `/api/files/${encodeURIComponent(file.id)}/media`;
   useEffect(() => {
     const media = player.current;
+    if (!media || !src) return;
+    // React can run cleanup and setup again with the same element.
+    if (!media.hasAttribute("src")) media.src = src;
     return () => {
-      if (!media) return;
       media.pause();
       media.removeAttribute("src");
       media.load();
     };
-  }, []);
+  }, [src]);
 
   if (file.source_freed_at) return <div className="file-media-player file-media-unavailable" role="status">
     <p>Playback unavailable. The original file was removed to free storage. The saved summary and transcript are still available.</p>
@@ -35,9 +41,21 @@ function Player({ file }: { file: MediaFile }) {
   const props = {
     controls: true,
     preload: "metadata",
-    src: `/api/files/${encodeURIComponent(file.id)}/media`,
+    src,
     "aria-label": `${label} player for ${file.filename}`,
-    onLoadedMetadata: () => setLoading(false),
+    onLoadedMetadata: () => {
+      const media = player.current;
+      const seconds = pendingSeek.current;
+      pendingSeek.current = undefined;
+      if (media && isMediaTime(seconds)) {
+        if (Number.isFinite(media.duration) && seconds >= media.duration && seconds !== 0) {
+          setError("The saved playback position is unavailable.");
+        } else {
+          media.currentTime = seconds;
+        }
+      }
+      setLoading(false);
+    },
     onCanPlay: () => setLoading(false),
     onError: () => {
       setLoading(false);

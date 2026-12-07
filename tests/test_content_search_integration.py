@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -307,6 +310,121 @@ async def test_pdf_search_opens_the_canonical_physical_page_and_revalidates_the_
             deleted = await client.get("/api/search/source", params=source_params)
             assert deleted.status_code == 404, deleted.text
             assert "location" not in deleted.json()
+    finally:
+        await service.stop()
+        index.close()
+        uploads.close()
+        store.close()
+
+
+async def test_transcript_search_opens_the_owned_current_media_timestamp(tmp_path):
+    store = ApplicationStore(tmp_path / "app.sqlite")
+    uploads = UploadsDB(tmp_path / "uploads.sqlite")
+    root = tmp_path / "uploads"
+    index = ContentSearchIndex(tmp_path / "index.sqlite")
+    media = Path(__file__).parent / "fixtures" / "silent.mp4"
+    first = "Café is the first landmark. 🌱"
+    second = "A copper marigold is by the west steps."
+    transcript = f"[00:00:00] {first}\n[00:00:03] {second}\n"
+    first_offset = transcript.index(first)
+    second_offset = transcript.index(second)
+    timing = {
+        "text_sha256": hashlib.sha256(transcript.encode()).hexdigest(),
+        "spans": [
+            [first_offset, first_offset + len(first), 0.0],
+            [second_offset, second_offset + len(second), 3.25],
+        ],
+    }
+    anchor = transcript.index("marigold")
+    owner, other = [
+        await store.resolve_external_identity(
+            provider="test", subject=name, email=f"{name}@example.com",
+            display_name=name, role="user", auth_method="test",
+        )
+        for name in ("alice", "bob")
+    ]
+    current = owner
+    service = ContentSearchService(store, ContentSourceReader(store, uploads, root), index)
+    app = FastAPI()
+    app.state.content_search = service
+    app.include_router(router)
+    app.dependency_overrides[require_principal] = lambda: current
+    try:
+        directory = root / sanitize_user(owner.storage_namespace)
+        directory.mkdir(parents=True)
+        for file_id, timings in (
+            ("mapped", timing),
+            ("legacy", None),
+            ("bad-digest", {**timing, "text_sha256": "0" * 64}),
+            ("bad-spans", {**timing, "spans": [timing["spans"][0], *timing["spans"]]}),
+            ("reclaimed", timing),
+        ):
+            video = directory / f"{file_id}.mp4"
+            shutil.copyfile(media, video)
+            video.with_suffix(".transcript.txt").write_text(transcript, encoding="utf-8")
+            if timings is not None:
+                video.with_suffix(".transcript.timing.json").write_text(
+                    json.dumps(timings), encoding="utf-8",
+                )
+            await uploads.record_upload(
+                file_id=file_id, user=owner.storage_namespace, filename=video.name,
+                mime="video/mp4", bytes_=video.stat().st_size, kind="video",
+                collection="unused", chunks=1, uploaded_at="2026-12-01T12:00:00Z",
+            )
+            if file_id == "reclaimed":
+                video.unlink()
+                assert await uploads.mark_source_freed(
+                    file_id, freed_at="2026-12-01T13:00:00Z",
+                )
+        for suffix in ("summary.txt", "frames.txt"):
+            (directory / f"mapped.{suffix}").write_text(
+                "Generated notes mention a copper marigold.", encoding="utf-8",
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            result = await client.get("/api/search", params={"q": "marigold", "kind": "file"})
+            assert result.status_code == 200, result.text
+            items = {item["source_id"]: item for item in result.json()["items"]}
+            hit = items.pop("file:mapped:transcript")
+            assert hit["offset"] + hit["highlights"][0]["start"] == anchor
+            assert hit["location"] == {"kind": "media_time", "seconds": 3.25, "offset": anchor}
+            assert set(items) == {
+                "file:mapped:summary", "file:mapped:visual", "file:legacy:transcript",
+                "file:bad-digest:transcript", "file:bad-spans:transcript",
+                "file:reclaimed:transcript",
+            }
+            assert all("location" not in item for item in items.values())
+            assert items["file:reclaimed:transcript"]["availability"] == "text_only"
+            source_params = {
+                "source_id": hit["source_id"],
+                "revision": hit["revision"],
+                "offset": hit["offset"],
+                "location_offset": anchor,
+            }
+            opened = await client.get("/api/search/source", params=source_params)
+            assert opened.status_code == 200, opened.text
+            assert opened.json()["location"] == hit["location"]
+            prefix = await client.get(
+                "/api/search/source", params={**source_params, "location_offset": second_offset - 2},
+            )
+            assert prefix.status_code == 200, prefix.text
+            assert "location" not in prefix.json()
+
+            current = other
+            foreign = await client.get("/api/search/source", params=source_params)
+            assert foreign.status_code == 404, foreign.text
+            assert "location" not in foreign.json()
+            current = owner
+
+            # Replacing the original invalidates the locator even when the transcript is unchanged.
+            replacement = directory / "replacement.mp4"
+            shutil.copyfile(media, replacement)
+            replacement.replace(directory / "mapped.mp4")
+            stale = await client.get("/api/search/source", params=source_params)
+            assert stale.status_code == 409, stale.text
+            assert "location" not in stale.json()
     finally:
         await service.stop()
         index.close()

@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
 import subprocess
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -140,7 +142,8 @@ def probe(path: Path, *, timeout_s: int = DEFAULT_PROBE_TIMEOUT_S) -> Probe:
 def _as_float(value: object) -> float:
     """ffprobe reports durations as strings, and sometimes as 'N/A'."""
     try:
-        return max(0.0, float(str(value)))
+        number = float(str(value))
+        return number if math.isfinite(number) and number > 0 else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -148,7 +151,7 @@ def _as_float(value: object) -> float:
 def extract_audio(
     src: Path, dest: Path, *, timeout_s: int = DEFAULT_EXTRACT_TIMEOUT_S,
 ) -> float:
-    """Demux `src`'s audio to a 16 kHz mono WAV at `dest`. Returns its duration.
+    """Extract a source-aligned 16 kHz mono WAV and return its decoded duration.
 
     Returns 0.0 and writes nothing when the source has no audio stream — the
     caller gets a successful, empty result rather than an exception it would
@@ -160,14 +163,24 @@ def extract_audio(
         return 0.0
 
     dest.parent.mkdir(parents=True, exist_ok=True)
+    # The container bounds synthesized silence for a delayed video track.
+    # Audio-only duration estimates can be inaccurate on VBR streams.
+    duration_limit = (
+        ["-t", f"{info.container_duration_s:.6f}"]
+        if info.has_video and info.container_duration_s > 0 else []
+    )
     result = _run(
         [
             _binary("ffmpeg"), "-nostdin", "-y",
             "-i", str(src),
             "-vn",                        # drop video; we want the audio only
+            # Preserve the source clock when audio starts later than video
+            # or contains timestamp gaps. Whisper measures from WAV sample 0.
+            "-af", "aresample=async=1:first_pts=0",
             "-acodec", "pcm_s16le",
             "-ar", str(SAMPLE_RATE),
             "-ac", str(CHANNELS),
+            *duration_limit,
             str(dest),
         ],
         timeout=timeout_s,
@@ -182,7 +195,12 @@ def extract_audio(
         dest.unlink(missing_ok=True)
         raise FFmpegFailedError("ffmpeg reported success but produced no audio")
 
-    return info.audio_duration_s
+    try:
+        with wave.open(str(dest), "rb") as decoded:
+            return decoded.getnframes() / decoded.getframerate()
+    except (OSError, EOFError, wave.Error) as error:
+        dest.unlink(missing_ok=True)
+        raise FFmpegFailedError("ffmpeg did not produce a readable PCM WAV") from error
 
 
 __all__ = [

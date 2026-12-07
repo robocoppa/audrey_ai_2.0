@@ -125,6 +125,7 @@ class TestHandleJob:
         body = calls.body_for("ingest-result")
         assert body["lease_id"] == "L1"
         assert body["duration_s"] == pytest.approx(1.0, abs=0.3)
+        assert body["transcript_on_source_timeline"] is True
         assert body["segments"] == [
             {"t_start": 0.0, "t_end": 1.0, "text": "spoken words"},
         ]
@@ -360,7 +361,8 @@ class TestTranscriptStage:
         assert calls.job_paths() == ["/v1/files/f1/ingest-result"]
         body = calls.body_for("ingest-result")
         assert body["segments"] == []
-        assert body["duration_s"] == 0.0
+        assert body["transcript_on_source_timeline"] is False
+        assert body["duration_s"] == pytest.approx(1.0, abs=0.3)
 
     def test_a_transcription_failure_fails_the_row(
         self, video: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -509,9 +511,7 @@ class TestHandedTranscript:
             endpoint="http://x", token=TOKEN, work_dir=tmp_path / "w",
         )
 
-        # `extract_audio` normally supplies this. The container probe is the
-        # remaining source, and it is the one the summary and the file list
-        # display — so it must not silently become 0.
+        # Playback and the file list use the duration of the whole container.
         assert calls.body_for("ingest-result")["duration_s"] == pytest.approx(1.0, abs=0.3)
 
     def test_the_provenance_is_echoed_back(
@@ -525,7 +525,9 @@ class TestHandedTranscript:
             endpoint="http://x", token=TOKEN, work_dir=tmp_path / "w",
         )
 
-        assert calls.body_for("ingest-result")["transcript_source"] == "subtitles"
+        body = calls.body_for("ingest-result")
+        assert body["transcript_source"] == "subtitles"
+        assert body["transcript_on_source_timeline"] is True
 
     def test_whisper_says_so_when_it_did_the_work(
         self, video: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

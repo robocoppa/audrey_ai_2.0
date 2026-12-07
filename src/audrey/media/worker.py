@@ -228,10 +228,8 @@ def _handle_video_job(
     # cost seconds against the 74s a nine-minute video takes to transcribe here.
     #
     # The audio pass is skipped ENTIRELY — no demux either, since the wav exists
-    # only to feed whisper. `duration` then comes from the container probe
-    # rather than from the extracted audio; they differ only for a file whose
-    # streams disagree with its header, and the transcript is not being timed
-    # against it.
+    # only to feed whisper. Captions already use the source clock. For Whisper
+    # the audio extractor preserves that clock in the intermediate WAV.
     handed = job.get("transcript") or {}
     handed_segments = [
         s for s in (handed.get("segments") or []) if str(s.get("text", "")).strip()
@@ -244,8 +242,8 @@ def _handle_video_job(
     try:
         info = probe(source)
         segments: list[dict] = []
+        audio_duration = 0.0
         if handed_segments:
-            duration = info.container_duration_s
             segments = handed_segments
             transcript_source = str(handed.get("source") or "")
             log.info(
@@ -254,8 +252,8 @@ def _handle_video_job(
             )
         else:
             transcript_source = WHISPER_SOURCE
-            duration = extract_audio(source, wav)
-            if duration > 0 and wav.exists():
+            audio_duration = extract_audio(source, wav)
+            if audio_duration > 0 and wav.exists():
                 segments = [
                     s.as_payload()
                     for s in transcribe(wav, model_size=model_size, budget_s=budget_s)
@@ -305,11 +303,12 @@ def _handle_video_job(
         finally:
             _clear_dir(frame_dir)
 
+    duration = info.container_duration_s or audio_duration or info.audio_duration_s
     spoken = sum(len(s["text"]) for s in segments)
     log.info(
         "worker: %s container=%.1fs audio=%.1fs segments=%d chars=%d frames=%d/%d "
         "transcript=%s",
-        job.get("filename", file_id), info.container_duration_s, duration,
+        job.get("filename", file_id), info.container_duration_s, audio_duration,
         len(segments), spoken, len(frames), planned, transcript_source,
     )
 
@@ -321,6 +320,7 @@ def _handle_video_job(
             # What actually produced the text above, which is not always what
             # the claim offered — see `IngestResultRequest.transcript_source`.
             "transcript_source": transcript_source,
+            "transcript_on_source_timeline": bool(segments),
         },
         timeout=RESULT_TIMEOUT_S,
     )

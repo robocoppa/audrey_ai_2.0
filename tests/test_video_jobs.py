@@ -14,15 +14,20 @@ observable from the outside afterwards, which is what makes them worth pinning.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from audrey.kb.uploads_db import _UPLOADS_ADDED_COLUMNS, UploadsDB
+from audrey.kb.user_store import sanitize_user
+from audrey.routes import files as files_routes
 from audrey.routes.files import router
 
 SECRET = "s3cr3t-service-token"  # noqa: S105  (test fixture, not a real secret)
@@ -717,6 +722,56 @@ def _app_with_qdrant(db: UploadsDB, tmp_path: Path, qdrant) -> FastAPI:
     app = _build_app(db, tmp_path)
     app.state.qdrant = qdrant
     return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "source", "source_timeline"), [
+    ("audio", "whisper", True), ("video", "subtitles", True), ("video", "whisper", None),
+])
+async def test_media_ingest_saves_original_timing_and_clears_it_on_a_silent_retry(
+    db, tmp_path, monkeypatch, kind, source, source_timeline,
+):
+    app = _app_with_qdrant(db, tmp_path, _RecordingQdrant())
+    monkeypatch.setattr(files_routes, "ensure_user_collections", AsyncMock(return_value=("text", "image")))
+    monkeypatch.setattr(files_routes, "ingest_transcript_segments", AsyncMock(return_value=1))
+    monkeypatch.setattr(files_routes, "summarise_video", AsyncMock(return_value=""))
+    app.state.ollama = app.state.registry = app.state.gate = object()
+    await _add(db, "v1", kind=kind)
+    job = await db.claim_job(lease_id="L1", now="t")
+    first = "Café café.\n[00:00:07] Still the same segment."
+    second = "A later cue."
+    client = TestClient(app)
+    path = "/v1/files/v1/ingest-result"
+    headers = {"X-Audrey-Service-Token": SECRET}
+    body = {
+        "lease_id": job["lease_id"], "duration_s": 20.0, "transcript_source": source,
+        "segments": [
+            {"t_start": 1.25, "t_end": 9.0, "text": first},
+            {"t_start": 12.75, "t_end": 15.0, "text": second},
+        ],
+    }
+    if source_timeline is not None:
+        body["transcript_on_source_timeline"] = source_timeline
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    directory = tmp_path / "uploads" / sanitize_user("a@b.c")
+    transcript = (directory / "v1.transcript.txt").read_text(encoding="utf-8")
+    assert transcript == f"[00:00:01] {first}\n[00:00:12] {second}"
+    timing_path = directory / "v1.transcript.timing.json"
+    if source_timeline:
+        timing = json.loads(timing_path.read_text(encoding="utf-8"))
+        assert timing["text_sha256"] == hashlib.sha256(transcript.encode()).hexdigest()
+        assert [(transcript[start:end], seconds) for start, end, seconds in timing["spans"]] == [
+            (first, 1.25), (second, 12.75),
+        ]
+    else:
+        assert not timing_path.exists()
+
+    assert await db.requeue_job("v1")
+    job = await db.claim_job(lease_id="L2", now="t")
+    response = client.post(path, headers=headers, json={"lease_id": job["lease_id"], "segments": []})
+    assert response.status_code == 200, response.text
+    assert not timing_path.exists()
 
 
 class TestRequeue:

@@ -1,12 +1,12 @@
 import {
-  ApiError, getAgentTask, getConversation, getFile, getProject, getSearchSource, searchPdfLocation,
+  ApiError, getAgentTask, getConversation, getFile, getProject, getSearchSource, searchSourceLocation,
   type AgentTask, type AudreyFile, type AudreyProject, type Conversation,
   type SearchResult, type SearchSource, type SearchTarget,
 } from "./api";
 
 type WorkspaceTarget =
   | { kind: "message"; conversation: Conversation; messageId: string }
-  | { kind: "file"; file: AudreyFile; artifact: Extract<SearchTarget, { kind: "file" }>["artifact"]; initialPdfPage?: number }
+  | { kind: "file"; file: AudreyFile; artifact: Extract<SearchTarget, { kind: "file" }>["artifact"]; initialPdfPage?: number; initialMediaSeconds?: number }
   | { kind: "agent"; task: AgentTask }
   | { kind: "knowledge"; project: AudreyProject; entryId: string };
 
@@ -21,10 +21,19 @@ function sameTarget(left: SearchTarget, right: SearchTarget): boolean {
   }
 }
 
-export function confirmedPdfLocation(result: SearchResult, source: SearchSource) {
-  const requested = searchPdfLocation(result);
-  const current = searchPdfLocation(source);
-  return requested && current?.offset === requested.offset ? current : undefined;
+export function confirmedSearchLocation(result: SearchResult, source: SearchSource) {
+  const requested = searchSourceLocation(result);
+  const current = searchSourceLocation(source);
+  return requested && current?.kind === requested.kind && current.offset === requested.offset
+    ? current : undefined;
+}
+
+export function formatMediaTime(seconds: number): string {
+  const wholeSeconds = Math.floor(seconds);
+  const minutes = Math.floor(wholeSeconds / 60);
+  const tail = String(wholeSeconds % 60).padStart(2, "0");
+  if (minutes < 60) return `${minutes}:${tail}`;
+  return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${tail}`;
 }
 
 /** Read owned canonical work, then recheck the original source revision before following it. */
@@ -67,10 +76,15 @@ export async function resolveSearchWorkspace(result: SearchResult, signal: Abort
   if (signal.aborted) throw new DOMException("Navigation cancelled.", "AbortError");
   if (source.source_id !== result.source_id || source.revision !== result.revision || source.kind !== result.kind
     || source.private_required !== result.private_required || !sameTarget(source.target, result.target)) throw changed();
-  if (destination.kind === "file" && destination.file.kind === "text" && destination.file.origin !== "generated"
-    && destination.file.status === "ready" && destination.file.mime === "application/pdf" && !destination.file.source_freed_at) {
-    const location = confirmedPdfLocation(result, source);
-    if (location) destination.initialPdfPage = location.page;
+  if (destination.kind === "file" && destination.file.status === "ready" && !destination.file.source_freed_at) {
+    const file = destination.file;
+    const location = confirmedSearchLocation(result, source);
+    if (location?.kind === "pdf_page" && file.kind === "text" && file.origin !== "generated" && file.mime === "application/pdf") {
+      destination.initialPdfPage = location.page;
+    }
+    if (location?.kind === "media_time" && (file.kind === "audio" || file.kind === "video")) {
+      destination.initialMediaSeconds = location.seconds;
+    }
   }
   return destination;
 }

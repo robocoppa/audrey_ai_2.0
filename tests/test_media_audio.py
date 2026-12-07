@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import wave
 from pathlib import Path
 
 import pytest
@@ -160,6 +161,22 @@ class TestExtractAudio:
         assert duration == pytest.approx(1.0, abs=0.3)
         info = probe(dest)
         assert info.has_audio is True
+
+    def test_it_preserves_a_delayed_audio_tracks_source_timeline(self, tmp_path: Path):
+        source = tmp_path / "delayed.mp4"
+        _ffmpeg(
+            "-f", "lavfi", "-i", "testsrc=duration=5:size=64x64:rate=10",
+            "-itsoffset", "2", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+            "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "aac", str(source),
+        )
+        assert probe(source).audio_duration_s == pytest.approx(3.0, abs=0.1)
+        output = tmp_path / "delayed.wav"
+        assert extract_audio(source, output) == pytest.approx(5.0, abs=0.1)
+        with wave.open(str(output), "rb") as wav:
+            before_audio = wav.readframes(3 * SAMPLE_RATE // 2)
+            assert before_audio == bytes(len(before_audio))
+            wav.setpos(5 * SAMPLE_RATE // 2)
+            assert any(wav.readframes(SAMPLE_RATE // 2))
 
     def test_the_sample_rate_and_channels_are_what_whisper_wants(
         self, with_audio: Path, tmp_path: Path,

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { ApiError, getSearchSource, type SearchResult, type SearchSource } from "./api";
-import { confirmedPdfLocation } from "./searchNavigation";
+import { confirmedSearchLocation, formatMediaTime } from "./searchNavigation";
 
 import "./SearchSourceViewer.css";
 
@@ -34,10 +34,12 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
   const close = useRef(onClose);
   const titleId = useId();
   const inline = presentation === "inline";
-  const pdfLocation = source ? confirmedPdfLocation(result, source) : undefined;
+  const location = source ? confirmedSearchLocation(result, source) : undefined;
+  const locationLabel = location?.kind === "pdf_page" ? `PDF page ${location.page}`
+    : location?.kind === "media_time" ? `at ${formatMediaTime(location.seconds)}` : undefined;
   const workspaceLabels = {
     message: "Open conversation",
-    file: pdfLocation ? `Open PDF page ${pdfLocation.page}` : "Open file",
+    file: locationLabel ? `Open ${locationLabel}` : "Open file",
     agent: "Open agent",
     knowledge: "Open Project",
   };
@@ -144,7 +146,7 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
     setNavigationError("");
     try {
       const freshResult = { ...result, target: source.target, title: source.title, availability: source.availability, private_required: source.private_required };
-      if (pdfLocation) freshResult.location = pdfLocation;
+      if (location) freshResult.location = location;
       else delete freshResult.location;
       await onOpenWorkspace(freshResult, controller.signal);
     } catch (reason) {
@@ -188,7 +190,7 @@ function SourceViewer({ result, onClose, loadSource, presentation = "modal", onO
             <div className="search-source-metadata">
               {source.private_required ? <span>Private</span> : null}
               {source.target.kind === "file" ? <span>{source.target.artifact === "summary" ? "Generated summary" : source.target.artifact === "transcript" ? "Transcript" : source.target.artifact === "visual" ? "Generated visual notes" : "Saved text"}</span> : null}
-              {pdfLocation && !onOpenWorkspace ? <span>PDF page {pdfLocation.page}</span> : null}
+              {locationLabel && !onOpenWorkspace ? <span>{locationLabel}</span> : null}
               {source.kind === "agent" ? <span>Generated report</span> : null}
               {source.target.kind === "agent" && source.target.step_id ? <span>Saved {source.target.step_id}</span> : null}
               {source.availability === "text_only" ? <span>Saved text retained · original unavailable</span> : null}

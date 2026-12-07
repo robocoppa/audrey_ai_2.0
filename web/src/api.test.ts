@@ -378,6 +378,25 @@ describe("native content search requests", () => {
     expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/search/source?source_id=file%3Apdf%3Atext&revision=saved&offset=4180&location_offset=195", expect.objectContaining({ cache: "no-store" }));
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/search/source?source_id=file%3Apdf%3Atext&revision=saved&offset=180", expect.objectContaining({ cache: "no-store" }));
   });
+
+  it("requests only valid media time anchors from available transcripts", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ text: "Saved transcript" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const item = {
+      kind: "file", availability: "available", source_id: "file:audio:transcript", revision: "saved", offset: 180,
+      target: { kind: "file", file_id: "audio", artifact: "transcript" },
+      location: { kind: "media_time", seconds: 0, offset: 195 },
+    } as SearchResult;
+    await getSearchSource(item, 4180);
+    await getSearchSource({ ...item, availability: "text_only" });
+    await getSearchSource({ ...item, target: { kind: "file", file_id: "audio", artifact: "summary" } });
+    await getSearchSource({ ...item, location: { kind: "media_time", seconds: Infinity, offset: 195 } });
+    await getSearchSource({ ...item, location: { kind: "media_time", seconds: 1.5, offset: -1 } });
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/search/source?source_id=file%3Aaudio%3Atranscript&revision=saved&offset=4180&location_offset=195",
+      ...Array.from({ length: 4 }, () => "/api/search/source?source_id=file%3Aaudio%3Atranscript&revision=saved&offset=180"),
+    ]);
+  });
 });
 
 describe("saved agent task requests", () => {

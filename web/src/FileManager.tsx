@@ -8,6 +8,7 @@ import {
   getFileDownloadUrl,
   getFileImageUrl,
   getFileText,
+  isMediaTime,
   isPdfPageNumber,
   listFiles,
   uploadFile,
@@ -41,11 +42,12 @@ const FILE_FOLDERS: ReadonlyArray<{
   { kind: "video", label: "Videos", symbol: "▶" },
 ];
 
-export function FileManager({ onClose, initialFileId, initialArtifact, initialPdfPage }: {
+export function FileManager({ onClose, initialFileId, initialArtifact, initialPdfPage, initialMediaSeconds }: {
   onClose: () => void;
   initialFileId?: string;
   initialArtifact?: "text" | AudreyFileArtifactKind;
   initialPdfPage?: number;
+  initialMediaSeconds?: number;
 }) {
   const [listing, setListing] = useState<AudreyFileList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -229,6 +231,8 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     && selectedFile.origin !== "generated" && selectedFile.status === "ready"
     && !selectedFile.source_freed_at && isPdfPageNumber(initialPdfPage)
     ? initialPdfPage : undefined;
+  const selectedMediaSeconds = selectedArtifact === "transcript" && selectedFile?.status === "ready"
+    && !selectedFile.source_freed_at && isMediaTime(initialMediaSeconds) ? initialMediaSeconds : undefined;
   const initialDocumentView = selectedPdfPage !== undefined ? "pdf"
     : selectedArtifact === "text" || selectedArtifact === "transcript" ? "transcript"
       : selectedArtifact === "summary" ? "summary" : undefined;
@@ -311,6 +315,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
               file={selectedFile}
               initialPreview={previewSelectedFile}
               initialArtifact={selectedArtifact === "text" ? "transcript" : selectedArtifact}
+              initialMediaSeconds={selectedMediaSeconds}
               onBack={backToFiles}
             />
           ) : selectedFile.kind === "image" ? (
@@ -707,11 +712,11 @@ function ImagePreviewViewer({ file, onBack }: { file: AudreyFile; onBack: () => 
   );
 }
 
-function MediaArtifactViewer({ file, onBack, initialPreview = false, initialArtifact }: {
-  file: AudreyFile; onBack: () => void; initialPreview?: boolean; initialArtifact?: AudreyFileArtifactKind;
+function MediaArtifactViewer({ file, onBack, initialPreview = false, initialArtifact, initialMediaSeconds }: {
+  file: AudreyFile; onBack: () => void; initialPreview?: boolean; initialArtifact?: AudreyFileArtifactKind; initialMediaSeconds?: number;
 }) {
   const [artifact, setArtifact] = useState<AudreyFileArtifactKind | "player">(
-    initialArtifact ?? (initialPreview ? "player" : "summary"),
+    initialMediaSeconds !== undefined ? "player" : initialArtifact ?? (initialPreview ? "player" : "summary"),
   );
   const availableKinds = file.kind === "audio"
     ? artifactKinds.filter((kind) => kind !== "visual")
@@ -740,7 +745,7 @@ function MediaArtifactViewer({ file, onBack, initialPreview = false, initialArti
           >{artifactLabel(kind)}</button>
         ))}
       </div>
-      {artifact === "player" ? <MediaFilePlayer file={file} />
+      {artifact === "player" ? <MediaFilePlayer file={file} initialSeconds={initialMediaSeconds} />
         : <ArtifactPage key={file.id + ":" + artifact} file={file} artifact={artifact} />}
     </div>
   );
