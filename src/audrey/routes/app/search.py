@@ -10,9 +10,10 @@ import secrets
 import sqlite3
 from collections import Counter
 from datetime import UTC, date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 
 from audrey.auth import require_scope
 from audrey.content_search import (
@@ -29,6 +30,17 @@ from audrey.identity import Principal
 router = APIRouter(tags=["application-search"])
 _access = require_scope("compat:full")
 _cursor_key = secrets.token_bytes(32)
+
+
+class SearchParameters(BaseModel):
+    q: str = Field(min_length=1, max_length=256)
+    kind: Literal["all", "message", "file", "agent", "knowledge"] = "all"
+    project_id: str | None = Field(default=None, min_length=1, max_length=256)
+    archived: Literal["all", "active", "archived"] = "all"
+    since: date | None = None
+    until: date | None = None
+    cursor: str | None = Field(default=None, max_length=512)
+    mode: Literal["exact", "semantic"] = "exact"
 
 
 def _service(request: Request) -> ContentSearchService:
@@ -165,28 +177,47 @@ def _offset(cursor: str | None, fingerprint: str) -> int:
 async def search_content(
     request: Request,
     response: Response,
-    q: str = Query(min_length=1, max_length=256),
-    kind: Literal["all", "message", "file", "agent", "knowledge"] = "all",
-    project_id: str | None = Query(default=None, min_length=1, max_length=256),
-    archived: Literal["all", "active", "archived"] = "all",
-    since: date | None = None,
-    until: date | None = None,
-    cursor: str | None = Query(default=None, max_length=512),
-    mode: Literal["exact", "semantic"] = "exact",
+    parameters: Annotated[SearchParameters, Query()],
     principal: Principal = Depends(_access),
+):
+    return await _search(request, response, principal, parameters, allow_private_related=False)
+
+
+@router.post("/search")
+async def search_content_from_body(
+    request: Request,
+    response: Response,
+    parameters: SearchParameters,
+    principal: Principal = Depends(_access),
+):
+    return await _search(request, response, principal, parameters, allow_private_related=True)
+
+
+async def _search(
+    request: Request,
+    response: Response,
+    principal: Principal,
+    parameters: SearchParameters,
+    *,
+    allow_private_related: bool,
 ):
     response.headers["Cache-Control"] = "private, no-store"
     service = _service(request)
+    q, kind, mode = parameters.q, parameters.kind, parameters.mode
+    project_id, archived, cursor = parameters.project_id, parameters.archived, parameters.cursor
+    since, until = parameters.since, parameters.until
     try:
         _query_terms(q)
     except ContentSearchQueryError as error:
         raise HTTPException(422, str(error)) from None
     if since is not None and until is not None and since > until:
         raise HTTPException(422, "The start date must be on or before the end date.")
+    private_project = False
     if project_id is not None:
         project = await service.store.projects.get(user_id=principal.user_id, project_id=project_id)
         if project is None:
             raise HTTPException(404, "Project not found.")
+        private_project = project.private_required
 
     archive_filter = None if archived == "all" else archived == "archived"
 
@@ -244,11 +275,13 @@ async def search_content(
             related = []
             if mode == "semantic" and cursor is None:
                 try:
+                    if private_project and not allow_private_related:
+                        raise SemanticSearchUnavailableError("Private related search requires a request body.")
                     related, semantic_limited, semantic_stale = await service.related(
                         principal.user_id, principal.storage_namespace, q, kind=kind,
                         project_id=project_id, archived=archive_filter, since=since, until=until,
                         exclude={candidate["source_id"] for candidate in candidates},
-                        matches_filters=matches_filters,
+                        matches_filters=matches_filters, private_required=private_project,
                     )
                     stale |= semantic_stale
                     semantic_available = True
@@ -297,7 +330,7 @@ async def search_content(
                     "project_id": document.project_id,
                     "target": document.target,
                     "availability": document.availability,
-                    "private_required": False,
+                    "private_required": document.private_required,
                     "excerpt": excerpt,
                     "offset": passage.offset,
                     "highlights": [],

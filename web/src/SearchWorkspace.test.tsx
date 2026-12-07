@@ -77,7 +77,7 @@ describe("SearchWorkspace", () => {
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     expect(api.searchContent).not.toHaveBeenCalled();
-    expect(screen.getByText(/Private content uses exact matching/u)).toBeVisible();
+    expect(toggle).toHaveAccessibleDescription(/Select a Private Project to look for related matches there/u);
     search();
     fireEvent.click(await screen.findByRole("button", { name: "Open chat: Storage design" }));
     expect(api.searchContent).toHaveBeenCalledWith("local storage", expect.objectContaining({ mode: "semantic" }), expect.any(AbortSignal));
@@ -154,6 +154,15 @@ describe("SearchWorkspace", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Chat archive" }), { target: { value: "archived" } });
     await waitFor(() => expect(api.searchContent).toHaveBeenLastCalledWith("local storage", expect.objectContaining({ archived: "archived", project_id: "prj_private" }), expect.any(AbortSignal)));
     expect(screen.getByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "true");
+    const toggle = screen.getByRole("checkbox", { name: "Include related matches" });
+    expect(toggle).not.toBeChecked();
+    expect(vi.mocked(api.searchContent).mock.lastCall?.[1]?.mode).toBeUndefined();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAccessibleDescription("Related matches sample saved content in this Private Project.");
+    search();
+    await waitFor(() => expect(api.searchContent).toHaveBeenLastCalledWith(
+      "local storage", expect.objectContaining({ kind: "file", project_id: "prj_private", archived: "archived", mode: "semantic" }), expect.any(AbortSignal),
+    ));
   });
 
   it("cancels an earlier search and ignores its late response", async () => {

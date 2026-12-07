@@ -63,6 +63,10 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
   const handledOpenRequest = useRef<number | null>(null);
   const incomingQuery = openRequest?.query.trim() ?? "";
   const incomingSearchSerial = incomingQuery ? openRequest?.serial : undefined;
+  const privateProjectSelected = projects.some((project) => project.id === projectId && project.private_required);
+  const relatedHelp = privateProjectSelected
+    ? "Related matches sample saved content in this Private Project."
+    : "Related matches sample saved sources. Select a Private Project to look for related matches there.";
 
   useEffect(() => {
     let current = true;
@@ -211,7 +215,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
           <input type="checkbox" checked={includeRelated} onChange={(event) => setIncludeRelated(event.target.checked)} aria-describedby={includeRelated ? "content-search-help" : undefined} />
           Include related matches
         </label>
-        <p id="content-search-help">{includeRelated ? "Related matches sample saved sources, including older ones that share search terms. Private content uses exact matching." : "Find words and phrases in saved content."}</p>
+        <p id="content-search-help">{includeRelated ? relatedHelp : "Find words and phrases in saved content."}</p>
       </form>
 
       <div className="search-filter-bar">

@@ -25,9 +25,15 @@ class SearchRanker:
 
     def __init__(self, rank=None):
         self.calls = []
+        self.checked_authority = []
         self.rank_passages = rank
 
-    async def rank(self, owner_id, query, passages):
+    async def rank(self, owner_id, query, passages, *, authorize=None):
+        if authorize is not None:
+            permitted = authorize()
+            self.checked_authority.append(permitted)
+            if not permitted:
+                raise SemanticSearchUnavailableError("Search authority changed.")
         passages = list(passages)
         self.calls.append((owner_id, query, passages))
         if self.rank_passages is not None:
@@ -439,6 +445,123 @@ async def test_semantic_candidates_apply_live_owner_project_date_archive_and_pri
     assert related["source_id"] == current.source_id and related["match_kind"] == "semantic"
     assert not messages.calls
     assert files.calls == [(owner.user_id, "heliotrope marker", [current.text])]
+
+
+async def test_private_project_related_search_uses_only_the_selected_owned_scope(search):
+    owner, other = search.owners
+    private, unrelated = [
+        await search.store.projects.create(user_id=owner.user_id, name=name, private_required=True)
+        for name in ("Private notes", "Other private notes")
+    ]
+    ordinary = await search.store.projects.create(user_id=owner.user_id, name="Ordinary notes")
+
+    def saved(source, text, project, **changes):
+        return document(search, f"message:{source}", **{
+            "project_id": project.project_id,
+            "private_required": project.private_required,
+            "text": text,
+            **changes,
+        })
+
+    exact = saved("exact", "The private garden has a heliotrope.", private)
+    eligible = saved("eligible", "A fragrant purple flower blooms by the porch.", private)
+    unrelated_hit = saved("elsewhere", "An unrelated protected record.", unrelated)
+    ordinary_hit = saved("ordinary", "A lavender flower grows on the windowsill.", ordinary)
+    inconsistent = saved("ordinary-in-private", "An ordinary row.", private, private_required=False)
+    foreign = saved("foreign", "A different owner's private record.", private, owner_id=other.user_id)
+    await search.index.replace_source(foreign)
+    search.service.private_semantic_enabled = True
+    ranker = SearchRanker()
+    search.service.semantic_rankers = {"message": ranker}
+    params = {"q": "heliotrope", "kind": "message", "project_id": private.project_id}
+
+    opted_out = await search.client.post("/api/search", json=params)
+    assert opted_out.status_code == 200, opted_out.text
+    assert opted_out.headers["cache-control"] == "private, no-store"
+    assert [hit["source_id"] for hit in opted_out.json()["items"]] == [exact.source_id]
+    assert not ranker.calls
+
+    response = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert response.status_code == 200, response.text
+    assert response.json()["semantic_available"] is True
+    assert response.json()["items"][:1] == opted_out.json()["items"]
+    [hit] = response.json()["items"][1:]
+    assert hit["source_id"] == eligible.source_id and hit["private_required"]
+    assert hit["match_kind"] == "semantic"
+    assert ranker.calls == [(owner.user_id, params["q"], [eligible.text])]
+    assert ranker.checked_authority == [True]
+    link = {"source_id": hit["source_id"], "revision": hit["revision"], "offset": hit["offset"]}
+    opened = await search.client.get("/api/search/source", params=link)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["private_required"] and opened.json()["text"] == eligible.text
+
+    # Ordinary and legacy searches may use the same ranker; none may send protected passages.
+    for method, arguments in (
+        ("GET", {"params": {**params, "mode": "semantic"}}),
+        ("POST", {"json": {"q": params["q"], "mode": "semantic"}}),
+        ("POST", {"json": {**params, "mode": "semantic", "project_id": ordinary.project_id}}),
+    ):
+        result = await search.client.request(method, "/api/search", **arguments)
+        assert result.status_code == 200, result.text
+        assert all(not row["private_required"] or row.get("match_kind") != "semantic" for row in result.json()["items"])
+    assert any(ordinary_hit.text in texts for _, _, texts in ranker.calls[1:])
+    protected_texts = {exact.text, eligible.text, unrelated_hit.text, foreign.text}
+    assert all(protected_texts.isdisjoint(texts) for _, _, texts in ranker.calls[1:])
+    assert inconsistent.text not in ranker.calls[0][2]
+    assert ranker.checked_authority == [True]
+
+    search.current[0] = other
+    call_count = len(ranker.calls)
+    denied = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert denied.status_code == 404
+    denied_source = await search.client.get("/api/search/source", params=link)
+    assert denied_source.status_code == 404
+    assert len(ranker.calls) == call_count
+
+
+@pytest.mark.parametrize("failure", ["disabled", "unavailable", "revoked", "deleted_after_admission"])
+async def test_private_project_semantic_failure_keeps_exact_results(search, failure):
+    owner = search.owners[0]
+    project = await search.store.projects.create(
+        user_id=owner.user_id, name="Private notes", private_required=True,
+    )
+    context = {"project_id": project.project_id, "private_required": True}
+    exact = document(search, "message:exact", text="A saved heliotrope fact.", **context)
+    candidate = document(search, "message:related", text="Private flowers beside the house.", **context)
+    search.service.private_semantic_enabled = failure != "disabled"
+
+    async def complete_rank(_passages):
+        if failure == "deleted_after_admission":
+            search.sources.deleted.add(candidate.source_id)
+            return [0]
+        raise SemanticSearchUnavailableError("sensitive provider detail")
+
+    class RankerAtDispatch(SearchRanker):
+        async def rank(self, owner_id, query, passages, *, authorize=None):
+            if failure == "revoked":
+                # Simulate a canonical edit while waiting for model admission.
+                search.sources.documents[candidate.source_id] = replace(
+                    candidate, project_id=None, revision="2",
+                )
+            return await super().rank(owner_id, query, passages, authorize=authorize)
+
+    ranker = RankerAtDispatch(complete_rank)
+    search.service.semantic_rankers = {"message": ranker}
+    response = await search.client.post("/api/search", json={
+        "q": "heliotrope", "project_id": project.project_id, "mode": "semantic",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["partial"]
+    if failure != "deleted_after_admission":
+        assert body["semantic_available"] is False
+    assert [hit["source_id"] for hit in body["items"]] == [exact.source_id]
+    assert body["items"][0]["private_required"]
+    assert "sensitive provider detail" not in response.text
+    assert ranker.checked_authority == {
+        "disabled": [], "unavailable": [True], "revoked": [False], "deleted_after_admission": [True],
+    }[failure]
+    assert bool(ranker.calls) == (failure in {"unavailable", "deleted_after_admission"})
 
 
 async def test_late_semantic_ranking_cannot_publish_revised_or_deleted_sources(search):

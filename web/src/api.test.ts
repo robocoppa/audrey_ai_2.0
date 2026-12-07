@@ -321,17 +321,17 @@ describe("transient agent knowledge suggestions", () => {
 describe("native content search requests", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it("encodes the query and filters while preserving cancellation and local authentication", async () => {
+  it("keeps the query and filters out of the URL while preserving cancellation and authentication", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ items: [], next_cursor: null, partial: false, indexing: false, warnings: [] }));
     vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;
     await searchContent("plans & <notes> / 🗂", { kind: "file", project_id: "prj / private", archived: "archived", since: "2026-10-01", until: "2026-10-29", cursor: "cursor+/?=" }, signal);
 
     const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(path.startsWith("/api/search?")).toBe(true);
-    const params = new URL(path, "https://audrey.test").searchParams;
-    expect(Object.fromEntries(params)).toEqual({ q: "plans & <notes> / 🗂", kind: "file", project_id: "prj / private", archived: "archived", since: "2026-10-01", until: "2026-10-29", cursor: "cursor+/?=" });
-    expect(init).toEqual(expect.objectContaining({ credentials: "same-origin", cache: "no-store", signal }));
+    expect(path).toBe("/api/search");
+    expect(JSON.parse(init.body as string)).toEqual({ q: "plans & <notes> / 🗂", kind: "file", project_id: "prj / private", archived: "archived", since: "2026-10-01", until: "2026-10-29", cursor: "cursor+/?=" });
+    expect(init).toEqual(expect.objectContaining({ method: "POST", credentials: "same-origin", cache: "no-store", signal }));
+    expect(init.headers).toHaveProperty("Content-Type", "application/json");
     expect(init.headers).not.toHaveProperty("Authorization");
   });
 
@@ -339,7 +339,9 @@ describe("native content search requests", () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ items: [], next_cursor: null, partial: false, indexing: false, warnings: [] }));
     vi.stubGlobal("fetch", fetchMock);
     await searchContent("a saved decision");
-    expect(fetchMock).toHaveBeenCalledWith("/api/search?q=a+saved+decision&kind=all&archived=all", expect.objectContaining({ cache: "no-store" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/search", expect.objectContaining({
+      method: "POST", cache: "no-store", body: JSON.stringify({ q: "a saved decision", kind: "all", archived: "all" }),
+    }));
   });
 
   it("sends the related-match mode only when requested", async () => {
@@ -347,9 +349,14 @@ describe("native content search requests", () => {
     vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;
     await searchContent("a saved decision", { mode: "exact" }, signal);
-    const response = await searchContent("how we store data", { mode: "semantic", kind: "file" }, signal);
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/search?q=a+saved+decision&kind=all&archived=all", expect.objectContaining({ signal }));
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/search?q=how+we+store+data&kind=file&archived=all&mode=semantic", expect.objectContaining({ signal, cache: "no-store" }));
+    const response = await searchContent("how we store data", { mode: "semantic", kind: "file", project_id: "private-project" }, signal);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/search", expect.objectContaining({
+      signal, body: JSON.stringify({ q: "a saved decision", kind: "all", archived: "all" }),
+    }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/search", expect.objectContaining({
+      signal, cache: "no-store",
+      body: JSON.stringify({ q: "how we store data", kind: "file", archived: "all", mode: "semantic", project_id: "private-project" }),
+    }));
     expect(response.semantic_available).toBe(true);
   });
 

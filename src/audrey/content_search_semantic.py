@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import aclosing
 from typing import TYPE_CHECKING
 
@@ -64,7 +64,10 @@ class SemanticSearchRanker:
             raise ValueError("Invalid semantic search embedding settings")
         self.timeout = min(timeout, _MAX_TIMEOUT_SECONDS)
 
-    async def rank(self, owner_id: str, query: str, passages: Sequence[str]) -> list[int]:
+    async def rank(
+        self, owner_id: str, query: str, passages: Sequence[str], *,
+        authorize: Callable[[], bool] | None = None,
+    ) -> list[int]:
         """Return passing indices by cosine rank. Cancellation propagates to the caller."""
         if not passages:
             return []
@@ -88,6 +91,7 @@ class SemanticSearchRanker:
                     )) as ollama:
                         vectors = await ollama.embed(
                             model=model, texts=batch, keep_alive=self.keep_alive, truncate=False,
+                            authorize=authorize,
                         )
                         # The same mutable tag must still denote verified local weights.
                         self.policy.assert_local_model_metadata(

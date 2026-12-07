@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from itertools import islice, pairwise, zip_longest
 from typing import Any
 
@@ -125,6 +126,7 @@ class ContentSearchService:
         index: ContentSearchIndex,
         *,
         semantic_rankers: dict[str, SemanticSearchRanker] | None = None,
+        private_semantic_enabled: bool = False,
     ):
         self.store = store
         self.reader = reader
@@ -134,7 +136,22 @@ class ContentSearchService:
         self._task: asyncio.Task[None] | None = None
         self.requests = asyncio.Semaphore(4)
         self.semantic_rankers = semantic_rankers or {}
+        self.private_semantic_enabled = private_semantic_enabled
         self._related_request = asyncio.Lock()
+
+    def _private_search_current(self, owner: str, project_id: str | None) -> bool:
+        if not self.private_semantic_enabled or not project_id:
+            return False
+        with self.store._lock:
+            project = self.store.projects._project_row_locked(owner, project_id)
+            return project is not None and bool(project["private_required"])
+
+    def _private_batch_current(
+        self, owner: str, project_id: str | None, sources: tuple[SearchDocument, ...],
+    ) -> bool:
+        return self._private_search_current(owner, project_id) and all(
+            self.reader.is_current(source) for source in sources
+        )
 
     async def related(
         self,
@@ -149,10 +166,13 @@ class ContentSearchService:
         until: date | None,
         exclude: set[str],
         matches_filters: Callable[[SearchDocument], bool],
+        private_required: bool = False,
     ) -> tuple[list[RelatedPassage], bool, bool]:
         """Rank ephemeral passages only after checking their canonical sources."""
         if not self.semantic_rankers or self._related_request.locked():
             raise SemanticSearchUnavailableError("Related search is unavailable.")
+        if private_required and not self._private_search_current(owner, project_id):
+            raise SemanticSearchUnavailableError("Private related search is unavailable.")
 
         async with self._related_request, asyncio.timeout(12):
             groups: dict[str, list[tuple[SearchDocument, int | None]]] = {
@@ -167,13 +187,14 @@ class ContentSearchService:
                 hints = await self.index.related_search_sources(
                     owner, query, kind=source_kind, project_id=project_id, archived=archived,
                     since=since, until=until, limit=limit + 1, exclude=exclude,
+                    private_required=private_required,
                 )
                 limited |= len(hints) > limit
                 for hint in hints[:limit]:
                     document = await self.reader.resolve(owner, namespace, hint["source_id"])
                     if (
                         document is None or not _same_document(document, hint)
-                        or document.private_required or not self.reader.is_current(document)
+                        or document.private_required != private_required or not self.reader.is_current(document)
                     ):
                         stale = True
                     elif matches_filters(document):
@@ -199,7 +220,13 @@ class ContentSearchService:
                 ranker = self.semantic_rankers.get(profile)
                 if ranker is None:
                     raise SemanticSearchUnavailableError("Related search is unavailable.")
-                order = await ranker.rank(owner, query, [passage.text for passage in batch])
+                inputs = [passage.text for passage in batch]
+                if private_required:
+                    sources = {passage.document.source_id: passage.document for passage in batch}
+                    authorize = partial(self._private_batch_current, owner, project_id, tuple(sources.values()))
+                    order = await ranker.rank(owner, query, inputs, authorize=authorize)
+                else:
+                    order = await ranker.rank(owner, query, inputs)
                 # Keep only the strongest passage for each source in this vector space.
                 by_source: dict[str, RelatedPassage] = {}
                 for index in order:
@@ -207,6 +234,8 @@ class ContentSearchService:
                     by_source.setdefault(passage.document.source_id, passage)
                 ranked.append(list(by_source.values()))
 
+            if private_required and not self._private_search_current(owner, project_id):
+                raise SemanticSearchUnavailableError("Private related search is unavailable.")
             # Merge ranks instead of comparing similarity across embedding profiles.
             merged = (passage for row in zip_longest(*ranked) for passage in row if passage is not None)
             return list(islice(merged, _RELATED_LIMIT)), limited, stale

@@ -449,6 +449,7 @@ async def lifespan(app: FastAPI):
                 ContentSourceReader(application_store, uploads_db, upload_root),
                 search_index,
                 semantic_rankers=semantic_rankers,
+                private_semantic_enabled=(cfg.raw.get("private_processing") or {}).get("enabled") is True,
             )
         except (ContentSearchError, OSError):
             log.warning("Local content search unavailable; canonical sources remain available")

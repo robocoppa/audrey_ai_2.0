@@ -516,13 +516,22 @@ export interface SearchSource {
 }
 
 export function searchContent(query: string, options: SearchOptions = {}, signal?: AbortSignal): Promise<SearchResponse> {
-  const params = new URLSearchParams({ q: query, kind: options.kind ?? "all", archived: options.archived ?? "all" });
-  if (options.mode === "semantic") params.set("mode", options.mode);
-  if (options.project_id) params.set("project_id", options.project_id);
-  if (options.since) params.set("since", options.since);
-  if (options.until) params.set("until", options.until);
-  if (options.cursor) params.set("cursor", options.cursor);
-  return apiJson<SearchResponse>(`/api/search?${params}`, { signal, cache: "no-store" });
+  return apiJson<SearchResponse>("/api/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      q: query,
+      kind: options.kind ?? "all",
+      archived: options.archived ?? "all",
+      mode: options.mode === "semantic" ? options.mode : undefined,
+      project_id: options.project_id || undefined,
+      since: options.since || undefined,
+      until: options.until || undefined,
+      cursor: options.cursor || undefined,
+    }),
+    signal,
+    cache: "no-store",
+  });
 }
 
 export function getSearchSource(result: SearchResult, offset = result.offset, signal?: AbortSignal): Promise<SearchSource> {

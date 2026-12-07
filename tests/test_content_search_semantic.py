@@ -94,6 +94,30 @@ async def test_unverified_models_never_receive_query_or_passages(problem, caplog
     assert "sensitive" not in str(failure.value) + caplog.text
 
 
+async def test_private_source_revoked_during_pin_verification_never_reaches_embedding(caplog):
+    authorized = True
+    paths = []
+
+    async def handler(request):
+        nonlocal authorized
+        paths.append(request.url.path)
+        assert b"sensitive" not in request.content
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json=_tags())
+        if request.url.path == "/api/show":
+            authorized = False
+            return httpx.Response(200, json=_metadata())
+        pytest.fail("A revoked passage was sent for embedding")
+
+    with pytest.raises(SemanticSearchUnavailableError) as failure:
+        await _ranker(handler).rank(
+            "owner", "sensitive query", ["sensitive passage"], authorize=lambda: authorized,
+        )
+    assert paths == ["/api/tags", "/api/show"]
+    assert "sensitive" not in str(failure.value) + caplog.text
+    assert current_processing_policy() is None
+
+
 @pytest.mark.parametrize("failure", ["replaced", "zero_vector", "wrong_dimension", "wrong_count"])
 async def test_rejects_corrupt_vectors_or_changed_identity(failure):
     embedded = False

@@ -421,28 +421,29 @@ class ContentSearchIndex:
         until: date | None,
         limit: int,
         exclude: set[str],
+        private_required: bool = False,
     ) -> list[dict[str, Any]]:
-        """Select ordinary source hints by partial word overlap and recency."""
+        """Select source hints within one privacy scope by word overlap and recency."""
         _identifier(owner_id, "owner")
         terms = _query_terms(query)
         if (
             kind not in _KINDS or not 1 <= limit <= MAX_RELATED_SOURCES_PER_PROFILE + 1
-            or len(exclude) > MAX_CANDIDATES
+            or len(exclude) > MAX_CANDIDATES or (private_required and not project_id)
         ):
             raise ContentSearchQueryError("Invalid related search bounds.")
         return await anyio.to_thread.run_sync(
             self._related_search_sources, owner_id, terms, kind, project_id, archived,
-            since, until, limit, exclude,
+            since, until, limit, exclude, private_required,
         )
 
     def _related_search_sources(
-        self, owner_id, terms, kind, project_id, archived, since, until, limit, exclude,
+        self, owner_id, terms, kind, project_id, archived, since, until, limit, exclude, private_required,
     ):
         start = since.isoformat() if since is not None else None
         end = until.isoformat() if until is not None else None
         # Both candidate queries use this static clause and bind all inputs.
         scope = (
-            "s.owner_id=? AND s.kind=? AND s.private_required=0 AND s.char_count>0 "
+            "s.owner_id=? AND s.kind=? AND s.private_required=? AND s.char_count>0 "
             "AND (? IS NULL OR s.project_id=? OR EXISTS ("
             "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
             "AND (? IS NULL OR s.archived=?) "
@@ -450,7 +451,7 @@ class ContentSearchIndex:
             "AND s.source_id NOT IN (SELECT value FROM json_each(?))"
         )
         filters = (
-            owner_id, kind, project_id, project_id, project_id, archived, archived,
+            owner_id, kind, private_required, project_id, project_id, project_id, archived, archived,
             start, start, end, end,
         )
         with self._lock:

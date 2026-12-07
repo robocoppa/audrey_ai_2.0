@@ -75,7 +75,7 @@ const DEFAULT_SKILLS = [
 function collectionPayload(path: string) {
   if (path.endsWith("/knowledge/text")) return { text: "", revision: "0".repeat(64), max_text_chars: 8000 };
   if (path === "/api/activity/unread") return { unread_count: 0 };
-  if (path.startsWith("/api/search?")) return { items: [], next_cursor: null, partial: false, indexing: false, warnings: [] };
+  if (path === "/api/search") return { items: [], next_cursor: null, partial: false, indexing: false, warnings: [] };
   if (path === "/api/models") return { items: DEFAULT_MODELS };
   if (path === "/api/skills") {
     return { enabled: true, status: "ready", items: DEFAULT_SKILLS };
@@ -331,7 +331,7 @@ describe("App", () => {
       ...(pdf ? { location: { kind: "pdf_page", page: 3, offset: 10 } } : video ? { location: { kind: "media_time", seconds: 12.25, offset: 10 } } : {}) };
     const fetchMock = vi.fn<(path: string, options?: RequestInit) => Promise<Response>>((path) => {
       const payload = path.startsWith("/api/search/source?") ? source
-        : path.startsWith("/api/search?") ? { items: [result], next_cursor: null, warnings: [], partial: false, indexing: false }
+        : path === "/api/search" ? { items: [result], next_cursor: null, warnings: [], partial: false, indexing: false }
         : path === "/api/conversations/saved-chat" ? { id: "saved-chat", title: "Saved chat", default_model_id: "auto", default_mode: "auto", project_id: null, private_required: false, archived_at: null }
         : path === `/api/agents/${BRIDGE_AGENT.id}` ? BRIDGE_AGENT
         : path === `/api/projects/${BRIDGE_PROJECT.id}` ? BRIDGE_PROJECT
@@ -379,7 +379,7 @@ describe("App", () => {
     if (pdf || video) expect(fetchMock.mock.calls.filter(([path]) => path.includes("location_offset=10"))).toHaveLength(2);
     expect(screen.queryByRole("complementary", { name: "Search" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([path]) => path.startsWith("/api/search/source?"))).toHaveLength(2);
-    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST").map(([path]) => path)).toEqual(["/api/search"]);
   });
 
   it("opens Agents history as a primary workspace while preserving Chat and an explicitly opened draft", async () => {
@@ -421,7 +421,7 @@ describe("App", () => {
         offset: 200, next_offset: null, total_chars: 265,
         target: result.target, availability: "available", private_required: false,
       }), { headers: { "Content-Type": "application/json" } });
-      if (path.startsWith("/api/search?")) return new Response(JSON.stringify({
+      if (path === "/api/search") return new Response(JSON.stringify({
         items: [result], next_cursor: null, partial: false, indexing: false, warnings: [],
       }), { headers: { "Content-Type": "application/json" } });
       return baseFetch(path);
@@ -477,7 +477,9 @@ describe("App", () => {
     fireEvent.change(within(panel).getByRole("searchbox"), { target: { value: "  trees in Minecraft  " } });
     fireEvent.submit(within(panel).getByRole("search"));
     expect(await screen.findByRole("heading", { name: "Results for “trees in Minecraft”" })).toBeVisible();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("q=trees+in+Minecraft"), expect.anything()));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/search", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ q: "trees in Minecraft", kind: "all", archived: "all" }),
+    })));
     expect(screen.getByRole("searchbox", { name: "Search your content" })).toHaveValue("  trees in Minecraft  ");
     expect(navigation.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this agent draft");

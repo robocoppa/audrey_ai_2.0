@@ -798,6 +798,7 @@ class OllamaClient:
         timeout_s: float | None = None,
         keep_alive: str | None = None,
         truncate: bool | None = None,
+        authorize: Callable[[], bool] | None = None,
     ) -> list[list[float]]:
         """Return one embedding vector per input text.
 
@@ -815,6 +816,9 @@ class OllamaClient:
         if not texts:
             return []
         await self._check_processing_policy(model)
+        # Admission and model verification can outlive permission to send the inputs.
+        if authorize is not None and not authorize():
+            raise ProcessingPolicyError("private_processing_unavailable")
         payload: dict[str, Any] = {"model": model, "input": texts}
         if truncate is not None:
             payload["truncate"] = truncate

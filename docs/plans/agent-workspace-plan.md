@@ -76,10 +76,13 @@ and Review can reopen an Agent's saved deliverables.
   Local ingest, Search, playback and delayed-audio tests passed. The December 7
   Tower check showed Whisper joined two lines across a long pause and the later
   match opened at 0:00. The worker now splits such segments using word timing.
-  Tower acceptance of that correction remains open.
+  The owner confirmed the Tower retest passed. The local fixture was removed.
+- [x] **Private Project related matches.** Opt in with a Private Project
+  selected. Ranking uses its current Private sources and verified local
+  embedders. Local API and UI checks passed. Tower acceptance remains open.
 - [ ] **Search coverage and navigation.** Extend related matching across more of
-  the saved corpus, evaluate a verified Private adapter, and extend page or
-  media navigation where extraction preserves unambiguous locators.
+  the saved corpus and extend page or media navigation where extraction
+  preserves unambiguous locators.
 - [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
   checks, Find text, the Agent/Watch header refresh, a controlled public-page
   change and alert, multiple-page coverage, restart without duplicate Agent
@@ -104,6 +107,12 @@ its actual passage. Local ranking uses up to 16 passages per embedding profile,
 using Nomic for Chat and Qwen for the other sources. Passages carry canonical
 character offsets. The related search keeps embeddings in memory for the request.
 Exact search covers Private sources and remains available during embedding outages.
+Browser searches send the query in the request body. Selecting a Private
+Project and opting into related matches ranks only its current Private passages.
+The adapter checks the Project and sources after model admission and pin
+verification, just before sending text, and checks authority again before
+returning results. Searches across all Projects continue to rank ordinary
+passages, with Private content available through exact matching.
 Exact PDF matches use the physical page of the highlighted term. Related
 matches offer the page when their whole passage falls on that page. The source
 reader verifies the locator against the current original before opening the
@@ -1616,12 +1625,12 @@ highlight the match. Page numbers and media seek targets require real stored
 locators; use text offsets when those locators do not exist. Do not infer them
 from chunk order or generated prose.
 
-All personal-content search is local. Private query text/snippets must not enter
-ordinary sidecar history/memory or cloud paths. Native local lexical search can
-cover authorized protected records; semantic Private search needs its verified
-local adapter and isolated collection. A helper named `search_private_file_text`
-currently means ordinary per-user files and excludes protected uploads; it cannot
-stand in for the new Private path.
+All personal-content search is local. Private queries and snippets stay outside
+ordinary sidecar history, memory and cloud paths. Private Project related
+search uses a verified local adapter without retaining vectors. Persistent
+Private embeddings would require an isolated collection. The internal helper
+`search_private_file_text` serves ordinary per-user files and excludes
+protected uploads.
 
 Enforce live Project membership, deletion and source revision after awaited
 retrieval. Removed originals can still have valid retained transcripts, but an
