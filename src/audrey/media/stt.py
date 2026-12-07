@@ -19,6 +19,7 @@ stuck job.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ DEFAULT_DOWNLOAD_ROOT = "/opt/whisper"
 # gates audio before it reaches the model, which is the cheapest fix and the
 # reason `vad_filter` is on by default rather than offered as a knob.
 DEFAULT_VAD = True
+_LONG_PAUSE_SECONDS = 2.0
 
 
 class WhisperUnavailableError(RuntimeError):
@@ -141,6 +143,9 @@ def transcribe(
             str(wav),
             language=language,
             vad_filter=vad_filter,
+            # VAD can remove a long pause and join both sides in one segment.
+            # The word times put the pause back on the recording's timeline.
+            word_timestamps=True,
             # Whisper conditions each window on its own previous output, which
             # is how a single mis-decode becomes a repetition loop that eats
             # the rest of the file. Turning it off costs a little cross-window
@@ -151,6 +156,7 @@ def transcribe(
         raise TranscriptionFailedError(f"whisper could not open {wav.name}: {e}") from e
 
     out: list[Segment] = []
+    pause_splits: dict[int, list[Segment]] = {}
     try:
         for seg in raw_segments:
             if budget_s is not None and time.monotonic() - started > budget_s:
@@ -162,7 +168,10 @@ def transcribe(
             text = (seg.text or "").strip()
             if not text:
                 continue  # VAD gaps and pure-silence windows
-            out.append(Segment(t_start=float(seg.start), t_end=float(seg.end), text=text))
+            segment = Segment(t_start=float(seg.start), t_end=float(seg.end), text=text)
+            out.append(segment)
+            if parts := _split_on_pauses(text, getattr(seg, "words", None)):
+                pause_splits[id(segment)] = parts
     except TranscriptionFailedError:
         raise
     except Exception as e:
@@ -174,7 +183,43 @@ def transcribe(
         wav.name, len(out), elapsed,
         getattr(info, "language", "?"), getattr(info, "language_probability", 0.0),
     )
-    return collapse_repeats(out)
+    # Detect repeated model segments before exposing the smaller speech spans.
+    return [
+        part
+        for segment in collapse_repeats(out)
+        for part in pause_splits.get(id(segment), (segment,))
+    ]
+
+
+def _split_on_pauses(text: str, words: list | None) -> list[Segment]:
+    """Use the model's word times only when they account for the full text."""
+    if not words or "".join(word.word for word in words).strip() != text:
+        return []
+
+    result = []
+    speech: list[str] = []
+    start = previous_start = end = 0.0
+    for word in words:
+        word_start, word_end = word.start, word.end
+        if (
+            not isinstance(word_start, (float, int)) or not isinstance(word_end, (float, int))
+            or not math.isfinite(word_start) or not math.isfinite(word_end)
+            or not previous_start <= word_start <= word_end
+        ):
+            return []
+        if speech and word_start - end >= _LONG_PAUSE_SECONDS:
+            result.append(Segment(start, end, "".join(speech).strip()))
+            speech.clear()
+        if not speech:
+            start = word_start
+        speech.append(word.word)
+        previous_start = word_start
+        end = max(end, word_end)
+
+    if not result:
+        return []
+    result.append(Segment(start, end, "".join(speech).strip()))
+    return result if all(part.text for part in result) else []
 
 
 def collapse_repeats(segments: list[Segment], *, run_length: int = 3) -> list[Segment]:

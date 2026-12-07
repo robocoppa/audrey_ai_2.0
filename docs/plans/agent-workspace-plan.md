@@ -73,8 +73,10 @@ and Review can reopen an Agent's saved deliverables.
   of recent content. The owner confirmed the Tower Search check on December 7.
 - [x] **Transcript playback navigation.** An exact saved transcript match can
   open its retained recording at the start of the matching speech segment.
-  Local ingest, Search, playback and delayed-audio tests passed. Tower
-  acceptance requires rebuilding `audrey`, `media-worker` and `audrey-ui`.
+  Local ingest, Search, playback and delayed-audio tests passed. The December 7
+  Tower check showed Whisper joined two lines across a long pause and the later
+  match opened at 0:00. The worker now splits such segments using word timing.
+  Tower acceptance of that correction remains open.
 - [ ] **Search coverage and navigation.** Extend related matching across more of
   the saved corpus, evaluate a verified Private adapter, and extend page or
   media navigation where extraction preserves unambiguous locators.
@@ -110,7 +112,9 @@ navigation. Canonical reads derive the page ranges directly from the original.
 New media ingest saves speech offsets and worker start times in a bounded
 timing sidecar tied to the saved transcript by its digest. The worker keeps
 Whisper input aligned to the source timeline, including delayed audio, and
-caption tracks already use that timeline. Search confirms the locator against
+splits merged speech segments at pauses of at least two seconds when aligned
+word times account for the full text. Caption tracks already use the source
+timeline. Search confirms the locator against
 the owned transcript and retained original before opening the paused player.
 The time is the start of a speech segment. Earlier transcripts without a timing
 sidecar, matches in generated notes and reclaimed originals use saved-text

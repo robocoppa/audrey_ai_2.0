@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,11 +29,13 @@ from audrey.media.stt import (
     load_model,
     transcribe,
 )
+from audrey.media.transcript import render_transcript, transcript_spans
 
 
 class _FakeSegment:
-    def __init__(self, start: float, end: float, text: str):
+    def __init__(self, start: float, end: float, text: str, *, words=None):
         self.start, self.end, self.text = start, end, text
+        self.words = words
 
 
 class _FakeInfo:
@@ -95,6 +98,45 @@ class TestTranscribe:
             _FakeSegment(2.0, 3.0, ""),
         ])
         assert len(transcribe(wav, model=engine)) == 1
+
+    def test_merged_speech_stays_seekable_on_both_sides_of_a_long_pause(self, wav: Path):
+        engine = _FakeEngine([
+            _FakeSegment(0.0, 14.0, " Blue ribbon. Cedar lanterns.", words=[
+                SimpleNamespace(start=0.15, end=0.55, word=" Blue"),
+                SimpleNamespace(start=0.60, end=1.28, word=" ribbon."),
+                SimpleNamespace(start=11.54, end=11.95, word=" Cedar"),
+                SimpleNamespace(start=12.1, end=13.10, word=" lanterns."),
+            ]),
+        ])
+        segments = transcribe(wav, model=engine)
+        assert engine.kwargs["word_timestamps"] is True
+        assert segments == [
+            Segment(0.15, 1.28, "Blue ribbon."),
+            Segment(11.54, 13.10, "Cedar lanterns."),
+        ]
+        text, timing = render_transcript(
+            [segment.as_payload() for segment in segments], 14.35, on_source_timeline=True,
+        )
+        assert text == "[00:00:00] Blue ribbon.\n[00:00:11] Cedar lanterns."
+        assert timing is not None
+        assert [(text[span.start:span.end], span.seconds) for span in transcript_spans(text, timing)] == [
+            ("Blue ribbon.", 0.15),
+            ("Cedar lanterns.", 11.54),
+        ]
+
+    @pytest.mark.parametrize(("word", "start", "end"), [
+        (" different.", 11.54, 13.1),
+        (" lanterns.", float("nan"), 13.1),
+        (" lanterns.", 11.54, 10.0),
+        (" lanterns.", 0.0, 1.0),
+        (" lanterns.", 0.60, 1.1),
+    ])
+    def test_unusable_alignment_or_continuous_speech_keeps_original_segment(self, wav, word, start, end):
+        segment = _FakeSegment(0.25, 14.0, "Cedar lanterns.", words=[
+            SimpleNamespace(start=0.25, end=0.55, word="Cedar"),
+            SimpleNamespace(start=start, end=end, word=word),
+        ])
+        assert transcribe(wav, model=_FakeEngine([segment])) == [Segment(0.25, 14.0, segment.text)]
 
     def test_the_vad_filter_is_on(self, wav: Path):
         """Whisper's signature failure is inventing speech in silence — a
