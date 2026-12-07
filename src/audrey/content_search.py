@@ -99,6 +99,14 @@ def _query_terms(query: str) -> list[str]:
     return list(dict.fromkeys(term.casefold() for term in terms))
 
 
+def _fts_match(owner_id: str, terms: list[str], *, any_term: bool = False) -> str:
+    owner_key = hashlib.sha256(owner_id.encode()).hexdigest()
+    literal_terms = (" OR " if any_term else " AND ").join(
+        '"' + term.replace('"', '""') + '"' for term in terms
+    )
+    return f'owner_key : "{owner_key}" AND {{title text}} : ({literal_terms})'
+
+
 def _fold(text: str) -> tuple[str, list[int]]:
     """Fold accents while retaining a map to original Python character offsets."""
     chars: list[str] = []
@@ -399,9 +407,10 @@ class ContentSearchIndex:
                     "Local search metadata is unavailable."
                 ) from exc
 
-    async def recent_search_sources(
+    async def related_search_sources(
         self,
         owner_id: str,
+        query: str,
         *,
         kind: str,
         project_id: str | None,
@@ -411,37 +420,66 @@ class ContentSearchIndex:
         limit: int,
         exclude: set[str],
     ) -> list[dict[str, Any]]:
-        """List bounded, ordinary source hints; no text enters this projection read."""
+        """Select ordinary source hints by partial word overlap and recency."""
         _identifier(owner_id, "owner")
+        terms = _query_terms(query)
         if (
             kind not in _KINDS or not 1 <= limit <= MAX_RELATED_SOURCES_PER_PROFILE + 1
             or len(exclude) > MAX_CANDIDATES
         ):
             raise ContentSearchQueryError("Invalid related search bounds.")
         return await anyio.to_thread.run_sync(
-            self._recent_search_sources, owner_id, kind, project_id, archived, since, until,
-            limit, json.dumps(sorted(exclude)),
+            self._related_search_sources, owner_id, terms, kind, project_id, archived,
+            since, until, limit, exclude,
         )
 
-    def _recent_search_sources(self, owner_id, kind, project_id, archived, since, until, limit, exclude):
+    def _related_search_sources(
+        self, owner_id, terms, kind, project_id, archived, since, until, limit, exclude,
+    ):
         start = since.isoformat() if since is not None else None
         end = until.isoformat() if until is not None else None
+        # Both candidate queries use this static clause and bind all inputs.
+        scope = (
+            "s.owner_id=? AND s.kind=? AND s.private_required=0 AND s.char_count>0 "
+            "AND (? IS NULL OR s.project_id=? OR EXISTS ("
+            "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
+            "AND (? IS NULL OR s.archived=?) "
+            "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
+            "AND s.source_id NOT IN (SELECT value FROM json_each(?))"
+        )
+        filters = (
+            owner_id, kind, project_id, project_id, project_id, archived, archived,
+            start, start, end, end,
+        )
         with self._lock:
             self._check_open()
             try:
-                rows = self._connection.execute(
-                    "SELECT s.* FROM search_sources s "
-                    "WHERE s.owner_id=? AND s.kind=? AND s.private_required=0 AND s.char_count>0 "
-                    "AND (? IS NULL OR s.project_id=? OR EXISTS ("
-                    "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
-                    "AND (? IS NULL OR s.archived=?) "
-                    "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
-                    "AND s.source_id NOT IN (SELECT value FROM json_each(?)) "
+                word_matches = []
+                if len(terms) > 1 and limit > 1:
+                    word_matches = self._bounded_fts_rows(
+                        "SELECT s.*, c.text, c.offset, MIN(search_fts.rank) AS relevance "  # noqa: S608
+                        "FROM search_fts JOIN search_chunks c ON c.id=search_fts.rowid "
+                        "JOIN search_sources s ON s.owner_id=c.owner_id AND s.source_id=c.source_id "
+                        f"WHERE search_fts MATCH ? AND {scope} "
+                        "GROUP BY s.owner_id, s.source_id "
+                        "ORDER BY relevance, s.updated_at DESC, s.source_id LIMIT ?",
+                        (_fts_match(owner_id, terms, any_term=True), *filters,
+                         json.dumps(sorted(exclude)), limit // 2),
+                    )
+                seen = exclude.union(row["source_id"] for row in word_matches)
+                recent = self._connection.execute(
+                    f"SELECT s.* FROM search_sources s WHERE {scope} "  # noqa: S608
                     "ORDER BY s.updated_at DESC, s.source_id LIMIT ?",
-                    (owner_id, kind, project_id, project_id, project_id, archived, archived,
-                     start, start, end, end, exclude, limit),
+                    (*filters, json.dumps(sorted(seen)), limit - len(word_matches)),
                 ).fetchall()
-                return [self._metadata(row) for row in rows]
+                hints = []
+                for row in word_matches:
+                    _, offset, highlights = _excerpt(row["text"], terms)
+                    hint = self._metadata(row)
+                    if highlights:
+                        hint["related_offset"] = row["offset"] + offset
+                    hints.append(hint)
+                return hints + [self._metadata(row) for row in recent]
             except sqlite3.Error as exc:
                 raise ContentSearchUnavailableError("Related search metadata is unavailable.") from exc
 
@@ -530,11 +568,8 @@ class ContentSearchIndex:
         offset: int,
         limit: int,
     ) -> list[dict[str, Any]]:
-        owner_key = hashlib.sha256(owner_id.encode()).hexdigest()
-        literal_terms = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms)
-        match = f'owner_key : "{owner_key}" AND {{title text}} : ({literal_terms})'
         parameters = (
-            match,
+            _fts_match(owner_id, terms),
             owner_id,
             kind,
             kind,
@@ -559,22 +594,12 @@ class ContentSearchIndex:
         )
         with self._lock:
             self._check_open()
-            progress_calls = 0
-
-            def bounded_work() -> int:
-                nonlocal progress_calls
-                progress_calls += 1
-                return int(progress_calls > 10_000)
-
-            self._connection.set_progress_handler(bounded_work, 1_000)
             try:
-                rows = self._connection.execute(sql, parameters).fetchall()
+                rows = self._bounded_fts_rows(sql, parameters)
             except sqlite3.Error as exc:
                 raise ContentSearchUnavailableError(
                     "Local search could not finish within its bounds."
                 ) from exc
-            finally:
-                self._connection.set_progress_handler(None, 0)
             results = []
             for row in rows:
                 excerpt, start, highlights = _excerpt(row["text"], terms)
@@ -587,3 +612,18 @@ class ContentSearchIndex:
                     }
                 )
             return results
+
+    def _bounded_fts_rows(self, sql: str, parameters: tuple) -> list[sqlite3.Row]:
+        """Run a full-text match while the caller holds the connection lock."""
+        progress_calls = 0
+
+        def bounded_work() -> int:
+            nonlocal progress_calls
+            progress_calls += 1
+            return int(progress_calls > 10_000)
+
+        self._connection.set_progress_handler(bounded_work, 1_000)
+        try:
+            return self._connection.execute(sql, parameters).fetchall()
+        finally:
+            self._connection.set_progress_handler(None, 0)

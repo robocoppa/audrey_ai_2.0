@@ -306,7 +306,7 @@ async def search_content(
             warnings = sorted(scan.warnings)[:20]
             warnings.extend(_coverage_warnings(scan, kind, project_id, archived, since, until))
             if semantic_limited:
-                warnings.append("Related matches cover only some recent sources and passages.")
+                warnings.append("Related matches cover only some saved sources and passages.")
             changed = stale or generation != scan.generation
             if changed:
                 warnings.append(

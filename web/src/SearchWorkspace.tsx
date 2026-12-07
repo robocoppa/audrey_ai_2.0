@@ -210,7 +210,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
           <input type="checkbox" checked={includeRelated} onChange={(event) => setIncludeRelated(event.target.checked)} aria-describedby={includeRelated ? "content-search-help" : undefined} />
           Include related matches
         </label>
-        <p id="content-search-help">{includeRelated ? "Related matches cover a limited set of recent sources. Private content uses exact matching." : "Find words and phrases in saved content."}</p>
+        <p id="content-search-help">{includeRelated ? "Related matches sample saved sources, including older ones that share search terms. Private content uses exact matching." : "Find words and phrases in saved content."}</p>
       </form>
 
       <div className="search-filter-bar">

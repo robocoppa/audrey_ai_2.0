@@ -14,7 +14,7 @@ from audrey import content_search
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
 from audrey.content_search import ContentSearchError, ContentSearchIndex, SearchDocument
-from audrey.content_search_semantic import SemanticSearchUnavailableError
+from audrey.content_search_semantic import SEMANTIC_MAX_PASSAGES, SemanticSearchUnavailableError
 from audrey.content_search_service import ContentSearchService
 from audrey.content_sources import SearchCoverageIssue
 from audrey.routes.app import router
@@ -335,6 +335,57 @@ async def test_semantic_search_keeps_exact_matches_and_opens_a_ranked_file_passa
     assert passage in opened.json()["text"]
 
 
+async def test_related_search_ranks_an_older_passage_beyond_the_recent_sources(search):
+    def saved_file(name, text, updated_at="2026-10-29T00:00:00Z"):
+        return document(
+            search, f"file:{name}:text", kind="file", text=text, updated_at=updated_at,
+            target={"kind": "file", "file_id": name, "artifact": "text"},
+        )
+
+    query = "invoice archive"
+    exact = saved_file("exact", "The invoice archive is indexed by year.")
+    recent = saved_file("recent", "Paper receipts are kept in labeled folders.", "2026-10-30T00:00:00Z")
+    for number in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE + 2):
+        saved_file(f"newer-{number}", "Keep cloud metrics for a week.")
+    passage = "The kiln invoice stays in a labeled folder on site for seven years."
+    older = saved_file(
+        "older", "🌱 " * 2450 + passage + "☀ " * 750, "2026-02-01T00:00:00Z",
+    )
+
+    async def rank_passages(passages):
+        return [index for index, text in enumerate(passages) if passage in text or text == recent.text]
+
+    ranker = SearchRanker(rank_passages)
+    search.service.semantic_rankers = {"document": ranker}
+    owner = search.owners[0]
+    scan = await search.service.prepare(owner.user_id, owner.storage_namespace)
+    for _ in range(0, len(search.sources.documents), 5):
+        await search.service._advance(owner.user_id, scan)
+    assert "file" in scan.done
+
+    baseline = await search.client.get("/api/search", params={"q": query, "kind": "file"})
+    response = await search.client.get(
+        "/api/search", params={"q": query, "mode": "semantic", "kind": "file"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["semantic_available"] and body["partial"]
+    assert "Related matches cover only some saved sources and passages." in body["warnings"]
+    assert [item["source_id"] for item in body["items"]] == [exact.source_id, older.source_id, recent.source_id]
+    assert body["items"][:1] == baseline.json()["items"]
+    [(_, ranked_query, ranked_passages)] = ranker.calls
+    assert ranked_query == query and len(ranked_passages) <= SEMANTIC_MAX_PASSAGES
+    assert exact.text not in ranked_passages
+    hit = body["items"][1]
+    assert hit["match_kind"] == "semantic" and passage in hit["excerpt"]
+    opened = await search.client.get(
+        "/api/search/source",
+        params={"source_id": hit["source_id"], "revision": hit["revision"], "offset": hit["offset"]},
+    )
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["text"].startswith(hit["excerpt"])
+
+
 async def test_semantic_candidates_apply_live_owner_project_date_archive_and_private_fences(search):
     owner = search.owners[0]
     project = await search.store.projects.create(user_id=owner.user_id, name="Field notes")
@@ -372,7 +423,7 @@ async def test_semantic_candidates_apply_live_owner_project_date_archive_and_pri
     response = await search.client.get(
         "/api/search",
         params={
-            "q": "heliotrope",
+            "q": "heliotrope marker",
             "mode": "semantic",
             "kind": "file",
             "project_id": project.project_id,
@@ -387,7 +438,7 @@ async def test_semantic_candidates_apply_live_owner_project_date_archive_and_pri
     assert exact.get("match_kind") != "semantic"
     assert related["source_id"] == current.source_id and related["match_kind"] == "semantic"
     assert not messages.calls
-    assert files.calls == [(owner.user_id, "heliotrope", [current.text])]
+    assert files.calls == [(owner.user_id, "heliotrope marker", [current.text])]
 
 
 async def test_late_semantic_ranking_cannot_publish_revised_or_deleted_sources(search):

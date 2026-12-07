@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from itertools import islice, zip_longest
+from itertools import islice, pairwise, zip_longest
 from typing import Any
 
 from audrey.content_search import (
@@ -58,9 +58,11 @@ class RelatedPassage:
         return self.document.text[self.offset : self.offset + EXCERPT_CHARS]
 
 
-def _passages(document: SearchDocument) -> list[RelatedPassage]:
+def _passages(document: SearchDocument, preferred_offset: int | None) -> list[RelatedPassage]:
     last = max(0, len(document.text) - EXCERPT_CHARS)
     offsets = (0, last, last // 2) if last > EXCERPT_CHARS else (0, last)
+    if preferred_offset is not None:
+        offsets = (min(preferred_offset, last), *offsets)
     return [RelatedPassage(document, offset) for offset in dict.fromkeys(offsets)]
 
 
@@ -153,15 +155,17 @@ class ContentSearchService:
             raise SemanticSearchUnavailableError("Related search is unavailable.")
 
         async with self._related_request, asyncio.timeout(12):
-            groups: dict[str, list[SearchDocument]] = {"message": [], "document": []}
+            groups: dict[str, list[tuple[SearchDocument, int | None]]] = {
+                "message": [], "document": [],
+            }
             limited = stale = False
             for source_kind in SOURCE_KINDS if kind == "all" else (kind,):
                 profile = "message" if source_kind == "message" else "document"
                 limit = MAX_RELATED_SOURCES_PER_PROFILE
                 if kind == "all" and profile == "document":
                     limit //= 3
-                hints = await self.index.recent_search_sources(
-                    owner, kind=source_kind, project_id=project_id, archived=archived,
+                hints = await self.index.related_search_sources(
+                    owner, query, kind=source_kind, project_id=project_id, archived=archived,
                     since=since, until=until, limit=limit + 1, exclude=exclude,
                 )
                 limited |= len(hints) > limit
@@ -173,17 +177,18 @@ class ContentSearchService:
                     ):
                         stale = True
                     elif matches_filters(document):
-                        groups[profile].append(document)
+                        groups[profile].append((document, hint.get("related_offset")))
 
             ranked: list[list[RelatedPassage]] = []
             for profile, documents in groups.items():
                 windows = []
-                for document in documents:
+                for document, preferred_offset in documents:
                     if not self.reader.is_current(document):
                         stale = True
                         continue
-                    passages = _passages(document)
-                    limited |= len(document.text) > len(passages) * EXCERPT_CHARS
+                    passages = _passages(document, preferred_offset)
+                    offsets = sorted(passage.offset for passage in passages)
+                    limited |= any(end - start > EXCERPT_CHARS for start, end in pairwise(offsets))
                     windows.append(passages)
                 candidates = [passage for row in zip_longest(*windows) for passage in row
                               if passage is not None and passage.text.strip()]

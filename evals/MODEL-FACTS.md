@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 6, 2026 · Measurements collected July–November 2026
+Updated December 6, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -11,6 +11,9 @@ conclusion. It is a small practical study, not a general leaderboard.
 
 ## The useful findings
 
+- **Qwen 4 matched Qwen 3.8 on eight local benchmark tasks** and took a
+  median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
+  unsupported conclusions in its synthesis that the automated checks missed.
 - **Muse Glimmer had the strongest repeated local answer results**, but was
   slower than the alternatives with comparable warm timings.
 - **Qwen 3.8 combined good executable-code results with reliable tool selection
@@ -49,14 +52,15 @@ exact reproduction of older runs.
 
 **Qwen 4 rollout, December 6.** `qwen4:latest` replaces `qwen3.8:latest` in
 Audrey's active generation slots. Ollama lists tools, vision and thinking for
-the tag and introduced Qwen 4 support in v0.40.21. Tower installation,
-latency and answer quality remain unverified. The Qwen 3.8 measurements below
-refer to the earlier tag. [Ollama model card](https://ollama.com/library/qwen4:latest)
+the tag and introduced Qwen 4 support in v0.40.21. The Qwen 3.8 measurements
+below refer to the earlier tag. [Ollama model card](https://ollama.com/library/qwen4:latest)
 [Ollama v0.40.21 release](https://github.com/ollama/ollama/releases/tag/v0.40.21)
 
-The [Qwen 4 benchmark](HARNESS-COMMANDS.md#qwen-4-performance-benchmark-on-tower)
-uses matched prompts, three measured passes and separate priming requests to
-compare Qwen 4 with local and cloud baselines. Live results are pending.
+The owner reported a passing Tower Agent calculator smoke check on December 6.
+Attempt 1 returned **391** for 23 × 17 and recorded a successful Calculate call
+in both Work and Review. The activity feed identifies the calls as local model
+calls and omits the exact tag. The direct Ollama comparison recorded the tag
+and digest for each model. [Qwen 4 benchmark results](#qwen-4-across-local-and-cloud-baselines)
 
 **Thinking** means extra generated reasoning before the visible answer.
 **Grounding** means answering from supplied text rather than filling gaps from
@@ -191,6 +195,56 @@ code execution, source fidelity, and visible-answer completeness need separate
 checks; one combined score hides those differences.
 
 ## 2. Qwen variants and structured report writing
+
+### Qwen 4 across local and cloud baselines
+
+The December 6 Tower run measured eight text tasks per model, three times each
+at Ollama defaults. Requests ran sequentially by model with a separate priming
+request before each group. All 192 measured streams completed, including all
+48 runs of the two executable Python cases. The harness scored **185/192**.
+[Comparison with model digests and timing distributions](results/2026-12-06-165624-qwen4-performance-onbox-compare.md)
+[Saved answers and checks](results/2026-12-06-165624-qwen4-performance-onbox-answers.md)
+
+| Model | Automated passes | Median first visible text (s) | Median total (s) | p95 total (s) |
+|---|---:|---:|---:|---:|
+| `qwen4:latest` | 24/24 | 1.02 | 2.59 | 11.15 |
+| `qwen3.8:latest` | 24/24 | 2.83 | 3.65 | 8.58 |
+| `muse-glimmer:latest` | 22/24 | 25.09 | 29.56 | 53.01 |
+| `kimi-k3.1-pro:cloud` | 24/24 | 3.08 | 3.70 | 11.06 |
+| `deepseek-v4-pro:cloud` | 24/24 | 1.32 | 1.62 | 6.17 |
+| `glm-5.3:cloud` | 24/24 | 2.00 | 2.27 | 29.59 |
+| `minimax-m3.1-flash:cloud` | 22/24 | 0.92 | 2.26 | 10.72 |
+| `hy4:cloud` | 21/24 | 7.35 | 8.04 | 82.41 |
+
+Qwen 4 finished typical requests 29% sooner than Qwen 3.8 and took longer at
+p95. Both averaged 4.4s to finish. Qwen 4's median native prompt processing
+was 929 tokens/s versus 447 for Qwen 3.8, with generation rates of 125 and
+121 tokens/s respectively. DeepSeek had the lowest median and p95 completion
+times. Cloud wall time includes the network and provider, and the native
+cloud rates were unavailable in this run. Priming times depend on which models
+were already loaded.
+
+- **Flagged cases.** Muse Glimmer chose 9.11 over 9.9 twice. MiniMax kept
+  specialized vocabulary in two photosynthesis rewrites for a 10-year-old.
+  One of those answers kept a single flagged term and explained it in plain
+  language. Hy4 kept three or four flagged terms in each of its three replies.
+  The writing flags measure vocabulary choices.
+- **Qwen 4 versus Qwen 3.8.** Both got the arithmetic right, extracted the
+  2,140 ms median, and recognized that the source omitted p99 on all three
+  passes. Qwen 4 explained how the markup and discount interact in all three
+  replies. It also inferred a bimodal distribution from group medians twice,
+  while Qwen 3.8 stayed within the quoted evidence on the p99 question.
+  Qwen 4 averaged 795 answer characters versus 422 for Qwen 3.8. Both passed
+  all six Python runs and used ASCII-only punctuation stripping in every
+  word-count answer. Two Qwen 4 word-count replies added prose despite the
+  request for a single code block. Qwen 3.8 followed that format on all three.
+- **Synthesis.** The check required both latency figures to appear. Qwen 4
+  overstated the case for debug overhead as the cause and in one answer
+  explicitly labeled the staging run a release build, which the reviewer had
+  left unspecified. Qwen 3.8 assumed a release or optimized build in all
+  three replies. Kimi kept the staging result provisional and proposed a
+  controlled rerun in all three replies. This supports its synthesis role on
+  this test.
 
 ### Q4, Q8, and multi-token prediction
 
@@ -980,7 +1034,8 @@ Keep these limits visible:
 This revision includes the October 15 router and embedding comparisons,
 retrospective source-label repairs, October 16 personal-retrieval diagnostics,
 the October 17 matched document-layout comparison, the October 22 supplied-
-source worksheet check, and the November 27 cloud bake-off and router comparison.
+source worksheet check, the November 27 cloud bake-off and router comparison,
+and the December 6 Qwen 4 benchmark.
 The 48-chunk history
 comparison covers one positive exchange and no negative-query gate; its report
 contains no source conversation text or user identities. The document follow-up

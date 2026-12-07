@@ -1,6 +1,6 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** In progress, December 2, 2026. Saved task Agents, Private Agents,
+**Status:** In progress, December 6, 2026. Saved task Agents, Private Agents,
 unified lexical Search, Project Knowledge, public-page Watches with multiple
 sources, and ordinary and Private Project file Watches are implemented locally.
 The owner closed the earlier interactive acceptance work on November 13.
@@ -67,7 +67,10 @@ and Review can reopen an Agent's saved deliverables.
   passage. The owner confirmed the Tower Project Knowledge related-match and
   exact-search check on December 2.
 - [x] **PDF page navigation.** Open the matching page of a retained PDF with
-  embedded text. Tower UI verification remains open.
+  embedded text. The owner confirmed the updated Tower Search UI on December 6.
+- [x] **Older related matches.** Multiword queries can surface older ordinary
+  sources through shared words. Rank the matching passage alongside a sample
+  of recent content. Local Search and UI checks passed. Tower acceptance remains open.
 - [ ] **Search coverage and navigation.** Extend related matching across more of
   the saved corpus, evaluate a verified Private adapter, and extend page or
   media navigation where extraction preserves unambiguous locators.
@@ -87,11 +90,14 @@ Two small right-pointing chevrons collapse the panel. Collapse retains search
 state, aborts hidden reads and revalidates the saved query
 on reopening. Source text opens inside the panel with paging and Back to results.
 Include related matches adds a bounded set of results after the first page of
-literal matches. It ranks up to 16 recent passages per verified local embedding
-profile, using Nomic for Chat and Qwen for the other sources. Passages carry
-canonical character offsets. The related search keeps embeddings in memory for
-the request. Exact search covers Private sources and remains available during
-embedding outages.
+literal matches. For multiword searches, up to half the source slots go to the
+strongest partial word matches across indexed ordinary sources. Recent sources
+fill the rest and can match by concept alone. Older sources with zero shared
+terms can fall outside that sample. A word match in a long source can prioritize
+its actual passage. Local ranking uses up to 16 passages per embedding profile,
+using Nomic for Chat and Qwen for the other sources. Passages carry canonical
+character offsets. The related search keeps embeddings in memory for the request.
+Exact search covers Private sources and remains available during embedding outages.
 Exact PDF matches use the physical page of the highlighted term. Related
 matches offer the page when their whole passage falls on that page. The source
 reader verifies the locator against the current original before opening the
@@ -1401,7 +1407,7 @@ decision; then schedule a weekly check of a selected public release page.
 | Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
 | Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
 | Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. | |
-| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, embedded-text PDF page links, bounded projection and Project filters | Broader related search, additional stored page/media locators and Tower PDF navigation acceptance |
+| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, embedded-text PDF page links, bounded projection and Project filters | Broader related search and additional stored page/media locators |
 | Projects | Compact overview with Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents | Automatic proposals |
 | Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
 
