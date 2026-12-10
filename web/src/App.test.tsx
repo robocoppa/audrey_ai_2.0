@@ -76,6 +76,20 @@ function collectionPayload(path: string) {
   if (path.endsWith("/knowledge/text")) return { text: "", revision: "0".repeat(64), max_text_chars: 8000 };
   if (path === "/api/activity/unread") return { unread_count: 0 };
   if (path === "/api/search") return { items: [], next_cursor: null, partial: false, indexing: false, warnings: [] };
+  if (path === "/api/files") return {
+    items: [],
+    total_bytes: 0,
+    server_time: "2026-09-01T00:00:00+00:00",
+    limits: {
+      max_upload_bytes: 50_000_000,
+      max_user_bytes: 1_000_000_000,
+      allowed_extensions: [".txt"],
+      chunked_max_bytes: 2_000_000_000,
+      part_size: 8_000_000,
+      fetch_hosts: [],
+      max_images_per_turn: 4,
+    },
+  };
   if (path === "/api/models") return { items: DEFAULT_MODELS };
   if (path === "/api/skills") {
     return { enabled: true, status: "ready", items: DEFAULT_SKILLS };
@@ -349,8 +363,12 @@ describe("App", () => {
     fireEvent.submit(screen.getByRole("search"));
     const resultAction = pdf ? "Open PDF page 2 match" : video ? "Open transcript match at 0:10" : kind === "file" ? "Open saved text" : `Open ${kind === "message" ? "chat" : kind}`;
     fireEvent.click(await screen.findByRole("button", { name: `${resultAction}: Matching work` }));
-    const label = pdf ? "Open PDF page 3" : video ? "Open at 0:12" : kind === "message" ? "Open conversation" : kind === "knowledge" ? "Open Project" : `Open ${kind}`;
-    fireEvent.click(await screen.findByRole("button", { name: label }));
+    if (pdf) {
+      expect(screen.queryByRole("button", { name: "Back to search results" })).not.toBeInTheDocument();
+    } else {
+      const label = video ? "Open at 0:12" : kind === "message" ? "Open conversation" : kind === "knowledge" ? "Open Project" : `Open ${kind}`;
+      fireEvent.click(await screen.findByRole("button", { name: label }));
+    }
     if (kind === "message") expect(await screen.findByText("Opened conversation saved-chat at saved-message")).toBeVisible();
     if (kind === "knowledge") expect(await screen.findByRole("heading", { name: BRIDGE_PROJECT.name })).toBeVisible();
     if (kind === "agent") expect(await screen.findByRole("heading", { name: BRIDGE_AGENT.title })).toBeVisible();
@@ -360,9 +378,10 @@ describe("App", () => {
       expect(await screen.findByText("Linked file text")).toBeVisible();
     }
     if (pdf) {
-      const page = await screen.findByRole("region", { name: "PDF page 3" });
+      const files = within(await screen.findByRole("dialog", { name: "Your files" }));
+      const page = await files.findByRole("region", { name: "PDF page 3" });
       expect(page.querySelector("img")).toHaveAttribute("src", "/api/files/saved-file/preview/pages/3");
-      expect(screen.queryByRole("region", { name: "PDF page 1" })).not.toBeInTheDocument();
+      expect(files.queryByRole("region", { name: "PDF page 1" })).not.toBeInTheDocument();
     }
     if (video) {
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
@@ -376,9 +395,12 @@ describe("App", () => {
       expect(player.paused).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: "Close files" }));
     }
-    if (pdf || video) expect(fetchMock.mock.calls.filter(([path]) => path.includes("location_offset=10"))).toHaveLength(2);
+    const sourceRequests = fetchMock.mock.calls.filter(([path]) => path.startsWith("/api/search/source?"));
+    expect(sourceRequests).toHaveLength(pdf ? 1 : 2);
+    if (pdf || video) {
+      for (const [path] of sourceRequests) expect(path).toContain("location_offset=10");
+    }
     expect(screen.queryByRole("complementary", { name: "Search" })).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([path]) => path.startsWith("/api/search/source?"))).toHaveLength(2);
     expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST").map(([path]) => path)).toEqual(["/api/search"]);
   });
 
@@ -612,7 +634,7 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: "No models available" }, { timeout: 5000 })).toBeVisible();
     expect(await screen.findByText("Status unavailable")).toBeVisible();
     expect(screen.getByRole("button", { name: "Admin Panel" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "My Files" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Add files to My Files" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "New conversation" })).toBeDisabled();
   });
 
@@ -686,7 +708,7 @@ describe("App", () => {
     );
     expect(identity).toHaveTextContent("Alice");
     expect(identity).not.toHaveTextContent("Example");
-    expect(screen.getByRole("button", { name: "My Files" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add files to My Files" })).toBeVisible();
     expect(screen.queryByText("Authenticated")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log out" })).toHaveAttribute(
       "href",
@@ -696,6 +718,67 @@ describe("App", () => {
       "/api/me",
       expect.objectContaining({ credentials: "same-origin" }),
     );
+  });
+
+  it("dismisses file shortcuts and opens the library on the next activation or from the dropdown", async () => {
+    workspaceMock.enabled = true;
+    mockCapabilitySession("degraded");
+    vi.stubGlobal("innerWidth", 1440);
+    render(<App />);
+
+    const trigger = await screen.findByRole("button", { name: "Add files to My Files" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const quickAdd = screen.getByRole("button", { name: "Quick add files" });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveFocus();
+    quickAdd.focus();
+    fireEvent.keyDown(quickAdd, { key: "Escape" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+
+    fireEvent.click(trigger);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Agents" }));
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("dialog", { name: "Your files" })).not.toBeInTheDocument();
+
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Close files" }));
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Open My Files" }));
+    expect(await screen.findByRole("dialog", { name: "Your files" })).toBeVisible();
+  });
+
+  it("opens the native multiple-file picker and carries its selection to the library", async () => {
+    workspaceMock.enabled = true;
+    mockCapabilitySession("degraded");
+    render(<App />);
+
+    const trigger = await screen.findByRole("button", { name: "Add files to My Files" });
+    fireEvent.click(trigger);
+    const picker = screen.getByLabelText<HTMLInputElement>("Quick add files from your device");
+    const pickerClick = vi.spyOn(picker, "click");
+    fireEvent.click(screen.getByRole("button", { name: "Quick add files" }));
+    expect(pickerClick).toHaveBeenCalledOnce();
+    expect(picker).toHaveAttribute("multiple");
+
+    fireEvent.change(picker, { target: { files: [] } });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("dialog", { name: "Your files" })).not.toBeInTheDocument();
+
+    fireEvent.change(picker, { target: { files: [
+      new File(["alpha"], "alpha.bin"),
+      new File(["beta"], "beta.bin"),
+    ] } });
+    const dialog = await screen.findByRole("dialog", { name: "Your files" });
+    expect(await within(dialog).findByText(/^alpha\.bin: skipped/u)).toBeVisible();
+    expect(within(dialog).getByText(/^beta\.bin: skipped/u)).toBeVisible();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(picker.value).toBe("");
   });
 
   it.each(["user", "admin"] as const)(
@@ -733,22 +816,7 @@ describe("App", () => {
                   last_message_at: null,
                   archived_at: null,
                 }
-              : path === "/api/files"
-                ? {
-                    items: [],
-                    total_bytes: 0,
-                    server_time: "2026-09-01T00:00:00+00:00",
-                    limits: {
-                      max_upload_bytes: 50_000_000,
-                      max_user_bytes: 1_000_000_000,
-                      allowed_extensions: [".txt"],
-                      chunked_max_bytes: 2_000_000_000,
-                      part_size: 8_000_000,
-                      fetch_hosts: [],
-                      max_images_per_turn: 4,
-                    },
-                  }
-                : collectionPayload(path);
+              : collectionPayload(path);
         return Promise.resolve(new Response(JSON.stringify(payload), {
           status: 200,
           headers: { "Content-Type": "application/json" },

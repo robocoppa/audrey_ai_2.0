@@ -100,6 +100,7 @@ export function SearchSidebar({ open, modal, openRequest, onClose, onOpenWorkspa
           presentation="sidebar"
           visible={open && selected === null}
           openRequest={openRequest}
+          onOpenPdfMatch={onOpenWorkspace}
           onOpenResult={(result) => {
             resultTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             setSelected(result);

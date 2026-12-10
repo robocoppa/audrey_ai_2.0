@@ -332,7 +332,8 @@ describe("SearchWorkspace", () => {
     const page = result({ id: "pdf-text", kind: "file", title, excerpt: "The phrase copper marigold is here.", target: { kind: "file", file_id: "fil_pdf", artifact: "text" }, location: { kind: "pdf_page", page: 3, offset: 112 } });
     vi.mocked(api.searchContent).mockResolvedValue(response({ items: [summary, page] }));
     const open = vi.fn();
-    render(<SearchWorkspace onOpenResult={open} />);
+    const openPdf = vi.fn().mockResolvedValue(undefined);
+    render(<SearchWorkspace onOpenResult={open} onOpenPdfMatch={openPdf} />);
     search("copper marigold");
     const summaryAction = await screen.findByRole("button", { name: `Open summary: ${title}` });
     const pageAction = screen.getByRole("button", { name: `Open PDF page 3 match: ${title}` });
@@ -340,7 +341,36 @@ describe("SearchWorkspace", () => {
     expect(pageAction).toHaveTextContent("Open PDF page 3 match");
     fireEvent.click(summaryAction);
     fireEvent.click(pageAction);
-    expect(open.mock.calls).toEqual([[summary], [page]]);
+    expect(open).toHaveBeenCalledExactlyOnceWith(summary);
+    expect(openPdf).toHaveBeenCalledExactlyOnceWith(page, expect.any(AbortSignal));
+    await waitFor(() => expect(pageAction).toBeEnabled());
+  });
+
+  it("keeps PDF failures on their match and cancels navigation when collapsed", async () => {
+    const page = result({ kind: "file", title: "Scan.pdf", target: { kind: "file", file_id: "fil_pdf", artifact: "text" },
+      location: { kind: "pdf_page", page: 3, offset: 112 } });
+    vi.mocked(api.searchContent).mockResolvedValue(response({ items: [page] }));
+    const pending = deferred<void>();
+    const openPdf = vi.fn<(result: SearchResult, signal: AbortSignal) => Promise<void>>()
+      .mockRejectedValueOnce(new api.ApiError(409, "Changed"))
+      .mockReturnValueOnce(pending.promise);
+    const openResult = vi.fn();
+    const { rerender } = render(<SearchWorkspace onOpenResult={openResult} onOpenPdfMatch={openPdf} />);
+    search();
+    const match = await screen.findByRole("button", { name: "Open PDF page 3 match: Scan.pdf" });
+    fireEvent.click(match);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This PDF changed after the search.");
+    expect(match).toBeEnabled();
+
+    fireEvent.click(match);
+    expect(screen.getByRole("button", { name: "Opening PDF: Scan.pdf" })).toBeDisabled();
+    rerender(<SearchWorkspace visible={false} onOpenResult={openResult} onOpenPdfMatch={openPdf} />);
+    expect(openPdf.mock.calls[1][1].aborted).toBe(true);
+    await act(async () => pending.reject(new Error("Late failure")));
+    rerender(<SearchWorkspace onOpenResult={openResult} onOpenPdfMatch={openPdf} />);
+    await waitFor(() => expect(match).toBeEnabled());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(openResult).not.toHaveBeenCalled();
   });
 
   it("labels generated summaries, visual notes, and saved agent reports", async () => {

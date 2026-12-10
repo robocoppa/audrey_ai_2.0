@@ -11,6 +11,7 @@ import { ProjectsWorkspace } from "./ProjectsWorkspace";
 import { SearchSidebar } from "./SearchSidebar";
 import { resolveSearchWorkspace } from "./searchNavigation";
 import "./App.css";
+import "./TopbarFiles.css";
 import {
   ApiError,
   getCapabilities,
@@ -118,6 +119,7 @@ export function App() {
   const [projectOpenRequest, setProjectOpenRequest] = useState<{ project: AudreyProject; serial: number; owner: string }>();
   const [conversationOpenRequest, setConversationOpenRequest] = useState<{ conversation: Conversation; messageId?: string; serial: number; owner: string }>();
   const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; initialPdfPage?: number; initialMediaSeconds?: number; owner: string }>();
+  const [fileUploadRequest, setFileUploadRequest] = useState<{ files: File[]; owner: string }>();
   const projectNavigation = useRef<{ serial: number; controller: AbortController | null }>({ serial: 0, controller: null });
   const workspaceOwner = session.status === "ready" ? `${session.user.id}:${workspaceRevision}` : "";
   const cancelProjectNavigation = useCallback(() => {
@@ -264,6 +266,7 @@ export function App() {
         case "file":
           setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact,
             initialPdfPage: target.initialPdfPage, initialMediaSeconds: target.initialMediaSeconds, owner: workspaceOwner });
+          setFileUploadRequest(undefined);
           setFilesOpen(true);
           break;
         case "agent":
@@ -426,10 +429,11 @@ export function App() {
     user: session.user,
     capabilityHealth,
     healthUnavailable,
-    onOpenFiles: () => {
+    onOpenFiles: (files?: File[]) => {
       setNavigationOpen(false);
       setSearchOpen(false);
       setFileOpenRequest(undefined);
+      setFileUploadRequest(files?.length ? { files, owner: workspaceOwner } : undefined);
       setFilesOpen(true);
     },
     onOpenSettings: () => {
@@ -482,7 +486,7 @@ export function App() {
         </nav>
         <div className="topbar-mobile-new-chat" ref={setMobileNewChatHost} />
         <div className="app-header-tools">
-          <SessionActions {...sessionActions} variant="header" />
+          <SessionActions key={workspaceOwner} {...sessionActions} variant="header" />
         </div>
       </header>
 
@@ -542,10 +546,13 @@ export function App() {
           initialFileId={selectedFileRequest?.fileId}
           initialArtifact={selectedFileRequest?.artifact}
           initialPdfPage={selectedFileRequest?.initialPdfPage}
-          initialMediaSeconds={selectedFileRequest?.initialMediaSeconds} onClose={() => {
-          setFilesOpen(false);
-          restoreHeaderActionFocus("app-my-files-action");
-        }} />
+          initialMediaSeconds={selectedFileRequest?.initialMediaSeconds}
+          initialUploadFiles={fileUploadRequest?.owner === workspaceOwner ? fileUploadRequest.files : undefined}
+          onClose={() => {
+            setFilesOpen(false);
+            setFileUploadRequest(undefined);
+            restoreHeaderActionFocus("app-my-files-action");
+          }} />
       ) : null}
       {settingsOpen ? (
         <AccountSettings
@@ -701,7 +708,7 @@ function SessionActions({
   capabilityHealth: CapabilityHealth | null;
   healthUnavailable: boolean;
   variant: "header" | "drawer" | "footer";
-  onOpenFiles: () => void;
+  onOpenFiles: (files?: File[]) => void;
   onOpenSettings: () => void;
   onOpenAdministration: () => void;
   onNavigate: () => void;
@@ -726,17 +733,15 @@ function SessionActions({
           Status unavailable
         </span>
       ) : null)}
-      {variant !== "drawer" ? <div className="topbar-files-action" role="group" aria-label="File actions">
+      {variant === "header" ? <TopbarFilesAction onOpenFiles={onOpenFiles} /> : null}
+      {variant === "footer" ? <div className="topbar-files-action" role="group" aria-label="File actions">
         <button
           id={`${idPrefix}-my-files-action`}
-          className={`my-files-button${variant === "footer" ? " menu-navigation-action" : ""}`}
+          className="my-files-button menu-navigation-action"
           type="button"
-          onClick={onOpenFiles}
+          onClick={() => onOpenFiles()}
         >
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 7.5h7l2 2h9v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5Z" />
-            <path d="M3 7.5V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" />
-          </svg>
+          <FilesIcon />
           <span>My Files</span>
         </button>
       </div> : null}
@@ -766,6 +771,94 @@ function SessionActions({
         ) : null}
       </div> : null}
     </div>
+  );
+}
+
+function TopbarFilesAction({ onOpenFiles }: { onOpenFiles: (files?: File[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const group = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !group.current?.contains(event.target)) setOpen(false);
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    const desktop = window.matchMedia?.("(min-width: 1101px)");
+    const dismissOnResize = (event: MediaQueryListEvent) => {
+      if (!event.matches) setOpen(false);
+    };
+
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("keydown", dismissOnEscape, true);
+    desktop?.addEventListener("change", dismissOnResize);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("keydown", dismissOnEscape, true);
+      desktop?.removeEventListener("change", dismissOnResize);
+    };
+  }, [open]);
+
+  function openFiles(files?: File[]) {
+    setOpen(false);
+    onOpenFiles(files);
+  }
+
+  return (
+    <div className="topbar-files-action topbar-file-dropdown" role="group" aria-label="File actions"
+      ref={group} onBlur={(event) => {
+        if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}>
+      <button
+        id="app-my-files-action"
+        className="my-files-button"
+        type="button"
+        aria-label="Add files to My Files"
+        aria-expanded={open}
+        aria-controls="app-file-actions"
+        ref={trigger}
+        onClick={() => open ? openFiles() : setOpen(true)}
+      >
+        <FilesIcon />
+        <span>Add files</span>
+      </button>
+      <div id="app-file-actions" className="topbar-file-options" role="group" aria-label="File shortcuts" hidden={!open}>
+        <button className="topbar-quick-add" type="button" onClick={() => picker.current?.click()}>
+          Quick add files
+        </button>
+        <button type="button" onClick={() => openFiles()}>Open My Files</button>
+        <input
+          type="file"
+          aria-label="Quick add files from your device"
+          hidden
+          multiple
+          ref={picker}
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (files.length) openFiles(files);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function FilesIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 7.5h7l2 2h9v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7.5Z" />
+      <path d="M3 7.5V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" />
+    </svg>
   );
 }
 

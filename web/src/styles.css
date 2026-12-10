@@ -3607,24 +3607,16 @@ a:focus-visible {
 
 .file-manager-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  padding: 1.3rem 1.4rem 0.9rem;
+  padding: var(--space-4) 1.4rem;
   border-bottom: 1px solid var(--border);
 }
 
-.file-manager-header span {
-  color: var(--accent);
-  font-size: 0.66rem;
-  font-weight: var(--font-weight-bold);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
 .file-manager-header h2 {
-  margin: var(--space-1) 0 0;
-  font-size: 1.45rem;
+  margin: 0;
+  font-size: 1.4rem;
   letter-spacing: -0.03em;
 }
 
@@ -3677,79 +3669,16 @@ a:focus-visible {
 }
 
 .file-add-panel {
-  overflow: hidden;
   flex: none;
-  margin: 0.9rem 1.4rem 0;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 0.8rem;
-  background: linear-gradient(110deg, color-mix(in srgb, var(--accent-soft) 11%, transparent), color-mix(in srgb, var(--private) 7%, transparent));
-  box-shadow: 0 0.65rem 1.6rem color-mix(in srgb, var(--shadow-color) 14%, transparent);
-}
-
-.file-add-panel > summary {
-  display: grid;
-  align-items: center;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0.65rem;
-  padding: 0.78rem 0.9rem;
-  cursor: pointer;
-  color: var(--text-soft);
-  list-style: none;
-}
-
-.file-add-panel > summary::-webkit-details-marker {
-  display: none;
-}
-
-.file-add-panel > summary:hover {
-  background: linear-gradient(110deg, color-mix(in srgb, var(--accent-soft) 17%, transparent), color-mix(in srgb, var(--private) 11%, transparent));
-}
-
-.file-add-panel > summary:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: -2px;
-}
-
-.file-add-panel > summary > span:nth-child(2) {
-  display: grid;
-  gap: 0.08rem;
-}
-
-.file-add-panel > summary strong {
-  font-size: var(--font-size-label);
-}
-
-.file-add-panel > summary small {
-  color: var(--muted);
-  font-size: 0.68rem;
-}
-
-.file-add-symbol {
-  display: grid;
-  width: 1.65rem;
-  height: 1.65rem;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent-soft) 9%, transparent);
-  color: var(--accent);
-  font-size: 0.9rem;
-}
-
-.file-add-chevron {
-  color: var(--muted);
-  transition: transform 160ms ease;
-}
-
-.file-add-panel[open] .file-add-chevron {
-  transform: rotate(180deg);
+  margin: var(--space-3) 1.4rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
 }
 
 .file-add-content {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface-inset) 22%, transparent);
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
 .file-explorer {
@@ -3823,148 +3752,68 @@ a:focus-visible {
   flex-direction: column;
 }
 
-.file-add-card {
+.file-drop-zone {
   display: flex;
   min-width: 0;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding: 1.1rem;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-right: 1px solid var(--border);
+  border-radius: var(--radius-control) 0 0 0;
 }
 
-.file-upload {
-  border-left: 1px solid var(--border);
+.file-drop-zone.dragging {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
 }
 
-.file-add-heading {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.65rem;
-}
-
-.file-add-icon {
-  display: grid;
-  flex: 0 0 auto;
-  width: 2rem;
-  height: 2rem;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-radius: 0.6rem;
-  background: color-mix(in srgb, var(--accent-soft) 8%, transparent);
-  color: var(--accent);
-}
-
-.file-add-icon svg {
-  width: 1.1rem;
-  height: 1.1rem;
-}
-
-.file-add-heading h3 {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: 0.84rem;
-  font-weight: var(--font-weight-bold);
-  line-height: 1.45;
-}
-
-.file-add-heading p,
 .file-add-help {
-  margin: 0.2rem 0 0;
   color: var(--muted);
-  font-size: 0.72rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+  font-size: var(--font-size-xs);
 }
 
-.file-add-fields {
+.file-url-form {
   display: grid;
   min-width: 0;
-  gap: 0.55rem;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
 }
 
-.file-url-form input {
-  width: 100%;
+.file-url-form label {
+  color: var(--text-soft);
+  font-size: var(--font-size-label);
+}
+
+.file-url-fields {
+  display: grid;
   min-width: 0;
-  height: 2.75rem;
-  padding: 0.7rem 0.8rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+
+.file-url-fields input {
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   outline: none;
   background: var(--input-surface);
   color: var(--text-soft);
-  font-size: 0.84rem;
-}
-
-.file-url-form input:focus-visible {
-  border-color: var(--border-strong);
-  box-shadow: var(--focus-glow);
-}
-
-.file-drop-zone {
-  display: flex;
-  min-width: 0;
-  height: 2.75rem;
-  align-items: center;
-  gap: 0.65rem;
-  padding: 0.4rem 0.55rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--input-surface);
-}
-
-.file-drop-zone.dragging {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
-}
-
-.file-drop-zone:focus-within {
-  border-color: var(--border-strong);
-  box-shadow: var(--focus-glow);
-}
-
-.file-picker-button {
-  display: grid;
-  width: 1.8rem;
-  height: 1.8rem;
-  flex: 0 0 auto;
-  padding: 0;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 0.45rem;
-  background: var(--surface-raised);
-  color: var(--accent);
-}
-
-.file-picker-button svg {
-  width: 1.05rem;
-  height: 1.05rem;
-}
-
-.file-picker-button:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--surface-active);
-  color: var(--text);
-}
-
-.file-picker-button:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-offset);
-}
-
-.file-picker-name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
   font-size: var(--font-size-body-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.file-url-fields input:focus-visible {
+  border-color: var(--border-strong);
+  box-shadow: var(--focus-glow);
 }
 
 .file-add-action {
-  width: 100%;
-  min-height: 2.6rem;
-  margin-top: auto;
-  padding: 0.65rem 0.9rem;
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  min-height: var(--control-height-md);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: var(--brand-gradient);
   color: var(--on-accent);
@@ -3972,25 +3821,35 @@ a:focus-visible {
   font-weight: var(--font-weight-bold);
 }
 
+.file-url-form .file-add-action {
+  border-color: var(--border);
+  background: var(--surface-active);
+  color: var(--text);
+}
+
 .file-add-action:hover:not(:disabled) {
-  box-shadow: 0 0 1rem color-mix(in srgb, var(--accent-soft) 25%, transparent);
+  box-shadow: var(--focus-glow);
 }
 
 .file-add-action:focus-visible {
   outline: var(--focus-ring);
-  outline-offset: var(--focus-offset-wide);
+  outline-offset: var(--focus-offset);
 }
 
 .file-add-action:disabled,
-.file-url-form input:disabled {
+.file-url-fields input:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
 
 .file-add-feedback {
   display: grid;
-  gap: 0.7rem;
-  padding: 0 1.1rem 0.9rem;
+  gap: var(--space-2);
+}
+
+.file-add-feedback:not(:empty) {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .file-upload-limits summary {
@@ -4093,9 +3952,15 @@ a:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .file-upload {
-    border-top: 1px solid var(--border);
-    border-left: 0;
+  .file-drop-zone {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-control) var(--radius-control) 0 0;
+  }
+
+  .file-url-form {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
   }
 }
 
@@ -4600,13 +4465,8 @@ a:focus-visible {
     border-radius: 0;
   }
 
-  .file-manager > .file-add-panel,
   .file-manager > .file-explorer {
     flex-shrink: 0;
-  }
-
-  .file-add-content {
-    grid-template-columns: 1fr;
   }
 
   .file-explorer {

@@ -43,6 +43,7 @@ async function mockPdf(page: Page, privateRequired: boolean) {
     if (path === "/api/projects") return json(route, { items: [project], limits, next_cursor: null });
     if (path === "/api/projects/proj_pdf") return json(route, project);
     if (path === "/api/projects/proj_pdf/conversations") return json(route, { items: [conversation], next_cursor: null });
+    if (path === "/api/projects/proj_pdf/knowledge/text") return json(route, { text: "", revision: "0".repeat(64), max_text_chars: 8000 });
     if (path === "/api/projects/proj_pdf/files") return json(route, { items: [{ ...file, added_at: DATE }], limits });
     if (path === "/api/projects/proj_pdf/tax-reviews") return json(route, { items: [] });
     if (path === "/api/files") return json(route, { items: [file], total_bytes: file.bytes, server_time: DATE, limits: {
@@ -104,8 +105,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await expect(trigger).toBeFocused();
     await expect(composer).toHaveValue("Keep my next question unsent.");
 
-    if (viewport.width === 390) await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByRole("button", { name: "My Files", exact: true }).click();
+    if (viewport.width === 390) {
+      await page.getByRole("button", { name: "Menu", exact: true }).click();
+      await page.getByRole("button", { name: "My Files", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Add files to My Files" }).click();
+      await page.getByRole("button", { name: "Open My Files" }).click();
+    }
     const files = page.getByRole("dialog", { name: "Your files" });
     await files.getByRole("button", { name: "View document text for inspection.pdf" }).click();
     await expect(files.getByText(file.summary)).toBeVisible();
@@ -122,7 +128,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     } else {
       await page.getByRole("navigation", { name: "Project breadcrumb" }).getByRole("button", { name: "Inspection project", exact: true }).click();
     }
-    await page.getByRole("button", { name: "Preview inspection.pdf", exact: true }).click();
+    await page.getByRole("region", { name: "Project files" }).getByRole("button", { name: "Preview inspection.pdf", exact: true }).click();
     await expect(preview.getByRole("img", { name: "inspection.pdf — page 1 of 2" })).toBeVisible();
     await preview.getByRole("button", { name: "Close file preview" }).click();
     expect(downloads).toEqual([]);

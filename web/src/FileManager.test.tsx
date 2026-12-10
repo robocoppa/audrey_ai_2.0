@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { FileManager } from "./FileManager";
@@ -348,13 +349,11 @@ it("shows processing after upload bytes finish while the server response is pend
   });
 
   render(<FileManager onClose={() => undefined} />);
-  await screen.findByText("No files yet. Upload a document, image, audio recording, or video for Audrey to use.");
-  fireEvent.click(screen.getByText("Add files"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add files" })).toBeEnabled());
+  expect(screen.getByLabelText("Paste a video link")).toBeVisible();
   fireEvent.change(screen.getByLabelText("Choose files"), {
     target: { files: [new File(["tiny"], "notes.txt", { type: "text/plain" })] },
   });
-  fireEvent.click(screen.getByRole("button", { name: /^Upload$/ }));
-
   expect(await screen.findByText("Upload complete. Processing your file…")).toBeVisible();
   expect(screen.getByText("notes.txt", { selector: ".upload-status-filename" })).toBeVisible();
   expect(screen.getByRole("progressbar", { name: "Upload progress" })).not.toHaveAttribute("value");
@@ -386,6 +385,23 @@ function listPreviewFiles(files: api.AudreyFile[]) {
       chunked_max_bytes: 2000000000, part_size: 8000000, fetch_hosts: [], max_images_per_turn: 4 },
   });
 }
+
+it("uploads a quick-add selection once after loading library limits", async () => {
+  const file = new File(["example"], "scan.pdf", { type: "application/pdf" });
+  const blocked = new File(["example"], "scan.exe");
+  listPreviewFiles([]);
+  const upload = vi.spyOn(api, "uploadFile").mockResolvedValue(previewFile({ filename: file.name }));
+
+  render(
+    <StrictMode>
+      <FileManager onClose={() => undefined} initialUploadFiles={[file, blocked]} />
+    </StrictMode>,
+  );
+
+  expect(await screen.findByText("scan.pdf: uploaded")).toBeVisible();
+  expect(screen.getByText("scan.exe: skipped — unsupported format .exe")).toBeVisible();
+  expect(upload).toHaveBeenCalledExactlyOnceWith(file, expect.objectContaining({ allowed_extensions: expect.arrayContaining([".pdf"]) }), expect.any(Function));
+});
 
 it.each(["text", "transcript", "summary"] as const)("opens a searched document directly to its %s content", async (artifact) => {
   const file = previewFile({ filename: "inspection.pdf", mime: "application/pdf" });

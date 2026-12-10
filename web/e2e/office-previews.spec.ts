@@ -115,8 +115,13 @@ for (const width of [1280, 390]) {
     const downloads: string[] = [];
     page.on("download", (download) => downloads.push(download.suggestedFilename()));
     await page.goto("./");
-    if (width === 390) await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByRole("button", { name: "My Files", exact: true }).click();
+    if (width === 390) {
+      await page.getByRole("button", { name: "Menu", exact: true }).click();
+      await page.getByRole("button", { name: "My Files", exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: "Add files to My Files" }).click();
+      await page.getByRole("button", { name: "Open My Files" }).click();
+    }
     const dialog = page.getByRole("dialog", { name: "Your files" });
     await dialog.getByRole("button", { name: "Preview picture.png", exact: true }).click();
     const picture = dialog.getByRole("img", { name: "Preview of picture.png" });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
+  ApiError,
   listProjects,
   searchContent,
   searchSourceLocation,
@@ -37,11 +38,12 @@ interface SearchRequest {
   serial: number;
 }
 
-export function SearchWorkspace({ visible = true, presentation = "page", openRequest, onOpenResult }: {
+export function SearchWorkspace({ visible = true, presentation = "page", openRequest, onOpenResult, onOpenPdfMatch }: {
   visible?: boolean;
   presentation?: "page" | "sidebar";
   openRequest?: { query: string; serial: number };
   onOpenResult: (result: SearchResult) => void;
+  onOpenPdfMatch?: (result: SearchResult, signal: AbortSignal) => void | Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [includeRelated, setIncludeRelated] = useState(false);
@@ -57,8 +59,10 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [pdfOpen, setPdfOpen] = useState<{ id: string; error?: string } | null>(null);
   const serial = useRef(0);
   const requestController = useRef<AbortController | null>(null);
+  const pdfNavigation = useRef<AbortController | null>(null);
   const queryInput = useRef<HTMLInputElement | null>(null);
   const handledOpenRequest = useRef<number | null>(null);
   const incomingQuery = openRequest?.query.trim() ?? "";
@@ -125,10 +129,21 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
     };
   }, [request, visible, incomingQuery, incomingSearchSerial]);
 
+  useEffect(() => {
+    let current = true;
+    queueMicrotask(() => { if (current) setPdfOpen(null); });
+    return () => {
+      current = false;
+      pdfNavigation.current?.abort();
+    };
+  }, [visible, openRequest?.serial]);
+
   const begin = useCallback((queryText: string, options: SearchOptions, append = false) => {
     requestController.current?.abort();
+    pdfNavigation.current?.abort();
     serial.current += 1;
     setError("");
+    setPdfOpen(null);
     setLoading(true);
     if (!append) setResponse(null);
     setRequest({ query: queryText, options, append, serial: serial.current });
@@ -179,6 +194,31 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
 
   function retry() {
     if (request) begin(request.query, request.options, request.append);
+  }
+
+  async function openResult(result: SearchResult, directPdf: boolean) {
+    pdfNavigation.current?.abort();
+    if (!directPdf || !onOpenPdfMatch) {
+      onOpenResult(result);
+      return;
+    }
+    const controller = new AbortController();
+    pdfNavigation.current = controller;
+    setPdfOpen({ id: result.id });
+    try {
+      await onOpenPdfMatch(result, controller.signal);
+      if (!controller.signal.aborted) setPdfOpen(null);
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      let error = "The PDF could not be opened. Try again.";
+      if (reason instanceof ApiError) {
+        if (reason.status === 403 || reason.status === 404) error = "This PDF is no longer available. Search again for the latest results.";
+        else if (reason.status === 409) error = "This PDF changed after the search. Search again to find its current page.";
+      }
+      setPdfOpen({ id: result.id, error });
+    } finally {
+      if (pdfNavigation.current === controller) pdfNavigation.current = null;
+    }
   }
 
   const results = response?.items ?? [];
@@ -268,6 +308,8 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
             const title = result.title || "Untitled";
             const artifact = result.target.kind === "file" ? FILE_ARTIFACTS[result.target.artifact] : undefined;
             const location = searchSourceLocation(result);
+            const navigation = pdfOpen?.id === result.id ? pdfOpen : null;
+            const opening = navigation !== null && !navigation.error;
             const fileAction = location?.kind === "pdf_page" ? `Open PDF page ${location.page} match`
               : location?.kind === "media_time" ? `Open transcript match at ${formatMediaTime(location.seconds)}`
                 : artifact?.action;
@@ -288,7 +330,15 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
                 </div>
                 <h3>{title}</h3>
                 <p className="search-excerpt">{result.match_kind === "semantic" ? result.excerpt : <HighlightedExcerpt text={result.excerpt} ranges={result.highlights} />}</p>
-                <button type="button" className="search-open" onClick={() => onOpenResult(result)} aria-label={`${actionLabel}: ${title}`}>{action}<span aria-hidden="true"> ↗</span></button>
+                <button
+                  type="button"
+                  className="search-open"
+                  disabled={opening}
+                  aria-busy={opening || undefined}
+                  aria-label={`${opening ? "Opening PDF" : actionLabel}: ${title}`}
+                  onClick={() => void openResult(result, location?.kind === "pdf_page")}
+                >{opening ? "Opening PDF…" : action}<span aria-hidden="true"> ↗</span></button>
+                {navigation?.error ? <p className="search-error" role="alert">{navigation.error}</p> : null}
               </article>
             </li>;
           })}

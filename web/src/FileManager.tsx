@@ -16,6 +16,7 @@ import {
   type AudreyFile,
   type AudreyFileArtifact,
   type AudreyFileArtifactKind,
+  type AudreyFileLimits,
   type AudreyFileText,
   type AudreyFileList,
 } from "./api";
@@ -42,17 +43,17 @@ const FILE_FOLDERS: ReadonlyArray<{
   { kind: "video", label: "Videos", symbol: "▶" },
 ];
 
-export function FileManager({ onClose, initialFileId, initialArtifact, initialPdfPage, initialMediaSeconds }: {
+export function FileManager({ onClose, initialFileId, initialArtifact, initialPdfPage, initialMediaSeconds, initialUploadFiles }: {
   onClose: () => void;
   initialFileId?: string;
   initialArtifact?: "text" | AudreyFileArtifactKind;
   initialPdfPage?: number;
   initialMediaSeconds?: number;
+  initialUploadFiles?: File[];
 }) {
   const [listing, setListing] = useState<AudreyFileList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [uploadResults, setUploadResults] = useState<string[]>([]);
   const [activeUpload, setActiveUpload] = useState("");
@@ -71,6 +72,8 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
   const [statusFilter, setStatusFilter] = useState<FileStatusFilter>("all");
   const [fileSort, setFileSort] = useState<FileSort>("newest");
   const inputRef = useRef<HTMLInputElement>(null);
+  const pendingUploads = useRef(initialUploadFiles);
+  const addInFlight = useRef(false);
   const refreshInFlight = useRef<Promise<AudreyFileList> | null>(null);
 
   const refresh = useCallback(async () => {
@@ -83,6 +86,43 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     setListing(next);
   }, []);
 
+  const uploadFiles = useCallback(async (files: File[], limits: AudreyFileLimits) => {
+    if (!files.length || addInFlight.current) return;
+    addInFlight.current = true;
+    setUploading(true);
+    setProgress(0);
+    setError("");
+    setUploadResults([]);
+    let uploaded = false;
+    try {
+      for (const file of files) {
+        const precheck = uploadPrecheck(file, limits);
+        if (precheck) {
+          setUploadResults((results) => [...results, file.name + ": skipped — " + precheck]);
+          continue;
+        }
+        setActiveUpload(file.name);
+        setProgress(0);
+        try {
+          const result = await uploadFile(file, limits, setProgress);
+          uploaded = true;
+          setUploadResults((results) => [...results, file.name + ": " + (result.status === "ready" ? "uploaded" : "stored; processing")]);
+        } catch (reason) {
+          setUploadResults((results) => [...results, file.name + ": failed — " + messageOf(reason)]);
+        }
+      }
+      setActiveUpload("");
+      if (uploaded) await refresh();
+    } catch (reason) {
+      setError(messageOf(reason));
+    } finally {
+      addInFlight.current = false;
+      setActiveUpload("");
+      setProgress(0);
+      setUploading(false);
+    }
+  }, [refresh]);
+
   useEffect(() => {
     let active = true;
     listFiles()
@@ -92,6 +132,9 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
           if (initialFileId && !next.items.some(({ id }) => id === initialFileId)) {
             setError("This file is no longer available. Search again before opening it.");
           }
+          const files = pendingUploads.current;
+          pendingUploads.current = undefined;
+          if (files?.length) void uploadFiles(files, next.limits);
         }
       })
       .catch((reason: unknown) => {
@@ -103,7 +146,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     return () => {
       active = false;
     };
-  }, [refresh, initialFileId]);
+  }, [initialFileId, uploadFiles]);
 
   const hasMovingFiles = listing?.items.some((file) =>
     ["fetch_pending", "fetching", "pending", "processing"].includes(file.status),
@@ -132,61 +175,20 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [deletingId, fetchingUrl, onClose, uploading]);
 
-  async function submitUpload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedFiles.length || !listing || uploading || fetchingUrl) return;
-    setUploading(true);
-    setProgress(0);
-    setError("");
-    setUploadResults([]);
-    let uploaded = false;
-    try {
-      for (const file of selectedFiles) {
-        const precheck = uploadPrecheck(file, listing.limits);
-        if (precheck) {
-          setUploadResults((results) => [...results, file.name + ": skipped — " + precheck]);
-          continue;
-        }
-        setActiveUpload(file.name);
-        setProgress(0);
-        try {
-          const result = await uploadFile(file, listing.limits, setProgress);
-          setActiveUpload("");
-          uploaded = true;
-          setUploadResults((results) => [...results, file.name + ": " + (result.status === "ready" ? "uploaded" : "stored; processing")]);
-        } catch (reason) {
-          setUploadResults((results) => [...results, file.name + ": failed — " + messageOf(reason)]);
-        }
-      }
-      setSelectedFiles([]);
-      if (inputRef.current) inputRef.current.value = "";
-      if (uploaded) await refresh();
-    } catch (reason) {
-      setError(messageOf(reason));
-    } finally {
-      setActiveUpload("");
-      setProgress(0);
-      setUploading(false);
-    }
-  }
-
-  function selectFiles(files: FileList | File[]) {
-    if (uploading || fetchingUrl || files.length === 0) return;
-    setSelectedFiles(Array.from(files));
-    setUploadResults([]);
-    setError("");
-  }
+  const canAddFiles = Boolean(listing) && !uploading && !fetchingUrl && deletingId === null;
+  const fetchHosts = listing?.limits.fetch_hosts ?? [];
 
   function dropFiles(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDraggingFiles(false);
-    if (event.dataTransfer.files.length) selectFiles(event.dataTransfer.files);
+    if (listing && canAddFiles) void uploadFiles(Array.from(event.dataTransfer.files), listing.limits);
   }
 
   async function submitVideoUrl(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const url = videoUrl.trim();
-    if (!url || fetchingUrl) return;
+    if (!url || !canAddFiles || !fetchHosts.length || addInFlight.current) return;
+    addInFlight.current = true;
     setFetchingUrl(true);
     setQueuedUrl(false);
     setError("");
@@ -198,6 +200,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     } catch (reason) {
       setError(messageOf(reason));
     } finally {
+      addInFlight.current = false;
       setFetchingUrl(false);
     }
   }
@@ -223,7 +226,6 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
     ? Math.min(100, (listing.total_bytes / listing.limits.max_user_bytes) * 100)
     : 0;
   const accept = listing?.limits.allowed_extensions.join(",") ?? undefined;
-  const fetchHosts = listing?.limits.fetch_hosts ?? [];
   const selectedFile = listing?.items.find((file) => file.id === selectedFileId) ?? null;
   const openedFromSearch = initialSelection && selectedFileId === initialFileId;
   const selectedArtifact = openedFromSearch ? initialArtifact : undefined;
@@ -280,10 +282,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
         aria-labelledby="file-manager-title"
       >
         <header className="file-manager-header">
-          <div>
-            <span>Knowledge and attachments</span>
-            <h2 id="file-manager-title">Your files</h2>
-          </div>
+          <h2 id="file-manager-title">Your files</h2>
           <button
             className="file-manager-close"
             type="button"
@@ -344,33 +343,52 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
           )
         ) : (
           <>
-        <details className="file-add-panel">
-          <summary>
-            <span className="file-add-symbol" aria-hidden="true">＋</span>
-            <span>
-              <strong>Add files</strong>
-              <small>Paste a video link or upload from your device</small>
-            </span>
-            <span className="file-add-chevron" aria-hidden="true">⌄</span>
-          </summary>
+        <div className="file-add-panel">
           <div className="file-add-content">
-            <form className="file-url-form file-add-card" onSubmit={(event) => void submitVideoUrl(event)}>
-              <header className="file-add-heading">
-                <span className="file-add-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7" />
-                  </svg>
-                </span>
-                <div>
-                  <h3 id="file-video-url-label">Paste a video link</h3>
-                  <p>Save a video to My Files, ready to ask Audrey about.</p>
-                </div>
-              </header>
-              <div className="file-add-fields">
+            <div
+              className={draggingFiles ? "file-drop-zone dragging" : "file-drop-zone"}
+              role="region"
+              aria-label="Drop files to upload"
+              onDragOver={(event) => event.preventDefault()}
+              onDragEnter={(event) => {
+                event.preventDefault();
+                if (canAddFiles && event.dataTransfer.types.includes("Files")) setDraggingFiles(true);
+              }}
+              onDragLeave={(event) => {
+                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                setDraggingFiles(false);
+              }}
+              onDrop={dropFiles}
+            >
+              <input
+                ref={inputRef}
+                type="file"
+                aria-label="Choose files"
+                hidden
+                multiple
+                accept={accept}
+                disabled={!canAddFiles}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = "";
+                  if (listing && canAddFiles) void uploadFiles(files, listing.limits);
+                }}
+              />
+              <button
+                className="file-add-action"
+                type="button"
+                disabled={!canAddFiles}
+                onClick={() => inputRef.current?.click()}
+              >
+                Add files
+              </button>
+              <span className="file-add-help">Or drop files here</span>
+            </div>
+            <form className="file-url-form" onSubmit={(event) => void submitVideoUrl(event)}>
+              <label htmlFor="file-video-url">Paste a video link</label>
+              <div className="file-url-fields">
                 <input
                   id="file-video-url"
-                  aria-labelledby="file-video-url-label"
-                  aria-describedby="file-video-url-help"
                   type="url"
                   inputMode="url"
                   autoComplete="off"
@@ -380,87 +398,18 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                     setVideoUrl(event.target.value);
                     setQueuedUrl(false);
                   }}
-                  placeholder={fetchHosts.length ? "https://www.youtube.com/watch?v=…" : "Video links are unavailable"}
-                  disabled={!listing || fetchHosts.length === 0 || fetchingUrl || uploading}
+                  placeholder={listing && !fetchHosts.length ? "Video links are unavailable" : "https://…"}
+                  disabled={!canAddFiles || !fetchHosts.length}
                   required
                 />
-                <p className="file-add-help" id="file-video-url-help">
-                  {fetchHosts.length
-                    ? "Supported sites: " + fetchHosts.join(", ") + ". Audrey prepares the summary and transcript."
-                    : "Video links are not available right now. You can upload a file instead."}
-                </p>
-              </div>
-              <button className="file-add-action" type="submit" disabled={!videoUrl.trim() || fetchingUrl || uploading || fetchHosts.length === 0}>
-                {fetchingUrl ? "Adding video…" : "Add video"}
-              </button>
-            </form>
-
-            <form className="file-upload file-add-card" onSubmit={(event) => void submitUpload(event)}>
-              <header className="file-add-heading">
-                <span className="file-add-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 15V3m-4 4 4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
-                  </svg>
-                </span>
-                <div>
-                  <h3>Upload from your device</h3>
-                  <p>Documents, images, audio or video.</p>
-                </div>
-              </header>
-              <div className="file-add-fields">
-                <div
-                  className={draggingFiles ? "file-drop-zone dragging" : "file-drop-zone"}
-                  role="region"
-                  aria-label="Drop files to upload"
-                  onDragOver={(event) => event.preventDefault()}
-                  onDragEnter={(event) => {
-                    event.preventDefault();
-                    if (!uploading && !fetchingUrl && event.dataTransfer.types.includes("Files")) setDraggingFiles(true);
-                  }}
-                  onDragLeave={() => setDraggingFiles(false)}
-                  onDrop={dropFiles}
+                <button
+                  className="file-add-action"
+                  type="submit"
+                  disabled={!videoUrl.trim() || !canAddFiles || !fetchHosts.length}
                 >
-                  <input
-                    ref={inputRef}
-                    type="file"
-                    aria-label="Choose files"
-                    aria-describedby="file-device-help"
-                    hidden
-                    multiple
-                    accept={accept}
-                    disabled={uploading || fetchingUrl}
-                    onChange={(event) => selectFiles(event.target.files ?? [])}
-                  />
-                  <button
-                    className="file-picker-button"
-                    type="button"
-                    aria-label="Browse device files"
-                    aria-describedby="file-device-help"
-                    title="Browse device files"
-                    disabled={uploading || fetchingUrl}
-                    onClick={() => inputRef.current?.click()}
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                      <path d="M12 5v14M5 12h14" />
-                    </svg>
-                  </button>
-                  <span className="file-picker-name" title={selectedFiles.map((file) => file.name).join(", ")} aria-live="polite">
-                    {selectedFiles.length === 1
-                      ? selectedFiles[0].name
-                      : selectedFiles.length > 1 ? selectedFiles.length + " files chosen" : "No file chosen"}
-                  </span>
-                </div>
-                <p className="file-add-help" id="file-device-help">
-                  {selectedFiles.length > 0
-                    ? selectedFiles.length + " selected · " + formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0))
-                    : "Choose files with +, or drop them here."}
-                </p>
+                  {fetchingUrl ? "Adding video…" : "Add video"}
+                </button>
               </div>
-              <button className="file-add-action" type="submit" disabled={!selectedFiles.length || !listing || uploading || fetchingUrl}>
-                {uploading
-                  ? activeUpload ? progress >= 1 ? "Processing…" : "Uploading…" : "Updating files…"
-                  : selectedFiles.length > 1 ? "Upload " + selectedFiles.length + " files" : "Upload"}
-              </button>
             </form>
           </div>
           <div className="file-add-feedback">
@@ -478,11 +427,12 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                   Up to {formatBytes(listing.limits.chunked_max_bytes || listing.limits.max_upload_bytes)} per file.
                   {" Supported: " + listing.limits.allowed_extensions.join(", ") + "."}
                   {" Scanned PDFs, audio, and videos become searchable after processing."}
+                  {fetchHosts.length ? " Video links: " + fetchHosts.join(", ") + "." : ""}
                 </p>
               </details>
             ) : null}
           </div>
-        </details>
+        </div>
 
         {error ? <p className="file-manager-error" role="alert">{error}</p> : null}
         {loading ? <p className="file-manager-status" role="status">Loading files…</p> : null}

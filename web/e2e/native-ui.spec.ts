@@ -674,7 +674,7 @@ test("runs a native turn with typed stage, tool, and source activity", async ({ 
   await expect(page.getByRole("heading", { name: "Browser smoke" })).toBeVisible();
   const sidebar = page.getByRole("complementary", { name: "Conversations" });
   const newConversation = sidebar.getByRole("button", { name: "New conversation" });
-  const filesButton = page.getByRole("button", { name: "My Files", exact: true });
+  const filesButton = page.getByRole("button", { name: "Add files to My Files" });
   await expect(newConversation).toBeVisible();
   await expect(sidebar.getByText("Workspace", { exact: true })).toHaveCount(0);
   await expect(sidebar.getByText("Alice", { exact: true })).toHaveCount(0);
@@ -973,7 +973,7 @@ test("unifies compact navigation in a left drawer with a symmetric header", asyn
     .getByRole("button", { name: "My Files", exact: true }).focus();
   await page.setViewportSize({ width: 1280, height: 740 });
   await expect(menu).toBeHidden();
-  const desktopFiles = page.getByRole("button", { name: "My Files", exact: true });
+  const desktopFiles = page.getByRole("button", { name: "Add files to My Files" });
   await expect(desktopFiles).toBeVisible();
   await expect(page.getByRole("complementary", { name: "Conversations" })
     .getByRole("button", { name: "New conversation", exact: true })).toBeFocused();
@@ -3358,18 +3358,17 @@ test("manages owner-bound files without a browser bearer token", async ({ page }
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
-
-  const dialog = page.getByRole("dialog", { name: "Your files" });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("field-notes.txt")).toBeVisible();
-  await dialog.locator(".file-add-panel > summary").click();
-  await dialog.getByLabel("Choose files").setInputFiles({
+  await page.getByRole("button", { name: "Add files to My Files", exact: true }).click();
+  const chooserOpened = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Quick add files", exact: true }).click();
+  await (await chooserOpened).setFiles({
     name: "new-notes.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("native bytes"),
   });
-  await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Your files" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("field-notes.txt")).toBeVisible();
   await expect(dialog.locator(".file-list").getByText("new-notes.txt", { exact: true })).toBeVisible();
 
   await dialog.getByRole("button", { name: "Delete new-notes.txt" }).click();
@@ -3427,9 +3426,9 @@ test("browses files by name, source link, kind, status, and sort order", async (
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
+  await openFilesFromTopbar(page);
   const dialog = page.getByRole("dialog", { name: "Your files" });
-  const names = dialog.locator(".file-list .file-details strong");
+  const names = dialog.getByRole("button", { name: /^Preview / });
   const search = dialog.getByRole("searchbox", { name: "Search files" });
   const videoFolder = dialog.getByRole("button", { name: "Videos (1)" });
   const status = dialog.getByRole("combobox", { name: "Status" });
@@ -3437,35 +3436,24 @@ test("browses files by name, source link, kind, status, and sort order", async (
 
   await expect(names).toHaveText(["clip.mp4", "photo.png", "Broken.pdf", "Alpha.txt"]);
   await expect(dialog.getByText("Downloading · 2m 03s elapsed")).toBeVisible();
-  await dialog.locator(".file-add-panel > summary").click();
+  await dialog.locator(".file-upload-limits summary").click();
   await expect(dialog.locator(".file-upload-hint")).toContainText("Up to 2.0 GB per file.");
   await expect(dialog.locator(".file-upload-hint")).toContainText("Supported: .txt.");
   const linkForm = dialog.locator(".file-url-form");
-  const deviceForm = dialog.locator(".file-upload");
-  const linkBounds = (await linkForm.boundingBox())!;
-  const deviceBounds = (await deviceForm.boundingBox())!;
-  expect(linkBounds.x).toBeLessThan(deviceBounds.x);
-  expect(linkBounds.width).toBeGreaterThan(deviceBounds.width * 1.3);
-  const linkField = (await dialog.getByLabel("Paste a video link").boundingBox())!;
-  const deviceField = (await deviceForm.getByRole("region", { name: "Drop files to upload" }).boundingBox())!;
-  expect(Math.abs(linkField.height - deviceField.height)).toBeLessThan(1);
-  expect(Math.abs(linkField.y - deviceField.y)).toBeLessThan(1);
-  const deviceCaption = (await deviceForm.locator("#file-device-help").boundingBox())!;
-  expect(deviceCaption.y).toBeGreaterThan(deviceField.y + deviceField.height);
-  await expect(deviceForm.getByText("No file chosen", { exact: true })).toBeVisible();
-  const chooserOpened = page.waitForEvent("filechooser");
-  await deviceForm.getByRole("button", { name: "Browse device files" }).click();
-  await (await chooserOpened).setFiles({ name: "a-very-long-file-name-to-check-the-compact-field.txt", mimeType: "text/plain", buffer: Buffer.from("note") });
-  await expect(deviceForm.locator(".file-picker-name")).toHaveText("a-very-long-file-name-to-check-the-compact-field.txt");
-  const addVideo = (await linkForm.getByRole("button", { name: "Add video" }).boundingBox())!;
-  const upload = (await deviceForm.getByRole("button", { name: "Upload", exact: true }).boundingBox())!;
-  expect(Math.abs(addVideo.y - upload.y)).toBeLessThan(1);
-  expect(Math.abs(addVideo.height - upload.height)).toBeLessThan(1);
+  const deviceZone = dialog.getByRole("region", { name: "Drop files to upload" });
+  const addFiles = dialog.getByRole("button", { name: "Add files", exact: true });
+  const videoLink = dialog.getByLabel("Paste a video link");
+  await expect(addFiles).toBeVisible();
+  await expect(videoLink).toBeVisible();
+  const addBounds = (await addFiles.boundingBox())!;
+  const videoBounds = (await videoLink.boundingBox())!;
+  expect(addBounds.x + addBounds.width).toBeLessThan(videoBounds.x);
+  expect(Math.abs(addBounds.y - videoBounds.y)).toBeLessThan(1);
   await dialog.getByLabel("Paste a video link").fill(
     "https://www.youtube.com/watch?v=clip42&list=" + "long-video-playlist".repeat(12),
   );
   expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await dialog.screenshot({ path: "/tmp/audrey-file-add-desktop.png" });
+  await dialog.locator(".file-upload-limits summary").click();
   const photoRow = dialog.locator(".file-list li").filter({ hasText: "photo.png" });
   await expect(photoRow.locator(".file-row-meta")).toContainText("Image · 20 B · 1 chunk");
   await expect(photoRow.locator("time")).toHaveAttribute("title", "2026-09-03T00:00:00Z");
@@ -3491,14 +3479,12 @@ test("browses files by name, source link, kind, status, and sort order", async (
 
   await page.setViewportSize({ width: 390, height: 667 });
   const phoneLinkBounds = (await linkForm.boundingBox())!;
-  const phoneDeviceBounds = (await deviceForm.boundingBox())!;
-  expect(phoneLinkBounds.y + phoneLinkBounds.height).toBeLessThanOrEqual(phoneDeviceBounds.y + 1);
+  const phoneDeviceBounds = (await deviceZone.boundingBox())!;
+  expect(phoneDeviceBounds.y + phoneDeviceBounds.height).toBeLessThanOrEqual(phoneLinkBounds.y + 1);
   expect(Math.abs(phoneLinkBounds.width - phoneDeviceBounds.width)).toBeLessThan(1);
-  const phoneLinkField = (await dialog.getByLabel("Paste a video link").boundingBox())!;
-  const phoneDeviceField = (await deviceForm.getByRole("region", { name: "Drop files to upload" }).boundingBox())!;
-  expect(Math.abs(phoneLinkField.height - phoneDeviceField.height)).toBeLessThan(1);
+  await expect(addFiles).toBeInViewport();
+  await expect(videoLink).toBeInViewport();
   expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await dialog.screenshot({ path: "/tmp/audrey-file-add-mobile.png" });
   await dialog.getByText("Broken.pdf").scrollIntoViewIfNeeded();
   const visibleOnPhone = await dialog.getByText("Broken.pdf").evaluate((element) => {
     const bounds = element.getBoundingClientRect();
@@ -3571,9 +3557,10 @@ test("uploads dropped and picked batches while isolating per-file failures", asy
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
+  await openFilesFromTopbar(page);
   const dialog = page.getByRole("dialog", { name: "Your files" });
-  await dialog.locator(".file-add-panel > summary").click();
+  const addFiles = dialog.getByRole("button", { name: "Add files", exact: true });
+  await expect(addFiles).toBeEnabled();
   await page.evaluate(() => {
     const zone = document.querySelector(".file-drop-zone");
     if (!zone) throw new Error("Missing file drop zone");
@@ -3583,17 +3570,16 @@ test("uploads dropped and picked batches while isolating per-file failures", asy
     zone.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
   });
 
-  await expect(dialog.getByText(/2 selected/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Upload 2 files" }).click();
   await expect(dialog.getByRole("list", { name: "Upload results" })).toContainText("first.txt: uploaded");
   await expect(dialog.getByRole("list", { name: "Upload results" })).toContainText("blocked.exe: skipped");
   await expect(dialog.getByText("first.txt", { exact: true })).toBeVisible();
 
-  await dialog.getByLabel("Choose files").setInputFiles([
+  const chooserOpened = page.waitForEvent("filechooser");
+  await addFiles.click();
+  await (await chooserOpened).setFiles([
     { name: "second.txt", mimeType: "text/plain", buffer: Buffer.from("second") },
     { name: "third.txt", mimeType: "text/plain", buffer: Buffer.from("third") },
   ]);
-  await dialog.getByRole("button", { name: "Upload 2 files" }).click();
   await expect(dialog.getByRole("list", { name: "Upload results" })).toContainText("second.txt: failed — quota exceeded");
   await expect(dialog.getByRole("list", { name: "Upload results" })).toContainText("third.txt: uploaded");
   await expect(dialog.locator(".file-list").getByText("second.txt", { exact: true })).toHaveCount(0);
@@ -3616,6 +3602,7 @@ test("inspects owner documents and images inside Files", async ({ page }) => {
     const request = route.request();
     const url = new URL(request.url());
     authorizationHeaders.push(request.headers().authorization);
+    if (url.pathname === "/api/skills") return json(route, { enabled: true, status: "ready", items: browserSkills() });
     if (url.pathname === "/api/me/preferences") {
       await json(route, browserPreferences());
       return;
@@ -3661,9 +3648,10 @@ test("inspects owner documents and images inside Files", async ({ page }) => {
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
+  await openFilesFromTopbar(page);
   const dialog = page.getByRole("dialog", { name: "Your files" });
   await dialog.getByRole("button", { name: "View document text for notes.txt" }).click();
+  await dialog.getByRole("button", { name: "Transcript", exact: true }).click();
   await expect(dialog.locator(".file-artifact-text")).toHaveText("First ");
   await dialog.getByRole("button", { name: "Load more" }).click();
   await expect(dialog.locator(".file-artifact-text")).toHaveText("First page.");
@@ -3695,6 +3683,7 @@ test("reads paged video text inside Files without a browser bearer token", async
     const request = route.request();
     const url = new URL(request.url());
     authorizationHeaders.push(request.headers().authorization);
+    if (url.pathname === "/api/skills") return json(route, { enabled: true, status: "ready", items: browserSkills() });
     if (url.pathname === "/api/me/preferences") {
       await json(route, browserPreferences());
       return;
@@ -3739,7 +3728,7 @@ test("reads paged video text inside Files without a browser bearer token", async
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
+  await openFilesFromTopbar(page);
   const dialog = page.getByRole("dialog", { name: "Your files" });
   await dialog.getByRole("button", { name: "View video text for walkthrough.mp4" }).click();
   await expect(dialog.locator(".file-artifact-text")).toHaveText("Full stored summary.");
@@ -3836,9 +3825,8 @@ test("queues a video link through native files and follows its summary", async (
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "My Files", exact: true }).click();
+  await openFilesFromTopbar(page);
   const dialog = page.getByRole("dialog", { name: "Your files" });
-  await dialog.locator(".file-add-panel > summary").click();
   await dialog.getByLabel("Paste a video link").fill("  " + sourceUrl + "  ");
   await dialog.getByRole("button", { name: "Add video" }).click();
 
@@ -4633,6 +4621,12 @@ async function mockAudreyApi(
     }
     await route.abort("failed");
   });
+}
+
+async function openFilesFromTopbar(page: Page) {
+  const trigger = page.getByRole("button", { name: "Add files to My Files" });
+  await trigger.click();
+  await trigger.click();
 }
 
 async function chooseAudreyModel(page: Page, label: string) {
