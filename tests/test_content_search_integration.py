@@ -6,12 +6,14 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from fastapi import FastAPI
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -24,6 +26,8 @@ from audrey.content_sources import ContentSourceReader
 from audrey.kb.file_deletion import FileOperationLocks
 from audrey.kb.uploads_db import UploadsDB
 from audrey.kb.user_store import sanitize_user
+from audrey.media import ocr
+from audrey.routes import files as files_routes
 from audrey.routes.app import router
 
 
@@ -310,6 +314,129 @@ async def test_pdf_search_opens_the_canonical_physical_page_and_revalidates_the_
             deleted = await client.get("/api/search/source", params=source_params)
             assert deleted.status_code == 404, deleted.text
             assert "location" not in deleted.json()
+    finally:
+        await service.stop()
+        index.close()
+        uploads.close()
+        store.close()
+
+
+@pytest.mark.skipif(not all(shutil.which(tool) for tool in ("pdfinfo", "pdftoppm")), reason="Poppler required")
+async def test_scanned_pdf_search_opens_the_physical_page_after_worker_handoff(tmp_path, monkeypatch):
+    store = ApplicationStore(tmp_path / "app.sqlite")
+    uploads = UploadsDB(tmp_path / "uploads.sqlite")
+    root = tmp_path / "uploads"
+    index = ContentSearchIndex(tmp_path / "index.sqlite")
+    owner = await store.resolve_external_identity(
+        provider="test", subject="scans", email="scans@example.com", display_name="Scans",
+        role="user", auth_method="test",
+    )
+    service = ContentSearchService(store, ContentSourceReader(store, uploads, root), index)
+    app = FastAPI()
+    app.state.content_search = service
+    app.state.uploads_db = uploads
+    app.state.file_operation_locks = FileOperationLocks()
+    app.state.qdrant = app.state.text_embedder = object()
+    test_token = "ocr-test-service-token"  # noqa: S105
+    app.state.cfg = SimpleNamespace(
+        raw={"kb": {"upload_root": str(root)}}, env=SimpleNamespace(kb_service_token=test_token),
+    )
+    app.include_router(router)
+    app.include_router(files_routes.router)
+    app.dependency_overrides[require_principal] = lambda: owner
+
+    async def collections(*_args):
+        return "test-text", "test-image"
+
+    async def ingest(_text, **_kwargs):
+        return 1
+
+    async def summary(*_args, **_kwargs):
+        return "", 0
+
+    monkeypatch.setattr(files_routes, "ensure_user_collections", collections)
+    monkeypatch.setattr(files_routes, "ingest_user_text_content", ingest)
+    monkeypatch.setattr(files_routes, "_store_document_summary", summary)
+    try:
+        directory = root / sanitize_user(owner.storage_namespace)
+        directory.mkdir(parents=True)
+        scan = directory / "scan.pdf"
+        first_page = Image.new("RGB", (720, 960), "white")
+        blank_page = Image.new("RGB", (720, 960), "white")
+        last_page = Image.new("RGB", (960, 720), "white")
+        ImageDraw.Draw(first_page).text((50, 50), "Scanned field notes", fill="black", font=ImageFont.load_default(42))
+        ImageDraw.Draw(last_page).text((50, 50), "The copper marigold", fill="black", font=ImageFont.load_default(42))
+        Image.init()  # The PDF writer uses Pillow's registered JPEG encoder.
+        first_page.save(scan, save_all=True, append_images=[blank_page, last_page])
+
+        # Use real Poppler page rendering either way. A laptop without the
+        # OCR executable can still test the exact worker-to-Search handoff.
+        if shutil.which("tesseract") is None:
+            actual_run, actual_binary = ocr._run, ocr._binary
+            monkeypatch.setattr(ocr, "_binary", lambda name: name if name == "tesseract" else actual_binary(name))
+
+            def recognize(command, *, deadline):
+                if command[0] != "tesseract":
+                    return actual_run(command, deadline=deadline)
+                with Image.open(command[1]) as raster:
+                    rows = {"page-00001": "Scanned field notes", "page-00003": "The copper marigold"}
+                    assert (raster.width > raster.height) == (Path(command[1]).stem == "page-00003")
+                return subprocess.CompletedProcess(command, 0, stdout=rows.get(Path(command[1]).stem, ""), stderr="")
+
+            monkeypatch.setattr(ocr, "_run", recognize)
+        ocr_result = ocr.ocr_pdf(scan, tmp_path / "render", dpi=150)
+        assert ocr_result.pages == 3
+        assert [page for page, _, _ in ocr_result.page_spans] == [1, 3]
+        await uploads.record_upload(
+            file_id="scan", user=owner.storage_namespace, filename="scanned-notes.pdf",
+            mime="application/pdf", bytes_=scan.stat().st_size, kind="text", collection="",
+            chunks=0, status="pending", uploaded_at="2026-12-09T12:00:00Z",
+        )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            service_headers = {"X-Audrey-Service-Token": test_token}
+            claim = await client.post("/v1/files/jobs/claim", headers=service_headers)
+            assert claim.status_code == 200, claim.text
+            completed = await client.post(
+                "/v1/files/scan/ocr-result", headers=service_headers,
+                json={
+                    "lease_id": claim.json()["lease_id"], "text": ocr_result.text, "pages": ocr_result.pages,
+                    "language": ocr_result.language, "page_spans": ocr_result.page_spans,
+                    "source_stamp": ocr_result.source_stamp,
+                },
+            )
+            assert completed.status_code == 200, completed.text
+            assert scan.with_suffix(".ocr.pages.json").is_file()
+            result = await client.get("/api/search", params={"q": "marigold", "kind": "file"})
+            assert result.status_code == 200, result.text
+            [hit] = result.json()["items"]
+            anchor = ocr_result.text.lower().index("marigold")
+            assert hit["location"] == {"kind": "pdf_page", "page": 3, "offset": anchor}
+            source_params = {
+                "source_id": hit["source_id"], "revision": hit["revision"],
+                "offset": hit["offset"], "location_offset": anchor,
+            }
+            opened = await client.get("/api/search/source", params=source_params)
+            assert opened.status_code == 200, opened.text
+            assert opened.json()["location"] == hit["location"]
+            preview = await client.get("/api/files/scan/preview/pages/3")
+            assert preview.status_code == 200, preview.text
+            with Image.open(io.BytesIO(preview.content)) as picture:
+                assert picture.width > picture.height
+
+            replacement = directory / "replacement.pdf"
+            shutil.copyfile(scan, replacement)
+            replacement.replace(scan)
+            stale = await client.get("/api/search/source", params=source_params)
+            assert stale.status_code == 409, stale.text
+            fresh = await service.reader.resolve(owner.user_id, owner.storage_namespace, hit["source_id"])
+            assert fresh is not None
+            current = await client.get("/api/search/source", params={**source_params, "revision": fresh.revision})
+            assert current.status_code == 200, current.text
+            assert "location" not in current.json()
+            assert "marigold" in current.json()["text"].lower()
     finally:
         await service.stop()
         index.close()

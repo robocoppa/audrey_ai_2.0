@@ -27,28 +27,30 @@ class TestOcrDriver:
         source.write_bytes(b"%PDF fixture")
         work = tmp_path / "work"
         commands: list[list[str]] = []
-        recognized = iter(["First page text\n", "Second page text\n"])
+        recognized = iter(["First café page text\n", " ", "Third page text\n"])
         monkeypatch.setattr(ocr, "_binary", lambda name: name)
 
         def fake_run(command: list[str], *, deadline):
             commands.append(command)
             if command[0] == "pdfinfo":
-                return _completed(command, stdout="Pages:          2\n")
+                return _completed(command, stdout="Pages:          3\n")
             if command[0] == "pdftoppm":
                 Path(command[-1]).with_suffix(".png").write_bytes(b"png")
                 return _completed(command)
             return _completed(command, stdout=next(recognized))
 
         monkeypatch.setattr(ocr, "_run", fake_run)
-        result = ocr.ocr_pdf(source, work, language="eng", dpi=200, max_pages=2)
+        result = ocr.ocr_pdf(source, work, language="eng", dpi=200, max_pages=3)
 
-        assert result == OcrDocument(
-            text="--- Page 1 ---\nFirst page text\n\n--- Page 2 ---\nSecond page text",
-            pages=2,
-            language="eng",
-        )
+        assert result.text == "--- Page 1 ---\nFirst café page text\n\n--- Page 3 ---\nThird page text"
+        assert result.pages == 3 and result.language == "eng"
+        assert [(page, result.text[start:end]) for page, start, end in result.page_spans] == [
+            (1, "First café page text"), (3, "Third page text"),
+        ]
+        assert result.source_stamp == ocr.ocr_file_stamp(source)
+        assert [command[2] for command in commands if command[0] == "pdftoppm"] == ["1", "2", "3"]
         assert [command[0] for command in commands] == [
-            "pdfinfo", "pdftoppm", "tesseract", "pdftoppm", "tesseract",
+            "pdfinfo", "pdftoppm", "tesseract", "pdftoppm", "tesseract", "pdftoppm", "tesseract",
         ]
         assert not work.exists()
 
@@ -125,7 +127,11 @@ class TestWorkerDispatch:
 
         def fake_ocr(path, work_dir, **kwargs):
             seen.update(path=path, work_dir=work_dir, **kwargs)
-            return OcrDocument(text="--- Page 1 ---\nInvoice total 42", pages=1, language="eng")
+            text = "--- Page 1 ---\nInvoice total 42"
+            return OcrDocument(
+                text=text, pages=1, language="eng", page_spans=((1, text.index("Invoice"), len(text)),),
+                source_stamp=ocr.ocr_file_stamp(path),
+            )
 
         monkeypatch.setattr(worker, "ocr_pdf", fake_ocr)
         monkeypatch.setattr(worker, "post", calls)
@@ -148,6 +154,8 @@ class TestWorkerDispatch:
                     "text": "--- Page 1 ---\nInvoice total 42",
                     "pages": 1,
                     "language": "eng",
+                    "page_spans": ((1, 15, 31),),
+                    "source_stamp": ocr.ocr_file_stamp(source),
                 },
             ),
         ]

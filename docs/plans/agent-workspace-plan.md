@@ -1,10 +1,9 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** In progress, December 7, 2026. Saved task Agents, Private Agents,
+**Status:** Core build complete, December 9, 2026. Saved task Agents, Private Agents,
 unified lexical Search, Project Knowledge, public-page Watches with multiple
-sources, and ordinary and Private Project file Watches are implemented locally.
-The owner closed the earlier interactive acceptance work on November 13.
-Campaigns 1–4 remain closed.
+sources, and ordinary and Private Project file Watches are implemented.
+Tower receipts and remaining verification limits are recorded below.
 
 The owner selected unified search, saved background tasks, project working
 memory and scheduled monitoring. Background tasks mean a visible agentic
@@ -53,8 +52,8 @@ and Review can reopen an Agent's saved deliverables.
   pause, question or worker restart. On November 28, the owner completed the
   Tower Work-question check. On December 1, the Tower rerun used the saved
   $100.00 ceiling from Plan and delivered `purchase-check.md`. The downloaded
-  file confirms a $131.00 subtotal and $31.00 overage. Tower worker restart
-  verification remains open.
+  file confirms a $131.00 subtotal and $31.00 overage. The owner confirmed on
+  December 9 that Tower worker restart verification was already complete.
 - [x] **Private Agents.** Run general tasks against explicitly selected Private
   Project files with verified local processing. Generated files and saved reports
   retain their Private status. Local runtime, file, migration and browser checks
@@ -79,14 +78,26 @@ and Review can reopen an Agent's saved deliverables.
   The owner confirmed the Tower retest passed. The local fixture was removed.
 - [x] **Private Project related matches.** Opt in with a Private Project
   selected. Ranking uses its current Private sources and verified local
-  embedders. Local API and UI checks passed. Tower acceptance remains open.
-- [ ] **Search coverage and navigation.** Extend related matching across more of
-  the saved corpus and extend page or media navigation where extraction
-  preserves unambiguous locators.
-- [ ] **Tower acceptance.** Verify Project file addition, removal and saved text
-  checks, Find text, the Agent/Watch header refresh, a controlled public-page
-  change and alert, multiple-page coverage, restart without duplicate Agent
-  outputs, and Chat responsiveness during concurrent Agent work.
+  embedders. Local API and UI checks passed. The owner confirmed the Tower
+  smoke test passed on December 8.
+- [x] **Tower Agent recovery and Chat responsiveness.** The owner confirmed on
+  December 9 that both live checks were already complete.
+- [x] **Related matches in older indexed files.** Reuse the owner's existing
+  ordinary-file embeddings to find passages across the saved file corpus,
+  including paraphrases without shared query words. Tower acceptance is open.
+- [x] **Scanned PDF page navigation.** New OCR results carry physical-page
+  ranges, so exact matches can open the matching page of the retained scan.
+  Tower acceptance is open.
+
+### Deferred follow-up
+
+- **Tower Watch alert.** The owner chose to skip the controlled live page-change
+  test on December 9. Local tests cover alert delivery; live delivery for a
+  controlled change remains unverified.
+- **Other Tower checks.** Project file addition, removal and saved text checks,
+  Find text, the Agent/Watch header refresh, and multiple-page coverage.
+- **Search coverage.** Full-corpus related matching for saved chats, reports,
+  and Project Knowledge remains a possible follow-up.
 
 ## Current implementation slice
 
@@ -101,11 +112,15 @@ on reopening. Source text opens inside the panel with paging and Back to results
 Include related matches adds a bounded set of results after the first page of
 literal matches. For multiword searches, up to half the source slots go to the
 strongest partial word matches across indexed ordinary sources. Recent sources
-fill the rest and can match by concept alone. Older sources with zero shared
-terms can fall outside that sample. A word match in a long source can prioritize
-its actual passage. Local ranking uses up to 16 passages per embedding profile,
-using Nomic for Chat and Qwen for the other sources. Passages carry canonical
-character offsets. The related search keeps embeddings in memory for the request.
+fill the rest and can match by concept alone. On ordinary file searches, the
+same verified Qwen query vector retrieves candidates across the owner's
+existing scoped file index in Qdrant. Search opens a candidate only when its
+text has a unique match in the current canonical file. Older unindexed
+sources can still fall outside the sample. A word match in a long source can
+prioritize its actual passage. Local ranking uses up to 16 passages per
+embedding profile, using Nomic for Chat and Qwen for the other sources.
+Passages carry canonical character offsets. Search keeps new embeddings in
+memory for the request. The scoped file index is reused as it already exists.
 Exact search covers Private sources and remains available during embedding outages.
 Browser searches send the query in the request body. Selecting a Private
 Project and opting into related matches ranks only its current Private passages.
@@ -117,7 +132,10 @@ Exact PDF matches use the physical page of the highlighted term. Related
 matches offer the page when their whole passage falls on that page. The source
 reader verifies the locator against the current original before opening the
 existing PDF preview there. Files without verified page ranges retain saved-text
-navigation. Canonical reads derive the page ranges directly from the original.
+navigation. Canonical reads derive embedded-text page ranges directly from the
+original. New OCR jobs record physical page spans as they recognize each page;
+the backend binds the saved spans to the PDF and saved OCR text. Blank pages keep
+their position. Earlier OCR results without span metadata open as saved text.
 New media ingest saves speech offsets and worker start times in a bounded
 timing sidecar tied to the saved transcript by its digest. The worker keeps
 Whisper input aligned to the source timeline, including delayed audio, and
@@ -873,7 +891,7 @@ queue pressure without owner IDs or content in metric labels. Dispatch still
 revalidates account/model/Project/lease authority after waiting; only verified
 local Qwen is available to agents, with no new model or cloud fallback.
 Affected hermetic transport, queue, cancellation, lifecycle/configuration and
-readiness checks pass; live concurrent-chat/model acceptance remains manual.
+readiness checks pass. The owner confirmed live Chat responsiveness on December 9.
 Rebuild and recreate audrey for the configuration addition. No schema migration
 or upload is required.
 
@@ -1427,14 +1445,14 @@ decision; then schedule a weekly check of a selected public release page.
 
 ## Current foundations
 
-| Area | Already present | Work required |
+| Area | Already present | Deferred follow-up |
 | --- | --- | --- |
-| Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch | Tower restart and delivery acceptance |
-| Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release | Live concurrent-chat/model acceptance and broader checkpoint-age monitoring |
+| Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch. Tower recovery confirmed. | |
+| Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release. Tower concurrent Chat confirmed. | Broader checkpoint-age monitoring |
 | Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. | |
-| Search | Local exact and opt-in related matches, canonical reader and workspace links, exact message focus, embedded-text PDF page links, bounded projection and Project filters | Broader related search and additional stored page/media locators |
-| Projects | Compact overview with Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents | Automatic proposals |
-| Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects | Deployed acceptance |
+| Search | Local exact and opt-in related matches, including within a selected Private Project. Canonical reader and workspace links, exact message focus, PDF page links, transcript playback timestamps, bounded projection and Project filters. | Broader related search and additional stored locators |
+| Projects | Compact overview with plain-text Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents. | |
+| Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects. Tower baseline and scheduled checks confirmed. | Controlled live alert and other checks listed above |
 
 Code anchors:
 

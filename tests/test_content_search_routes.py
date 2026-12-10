@@ -14,6 +14,7 @@ from audrey import content_search
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
 from audrey.content_search import ContentSearchError, ContentSearchIndex, SearchDocument
+from audrey.content_search_file_vectors import IndexedFileHit
 from audrey.content_search_semantic import SEMANTIC_MAX_PASSAGES, SemanticSearchUnavailableError
 from audrey.content_search_service import ContentSearchService
 from audrey.content_sources import SearchCoverageIssue
@@ -390,6 +391,100 @@ async def test_related_search_ranks_an_older_passage_beyond_the_recent_sources(s
     )
     assert opened.status_code == 200, opened.text
     assert opened.json()["text"].startswith(hit["excerpt"])
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_indexed_file_search_reaches_older_paraphrases_and_preserves_fallback(search, available):
+    owner = search.owners[0]
+    project = await search.store.projects.create(user_id=owner.user_id, name="Workshop accounts")
+
+    def saved_file(name, text, **changes):
+        return document(search, f"file:{name}:text", **{
+            "kind": "file",
+            "text": text,
+            "target": {"kind": "file", "file_id": name, "artifact": "text", "project_ids": [project.project_id]},
+            **changes,
+        })
+
+    exact = saved_file("exact", "The invoice retention policy was updated.")
+    recent = saved_file(
+        "recent", "The audit team keeps a copy of each receipt.", updated_at="2026-10-30T00:00:00Z",
+    )
+    old_passage = "Supplier bills stay locked away for seven years before disposal."
+    old = saved_file("old", "🌱 " * 1450 + old_passage + "☀ " * 500, updated_at="2026-02-01T00:00:00Z")
+    repeated_passage = "Frost coated the window glass."
+    duplicate = saved_file("duplicate", f"{repeated_passage}\n{repeated_passage}")
+    stale = saved_file("stale", "The underlying document was replaced.")
+    deleted = saved_file("deleted", "This document will be removed.")
+    protected = saved_file("protected", old_passage, private_required=True)
+    other_project = saved_file("elsewhere", old_passage, target={"kind": "file", "file_id": "elsewhere", "artifact": "text"})
+    foreign = saved_file("foreign", old_passage, owner_id=search.owners[1].user_id)
+    saved_file("archived", old_passage, archived=True)
+    saved_file("too-early", old_passage, updated_at="2025-12-01T00:00:00Z")
+    for number in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE):
+        saved_file(f"newer-{number}", "Seed the lawn in spring.")
+
+    await search.index.replace_source(foreign)
+    scan = await search.service.prepare(owner.user_id, owner.storage_namespace)
+    for _ in range(0, len(search.sources.documents), 5):
+        await search.service._advance(owner.user_id, scan)
+    search.sources.deleted.add(deleted.source_id)
+
+    class VectorRanker(SearchRanker):
+        min_score = 0.53
+
+        async def rank_with_vector(self, owner_id, query, passages):
+            return await self.rank(owner_id, query, passages), [1.0, 0.0]
+
+    async def rank_recent(passages):
+        return [index for index, text in enumerate(passages) if text == recent.text]
+
+    lookup_calls = []
+
+    async def lookup(namespace, vector, file_ids, *, min_score):
+        lookup_calls.append((namespace, vector))
+        assert min_score == 0.53
+        assert old.target["file_id"] in file_ids
+        assert not {doc.target["file_id"] for doc in (protected, foreign, other_project, exact)} & set(file_ids)
+        assert {"archived", "too-early"}.isdisjoint(file_ids)
+        if not available:
+            raise SemanticSearchUnavailableError("File vector index unavailable.")
+        return [
+            IndexedFileHit(duplicate.source_id, repeated_passage),
+            IndexedFileHit(stale.source_id, old_passage),
+            IndexedFileHit(deleted.source_id, deleted.text),
+            IndexedFileHit(old.source_id, old_passage),
+        ]
+
+    ranker = VectorRanker(rank_recent)
+    search.service.semantic_rankers = {"document": ranker}
+    search.service.indexed_file_search = SimpleNamespace(lookup=lookup)
+    params = {
+        "q": "invoice retention", "kind": "file", "project_id": project.project_id,
+        "archived": "active", "since": "2026-01-01",
+    }
+    exact_response = await search.client.post("/api/search", json=params)
+    assert exact_response.status_code == 200, exact_response.text
+    assert [item["source_id"] for item in exact_response.json()["items"]] == [exact.source_id]
+    assert not lookup_calls and not ranker.calls
+    response = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["semantic_available"] is True
+    assert lookup_calls == [(owner.storage_namespace, [1.0, 0.0])]
+    [(_, _, passages)] = ranker.calls
+    assert not any(old_passage in passage for passage in passages)
+    expected = [exact.source_id, old.source_id, recent.source_id] if available else [exact.source_id, recent.source_id]
+    assert [item["source_id"] for item in data["items"]] == expected
+    if available:
+        hit = data["items"][1]
+        assert hit["excerpt"].startswith(old_passage) and hit["offset"] == old.text.index(old_passage)
+        opened = await search.client.get(
+            "/api/search/source",
+            params={"source_id": hit["source_id"], "revision": hit["revision"], "offset": hit["offset"]},
+        )
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["text"].startswith(old_passage)
 
 
 async def test_semantic_candidates_apply_live_owner_project_date_archive_and_private_fences(search):

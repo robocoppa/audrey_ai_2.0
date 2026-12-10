@@ -71,6 +71,14 @@ class SemanticSearchRanker:
         """Return passing indices by cosine rank. Cancellation propagates to the caller."""
         if not passages:
             return []
+        order, _ = await self.rank_with_vector(owner_id, query, passages, authorize=authorize)
+        return order
+
+    async def rank_with_vector(
+        self, owner_id: str, query: str, passages: Sequence[str], *,
+        authorize: Callable[[], bool] | None = None,
+    ) -> tuple[list[int], list[float]]:
+        """Return the ranks and normalized query vector from one verified batch."""
         if (
             len(passages) > SEMANTIC_MAX_PASSAGES
             or not 0 < len(query) <= MAX_QUERY_CHARS
@@ -106,4 +114,4 @@ class SemanticSearchRanker:
             for vector in document_vectors
         ]
         passing = (index for index, score in enumerate(scores) if score >= self.min_score)
-        return sorted(passing, key=scores.__getitem__, reverse=True)
+        return sorted(passing, key=scores.__getitem__, reverse=True), query_vector

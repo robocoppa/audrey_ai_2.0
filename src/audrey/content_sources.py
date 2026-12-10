@@ -24,7 +24,9 @@ from audrey.canonical_db_sources import source_digest as _digest
 from audrey.content_search import MAX_SOURCE_CHARS, PdfPageSpan, SearchDocument
 from audrey.kb.extract import EmptyExtractionError, extract_text, ocr_text_path
 from audrey.kb.user_store import sanitize_user
+from audrey.media.ocr import MAX_OCR_PAGE_MAP_BYTES, OCR_PAGE_MAP_SUFFIX, read_ocr_page_spans
 from audrey.media.transcript import MAX_TIMING_BYTES, TIMING_SUFFIX, transcript_spans
+from audrey.pdf_previews import MAX_SOURCE_BYTES as MAX_PDF_PREVIEW_BYTES
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 _ARTIFACTS = {"transcript": "transcript.txt", "visual": "frames.txt", "summary": "summary.txt"}
@@ -381,6 +383,26 @@ class ContentSourceReader:
                     times = transcript_spans(text, _read_text(timing_path, timing_pin, MAX_TIMING_BYTES))
             except (OSError, UnicodeError, _UnavailableSourceError):
                 # The canonical plain transcript remains usable.
+                pass
+        elif (
+            artifact == "text" and row["mime"] == "application/pdf" and row["origin"] == "upload"
+            and not row["private_required"] and not row["source_freed_at"]
+            and len(pins) == 2 and pins[-1][1] is not None and 0 < pins[-1][1][2] <= MAX_PDF_PREVIEW_BYTES
+        ):
+            original, original_pin = pins[-1]
+            map_path = original.with_suffix(OCR_PAGE_MAP_SUFFIX)
+            try:
+                map_pin = _presence_pin(map_path)
+                if map_pin is not None and map_pin[2] <= MAX_OCR_PAGE_MAP_BYTES:
+                    spans = read_ocr_page_spans(
+                        text, _read_text(map_path, map_pin, MAX_OCR_PAGE_MAP_BYTES),
+                        original_pin[1:], pins[0][1][1:],
+                    )
+                    if spans:
+                        pins = (pins[0], (map_path, map_pin), pins[-1])
+                        pages = tuple(PdfPageSpan(*span) for span in spans)
+            except (OSError, UnicodeError, _UnavailableSourceError):
+                # Regular OCR remains searchable if the optional map is unavailable.
                 pass
         return text, pins, pages, times
 

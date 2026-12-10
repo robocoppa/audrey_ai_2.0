@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import logging
 import secrets
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from audrey.content_search import (
     ContentSearchIndex,
     SearchDocument,
 )
+from audrey.content_search_file_vectors import IndexedFileSearch
 from audrey.content_search_semantic import (
     SEMANTIC_MAX_PASSAGES,
     SemanticSearchRanker,
@@ -33,6 +35,9 @@ log = logging.getLogger(__name__)
 SOURCE_KINDS = ("message", "file", "agent", "knowledge")
 _KINDS = SOURCE_KINDS
 _RELATED_LIMIT = 8
+_INDEXED_FILE_LIMIT = 4
+_INDEXED_FILE_READS = 8
+_INDEXED_FILE_TIMEOUT = 3
 
 
 @dataclass
@@ -127,6 +132,7 @@ class ContentSearchService:
         *,
         semantic_rankers: dict[str, SemanticSearchRanker] | None = None,
         private_semantic_enabled: bool = False,
+        indexed_file_search: IndexedFileSearch | None = None,
     ):
         self.store = store
         self.reader = reader
@@ -137,6 +143,7 @@ class ContentSearchService:
         self.requests = asyncio.Semaphore(4)
         self.semantic_rankers = semantic_rankers or {}
         self.private_semantic_enabled = private_semantic_enabled
+        self.indexed_file_search = indexed_file_search
         self._related_request = asyncio.Lock()
 
     def _private_search_current(self, owner: str, project_id: str | None) -> bool:
@@ -152,6 +159,40 @@ class ContentSearchService:
         return self._private_search_current(owner, project_id) and all(
             self.reader.is_current(source) for source in sources
         )
+
+    async def _indexed_file_passages(
+        self, owner: str, namespace: str, vector: list[float], file_ids: list[str],
+        exclude: set[str], matches_filters: Callable[[SearchDocument], bool], *, min_score: float,
+    ) -> list[RelatedPassage]:
+        if self.indexed_file_search is None:
+            return []
+        hits = await self.indexed_file_search.lookup(namespace, vector, file_ids, min_score=min_score)
+        allowed_files = set(file_ids)
+        resolved: dict[str, SearchDocument | None] = {}
+        matches: dict[str, RelatedPassage] = {}
+        for hit in hits:
+            if hit.source_id in exclude or hit.source_id in matches:
+                continue
+            if hit.source_id not in resolved:
+                if len(resolved) >= _INDEXED_FILE_READS:
+                    continue
+                resolved[hit.source_id] = await self.reader.resolve(owner, namespace, hit.source_id)
+            document = resolved[hit.source_id]
+            if (
+                document is None or document.owner_id != owner or document.kind != "file"
+                or document.private_required or document.target.get("file_id") not in allowed_files
+                or not matches_filters(document) or not self.reader.is_current(document)
+            ):
+                continue
+            # The vector index supplies a candidate, never the displayed text
+            # or a guessed offset into a different revision of the file.
+            offset = document.text.find(hit.text)
+            if offset < 0 or document.text.find(hit.text, offset + 1) >= 0:
+                continue
+            matches[hit.source_id] = RelatedPassage(document, offset)
+            if len(matches) == _INDEXED_FILE_LIMIT:
+                break
+        return list(matches.values())
 
     async def related(
         self,
@@ -174,11 +215,21 @@ class ContentSearchService:
         if private_required and not self._private_search_current(owner, project_id):
             raise SemanticSearchUnavailableError("Private related search is unavailable.")
 
-        async with self._related_request, asyncio.timeout(12):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 12
+        async with self._related_request, asyncio.timeout_at(deadline):
             groups: dict[str, list[tuple[SearchDocument, int | None]]] = {
                 "message": [], "document": [],
             }
             limited = stale = False
+            indexed_file_ids = []
+            if self.indexed_file_search is not None and not private_required and kind in {"all", "file"}:
+                try:
+                    indexed_file_ids = await self.index.related_file_ids(
+                        owner, project_id=project_id, archived=archived, since=since, until=until, exclude=exclude,
+                    )
+                except ContentSearchError:
+                    limited = True
             for source_kind in SOURCE_KINDS if kind == "all" else (kind,):
                 profile = "message" if source_kind == "message" else "document"
                 limit = MAX_RELATED_SOURCES_PER_PROFILE
@@ -215,16 +266,20 @@ class ContentSearchService:
                               if passage is not None and passage.text.strip()]
                 limited |= len(candidates) > SEMANTIC_MAX_PASSAGES
                 batch = candidates[:SEMANTIC_MAX_PASSAGES]
-                if not batch:
+                search_indexed_files = profile == "document" and bool(indexed_file_ids)
+                if not batch and not search_indexed_files:
                     continue
                 ranker = self.semantic_rankers.get(profile)
                 if ranker is None:
                     raise SemanticSearchUnavailableError("Related search is unavailable.")
                 inputs = [passage.text for passage in batch]
+                vector = None
                 if private_required:
                     sources = {passage.document.source_id: passage.document for passage in batch}
                     authorize = partial(self._private_batch_current, owner, project_id, tuple(sources.values()))
                     order = await ranker.rank(owner, query, inputs, authorize=authorize)
+                elif search_indexed_files:
+                    order, vector = await ranker.rank_with_vector(owner, query, inputs)
                 else:
                     order = await ranker.rank(owner, query, inputs)
                 # Keep only the strongest passage for each source in this vector space.
@@ -232,6 +287,22 @@ class ContentSearchService:
                 for index in order:
                     passage = batch[index]
                     by_source.setdefault(passage.document.source_id, passage)
+                if vector is not None:
+                    # Give the optional index lane a deadline before the core
+                    # request expires so it cannot consume the fallback results.
+                    budget = min(_INDEXED_FILE_TIMEOUT, deadline - loop.time() - 0.2)
+                    if budget <= 0:
+                        limited = True
+                    else:
+                        try:
+                            async with asyncio.timeout(budget):
+                                indexed = await self._indexed_file_passages(
+                                    owner, namespace, vector, indexed_file_ids, exclude | by_source.keys(),
+                                    matches_filters, min_score=ranker.min_score,
+                                )
+                            ranked.append(indexed)
+                        except (ContentSearchError, SemanticSearchUnavailableError, TimeoutError, sqlite3.Error, OSError):
+                            limited = True
                 ranked.append(list(by_source.values()))
 
             if private_required and not self._private_search_current(owner, project_id):

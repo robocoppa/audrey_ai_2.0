@@ -8,8 +8,11 @@ module stdlib-only preserves the worker's deliberately narrow dependency set.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import shutil
+import stat
 import subprocess
 import time
 from dataclasses import dataclass
@@ -20,6 +23,9 @@ DEFAULT_LANGUAGE = "eng"
 DEFAULT_MAX_CHARS = 5_000_000
 DEFAULT_MAX_PAGES = 100
 DEFAULT_TIMEOUT_S = 1200.0
+OCR_PAGE_MAP_SUFFIX = ".ocr.pages.json"
+MAX_OCR_PAGE_MAP_BYTES = 256 * 1024
+MAX_OCR_LOCATED_PAGES = 2_000
 
 
 class OcrUnavailableError(RuntimeError):
@@ -35,6 +41,87 @@ class OcrDocument:
     text: str
     pages: int
     language: str
+    page_spans: tuple[tuple[int, int, int], ...] = ()
+    source_stamp: tuple[int, int, int] | None = None
+
+
+def ocr_file_stamp(path: Path) -> tuple[int, int, int] | None:
+    """Identify a retained regular file across the worker and backend bind mounts."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return (info.st_ino, info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
+
+
+def _page_header(page: int) -> str:
+    return f"--- Page {page} ---\n"
+
+
+def _verified_page_spans(text: str, page_count: object, spans: object) -> tuple[tuple[int, int, int], ...]:
+    if (
+        type(page_count) is not int or not 0 < page_count <= MAX_OCR_LOCATED_PAGES
+        or not isinstance(spans, (list, tuple)) or not 0 < len(spans) <= page_count
+    ):
+        return ()
+    validated = []
+    previous_page = end_of_body = 0
+    for span in spans:
+        if not isinstance(span, (list, tuple)) or len(span) != 3:
+            return ()
+        page, start, end = span
+        if (
+            type(page) is not int or type(start) is not int or type(end) is not int
+            or not previous_page < page <= page_count or not end_of_body < start < end <= len(text)
+        ):
+            return ()
+        divider = ("\n\n" if validated else "") + _page_header(page)
+        if start != end_of_body + len(divider) or text[end_of_body:start] != divider:
+            return ()
+        validated.append((page, start, end))
+        previous_page, end_of_body = page, end
+    return tuple(validated) if end_of_body == len(text) else ()
+
+
+def encode_ocr_page_map(
+    text: str,
+    page_count: int,
+    spans: object,
+    source_stamp: tuple[int, int, int],
+    text_stamp: tuple[int, int, int],
+) -> str | None:
+    verified = _verified_page_spans(text, page_count, spans)
+    if not verified:
+        return None
+    return json.dumps(
+        {
+            "pages": page_count, "spans": verified,
+            "source_stamp": source_stamp, "text_stamp": text_stamp,
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        },
+        separators=(",", ":"),
+    )
+
+
+def read_ocr_page_spans(
+    text: str,
+    encoded: str,
+    source_stamp: tuple[int, int, int],
+    text_stamp: tuple[int, int, int],
+) -> tuple[tuple[int, int, int], ...]:
+    """Validate both canonical file identities and the exact saved OCR text."""
+    try:
+        data = json.loads(encoded)
+    except (ValueError, RecursionError):
+        return ()
+    if (
+        not isinstance(data, dict)
+        or data.get("source_stamp") != list(source_stamp)
+        or data.get("text_stamp") != list(text_stamp)
+        or data.get("text_sha256") != hashlib.sha256(text.encode()).hexdigest()
+    ):
+        return ()
+    return _verified_page_spans(text, data.get("pages"), data.get("spans"))
 
 
 def _tail(value: str, limit: int = 500) -> str:
@@ -121,6 +208,7 @@ def ocr_pdf(
     tesseract = _binary("tesseract")
     deadline = time.monotonic() + timeout_s if timeout_s is not None else None
 
+    source_stamp = ocr_file_stamp(source)
     pages = _pdf_pages(source, pdfinfo=pdfinfo, deadline=deadline)
     if pages > max_pages:
         raise OcrFailedError(
@@ -129,6 +217,7 @@ def ocr_pdf(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     pieces: list[str] = []
+    spans: list[tuple[int, int, int]] = []
     chars = 0
     try:
         for page in range(1, pages + 1):
@@ -167,13 +256,15 @@ def ocr_pdf(
             text = recognized.stdout.strip()
             if not text:
                 continue
-            piece = f"--- Page {page} ---\n{text}"
-            chars += len(piece) + (2 if pieces else 0)
+            header = _page_header(page)
+            start = chars + (2 if pieces else 0) + len(header)
+            chars = start + len(text)
             if chars > max_chars:
                 raise OcrFailedError(
                     f"OCR text exceeds the {max_chars:,}-character limit",
                 )
-            pieces.append(piece)
+            pieces.append(header + text)
+            spans.append((page, start, chars))
     finally:
         if work_dir.exists():
             for child in work_dir.iterdir():
@@ -182,7 +273,12 @@ def ocr_pdf(
 
     if not pieces:
         raise OcrFailedError("OCR found no text in the PDF")
-    return OcrDocument(text="\n\n".join(pieces), pages=pages, language=language)
+    if source_stamp is None or source_stamp != ocr_file_stamp(source):
+        raise OcrFailedError("The source PDF changed during OCR")
+    return OcrDocument(
+        text="\n\n".join(pieces), pages=pages, language=language,
+        page_spans=tuple(spans) if pages <= MAX_OCR_LOCATED_PAGES else (), source_stamp=source_stamp,
+    )
 
 
 __all__ = [

@@ -38,6 +38,14 @@ CHUNK_OVERLAP = 200
 EXCERPT_CHARS = 400
 _KINDS = frozenset({"message", "file", "agent", "knowledge"})
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
+_RELATED_SOURCE_SCOPE = (
+    "s.owner_id=? AND s.kind=? AND s.private_required=? AND s.char_count>0 "
+    "AND (? IS NULL OR s.project_id=? OR EXISTS ("
+    "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
+    "AND (? IS NULL OR s.archived=?) "
+    "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
+    "AND s.source_id NOT IN (SELECT value FROM json_each(?))"
+)
 
 
 class ContentSearchError(RuntimeError):
@@ -107,6 +115,15 @@ def _fts_match(owner_id: str, terms: list[str], *, any_term: bool = False) -> st
         '"' + term.replace('"', '""') + '"' for term in terms
     )
     return f'owner_key : "{owner_key}" AND {{title text}} : ({literal_terms})'
+
+
+def _related_filters(owner_id, kind, private_required, project_id, archived, since, until) -> tuple:
+    start = since.isoformat() if since is not None else None
+    end = until.isoformat() if until is not None else None
+    return (
+        owner_id, kind, private_required, project_id, project_id, project_id, archived, archived,
+        start, start, end, end,
+    )
 
 
 def _fold(text: str) -> tuple[str, list[int]]:
@@ -439,20 +456,8 @@ class ContentSearchIndex:
     def _related_search_sources(
         self, owner_id, terms, kind, project_id, archived, since, until, limit, exclude, private_required,
     ):
-        start = since.isoformat() if since is not None else None
-        end = until.isoformat() if until is not None else None
-        # Both candidate queries use this static clause and bind all inputs.
-        scope = (
-            "s.owner_id=? AND s.kind=? AND s.private_required=? AND s.char_count>0 "
-            "AND (? IS NULL OR s.project_id=? OR EXISTS ("
-            "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
-            "AND (? IS NULL OR s.archived=?) "
-            "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
-            "AND s.source_id NOT IN (SELECT value FROM json_each(?))"
-        )
-        filters = (
-            owner_id, kind, private_required, project_id, project_id, project_id, archived, archived,
-            start, start, end, end,
+        filters = _related_filters(
+            owner_id, kind, private_required, project_id, archived, since, until,
         )
         with self._lock:
             self._check_open()
@@ -463,7 +468,7 @@ class ContentSearchIndex:
                         "SELECT s.*, c.text, c.offset, MIN(search_fts.rank) AS relevance "  # noqa: S608
                         "FROM search_fts JOIN search_chunks c ON c.id=search_fts.rowid "
                         "JOIN search_sources s ON s.owner_id=c.owner_id AND s.source_id=c.source_id "
-                        f"WHERE search_fts MATCH ? AND {scope} "
+                        f"WHERE search_fts MATCH ? AND {_RELATED_SOURCE_SCOPE} "
                         "GROUP BY s.owner_id, s.source_id "
                         "ORDER BY relevance, s.updated_at DESC, s.source_id LIMIT ?",
                         (_fts_match(owner_id, terms, any_term=True), *filters,
@@ -471,7 +476,7 @@ class ContentSearchIndex:
                     )
                 seen = exclude.union(row["source_id"] for row in word_matches)
                 recent = self._connection.execute(
-                    f"SELECT s.* FROM search_sources s WHERE {scope} "  # noqa: S608
+                    f"SELECT s.* FROM search_sources s WHERE {_RELATED_SOURCE_SCOPE} "  # noqa: S608
                     "ORDER BY s.updated_at DESC, s.source_id LIMIT ?",
                     (*filters, json.dumps(sorted(seen)), limit - len(word_matches)),
                 ).fetchall()
@@ -485,6 +490,42 @@ class ContentSearchIndex:
                 return hints + [self._metadata(row) for row in recent]
             except sqlite3.Error as exc:
                 raise ContentSearchUnavailableError("Related search metadata is unavailable.") from exc
+
+    async def related_file_ids(
+        self,
+        owner_id: str,
+        *,
+        project_id: str | None,
+        archived: bool | None,
+        since: date | None,
+        until: date | None,
+        exclude: set[str],
+    ) -> list[str]:
+        """Bound the file vector lookup to projected ordinary files in scope."""
+        _identifier(owner_id, "owner")
+        if len(exclude) > MAX_CANDIDATES:
+            raise ContentSearchQueryError("Invalid related search bounds.")
+        filters = _related_filters(owner_id, "file", False, project_id, archived, since, until)
+        return await anyio.to_thread.run_sync(
+            self._related_file_ids, (*filters, json.dumps(sorted(exclude)), MAX_OWNER_SOURCES),
+        )
+
+    def _related_file_ids(self, parameters: tuple) -> list[str]:
+        with self._lock:
+            self._check_open()
+            try:
+                rows = self._connection.execute(
+                    "SELECT DISTINCT json_extract(s.target_json, '$.file_id') AS file_id "  # noqa: S608
+                    "FROM search_sources s "
+                    f"WHERE {_RELATED_SOURCE_SCOPE} "
+                    "AND json_extract(s.target_json, '$.artifact') IN ('text','summary') "
+                    "AND json_type(s.target_json, '$.file_id')='text' "
+                    "ORDER BY file_id LIMIT ?",
+                    parameters,
+                ).fetchall()
+                return [row["file_id"] for row in rows]
+            except sqlite3.Error as exc:
+                raise ContentSearchUnavailableError("Related file metadata is unavailable.") from exc
 
     async def list_owners(self) -> list[str]:
         """Internal reconciliation inventory; never an endpoint identity selector."""

@@ -179,6 +179,8 @@ def _handle_ocr_job(
             "text": result.text,
             "pages": result.pages,
             "language": result.language,
+            "page_spans": result.page_spans,
+            "source_stamp": result.source_stamp,
         },
         timeout=RESULT_TIMEOUT_S,
     )

@@ -62,6 +62,12 @@ from audrey.kb.user_store import (
     sanitize_user,
     user_text_collection,
 )
+from audrey.media.ocr import (
+    MAX_OCR_LOCATED_PAGES,
+    OCR_PAGE_MAP_SUFFIX,
+    encode_ocr_page_map,
+    ocr_file_stamp,
+)
 from audrey.media.transcript import TIMING_SUFFIX, hhmmss, render_transcript
 from audrey.pipeline.summarise import summarise_document, summarise_video
 from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
@@ -1804,6 +1810,8 @@ class OcrResultRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20_000_000)
     pages: int = Field(ge=1)
     language: str = Field(min_length=1, max_length=100)
+    page_spans: list[tuple[int, int, int]] = Field(default_factory=list, max_length=MAX_OCR_LOCATED_PAGES)
+    source_stamp: tuple[int, int, int] | None = None
 
 
 class IngestFailedRequest(BaseModel):
@@ -2052,13 +2060,29 @@ async def ocr_result(
         raise HTTPException(status_code=422, detail="OCR result contains no text.")
     if body.pages > max_pages or len(text_value) > max_chars:
         raise HTTPException(status_code=422, detail="OCR result exceeds configured limits.")
+    source = _source_path(request, row)
+    if body.source_stamp is not None and body.source_stamp != await asyncio.to_thread(ocr_file_stamp, source):
+        raise HTTPException(status_code=409, detail="The source PDF changed during OCR.")
 
     user = str(row["user"])
     stamp = _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds")
     text_col, _image_col = await ensure_user_collections(qdrant, user)
-    sidecar = ocr_text_path(_source_path(request, row))
+    sidecar = ocr_text_path(source)
+    page_map_path = source.with_suffix(OCR_PAGE_MAP_SUFFIX)
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(sidecar.write_text, text_value, "utf-8")
+    try:
+        await asyncio.to_thread(page_map_path.unlink, missing_ok=True)
+        if body.source_stamp is not None and body.page_spans:
+            text_stamp = await asyncio.to_thread(ocr_file_stamp, sidecar)
+            if text_stamp is not None:
+                page_map = encode_ocr_page_map(
+                    text_value, body.pages, body.page_spans, body.source_stamp, text_stamp,
+                )
+                if page_map is not None:
+                    await asyncio.to_thread(page_map_path.write_text, page_map, "utf-8")
+    except OSError:
+        log.warning("files: OCR page map could not be saved for %s", file_id)
     try:
         chunks = await ingest_user_text_content(
             text_value,
@@ -2075,6 +2099,7 @@ async def ocr_result(
         )
     except Exception as exc:
         await asyncio.to_thread(sidecar.unlink, missing_ok=True)
+        await asyncio.to_thread(_safe_unlink, page_map_path)
         log.exception("files: OCR ingest failed for %s: %s", file_id, exc)
         await db.fail_job(
             file_id=file_id,

@@ -70,6 +70,25 @@ async def test_semantic_batch_applies_pins_prefixes_and_rank_floor(history, pass
     assert current_processing_policy() is None
 
 
+@pytest.mark.parametrize(("passages", "ranks"), [([], []), (["A flower."], [0])])
+async def test_exported_query_vector_uses_the_same_verified_batch(passages, ranks):
+    bodies = []
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json=_tags())
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=_metadata())
+        assert request.url.path == "/api/embed"
+        bodies.append(json.loads(request.content)["input"])
+        return httpx.Response(200, json={"embeddings": [[3, 4], *([[3, 4]] if passages else [])]})
+
+    order, vector = await _ranker(handler).rank_with_vector("owner", "plant", passages)
+    assert order == ranks
+    assert vector == pytest.approx([0.6, 0.8])
+    assert bodies == [["query: plant", *[f"document: {passage}" for passage in passages]]]
+
+
 @pytest.mark.parametrize("problem", ["remote", "wrong_digest", "redirect", "outage"])
 async def test_unverified_models_never_receive_query_or_passages(problem, caplog):
     requests = []
