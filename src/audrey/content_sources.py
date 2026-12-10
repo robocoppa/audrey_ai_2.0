@@ -7,6 +7,7 @@ here. File I/O is bounded and runs off-loop; authority is checked after it.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import stat
 import threading
@@ -225,6 +226,61 @@ class ContentSourceReader:
 
     def _owner(self, owner_id: str, namespace: str) -> bool:
         return self.store._conn.execute(_OWNER_SQL, (owner_id, namespace)).fetchone() is not None
+
+    async def resolve_archive_chat(
+        self, owner_id: str, namespace: str, conversation_id: str, created_at: str,
+        message_ids: tuple[str, str],
+    ) -> tuple[SearchDocument, SearchDocument] | None:
+        """Prove an archive identity against both current messages in a native turn."""
+        return await anyio.to_thread.run_sync(
+            self._archive_chat, owner_id, namespace, conversation_id, created_at, message_ids,
+        )
+
+    def _archive_chat(
+        self, owner_id: str, namespace: str, conversation_id: str, created_at: str,
+        message_ids: tuple[str, str],
+    ) -> tuple[SearchDocument, SearchDocument] | None:
+        with self.store._lock:
+            if not self._owner(owner_id, namespace):
+                return None
+            receipts = self.store._conn.execute(
+                """
+                SELECT p.projection_id, p.user_message_id, p.assistant_message_id
+                FROM app_runs r JOIN app_chat_projections p
+                  ON p.projection_id='native:' || r.run_id
+                 AND p.user_id=r.user_id AND p.conversation_id=r.conversation_id
+                JOIN app_conversations c ON c.conversation_id=r.conversation_id AND c.user_id=r.user_id
+                WHERE r.user_id=? AND r.conversation_id=? AND r.started_at=?
+                  AND r.status!='running' AND r.private_required=0 AND c.private_required=0
+                  AND p.created_at=r.started_at
+                ORDER BY r.run_id LIMIT 8
+                """,
+                (owner_id, conversation_id, created_at),
+            ).fetchall()
+            for receipt in receipts:
+                # Same delivery ID format as the archive writer's derive_message_id.
+                expected = tuple(
+                    hashlib.sha256(f"{namespace}|{conversation_id}|{role}|archive|{receipt['projection_id']}".encode()).hexdigest()[:32]
+                    for role in ("user", "assistant")
+                )
+                if expected != message_ids:
+                    continue
+                documents: list[SearchDocument] = []
+                for role in ("user", "assistant"):
+                    native_id = receipt[f"{role}_message_id"]
+                    if native_id is None:
+                        return None
+                    rows = database_source_rows(
+                        self.store._conn, owner_id=owner_id, kind="message", source_id=native_id,
+                    )
+                    if not rows or rows[0]["role"] != role or rows[0]["conversation_id"] != conversation_id:
+                        return None
+                    document = self._document(owner_id, namespace, "message", rows[0])
+                    if document is None:
+                        return None
+                    documents.append(document)
+                return documents[0], documents[1]
+            return None
 
     def _rows(
         self,

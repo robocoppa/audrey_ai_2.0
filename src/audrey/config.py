@@ -34,6 +34,7 @@ class EnvOverrides(BaseSettings):
     # Qdrant
     qdrant_host: str = Field(default="qdrant", alias="QDRANT_HOST")
     qdrant_port: int = Field(default=6333, alias="QDRANT_PORT")
+    chat_archive_collection: str = Field(default="kb_chat_archive", alias="CHAT_ARCHIVE_COLLECTION")
 
     # Tools (comma-separated URLs). Default None so YAML's `tools.servers`
     # wins when the env var is unset; setting TOOL_SERVERS overrides YAML.

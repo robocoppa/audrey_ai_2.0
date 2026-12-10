@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -12,12 +14,16 @@ from fastapi import FastAPI
 
 from audrey import content_search
 from audrey.app_state import ApplicationStore
+from audrey.app_state import repositories as app_repositories
 from audrey.auth import require_principal
 from audrey.content_search import ContentSearchError, ContentSearchIndex, SearchDocument
+from audrey.content_search_chat_vectors import IndexedChatHit
 from audrey.content_search_file_vectors import IndexedFileHit
 from audrey.content_search_semantic import SEMANTIC_MAX_PASSAGES, SemanticSearchUnavailableError
 from audrey.content_search_service import ContentSearchService
-from audrey.content_sources import SearchCoverageIssue
+from audrey.content_sources import ContentSourceReader, SearchCoverageIssue
+from audrey.kb.uploads_db import UploadsDB
+from audrey.processing_policy import ProcessingPolicy, processing_scope
 from audrey.routes.app import router
 
 
@@ -119,6 +125,16 @@ async def search(tmp_path):
     await service.stop()
     index.close()
     store.close()
+
+
+@pytest.fixture
+def native_search(search, tmp_path):
+    uploads = UploadsDB(tmp_path / "uploads.sqlite")
+    search.service.reader = ContentSourceReader(search.store, uploads, tmp_path / "uploads")
+    try:
+        yield search
+    finally:
+        uploads.close()
 
 
 def document(state, source="message:one", **changes):
@@ -487,6 +503,127 @@ async def test_indexed_file_search_reaches_older_paraphrases_and_preserves_fallb
         assert opened.json()["text"].startswith(old_passage)
 
 
+@pytest.mark.parametrize("available", [True, False])
+async def test_indexed_chat_search_reaches_older_native_passages(native_search, monkeypatch, available):
+    search = native_search
+    owner, other_owner = search.owners
+    conversations = search.store.conversations
+    project = await search.store.projects.create(user_id=owner.user_id, name="Workshop accounts")
+    other_project = await search.store.projects.create(user_id=owner.user_id, name="Workshop planning")
+    query = "invoice retention"
+    passage = "Supplier bills stay locked away for seven years before disposal."
+    recent_text = "The audit team keeps a copy of each receipt."
+    private_policy = ProcessingPolicy({"local:latest": "a" * 64}, "http://ollama:11434")
+
+    async def save_turn(title, text, *, day="02-01", author=owner, project_id=project.project_id, private=False):
+        saved_at = f"2026-{day}T12:00:00.000000+00:00"
+        with monkeypatch.context() as patch:
+            patch.setattr(app_repositories, "_utc_now", lambda: saved_at)
+            chat = await conversations.create(
+                user_id=author.user_id, title=title, project_id=project_id, private_required=private,
+            )
+            with processing_scope(private_policy) if private else nullcontext():
+                started = await conversations.begin_run(
+                    user_id=author.user_id, conversation_id=chat.conversation_id,
+                    user_content="What do we keep?", expected_private_required=private,
+                )
+            assert started is not None
+            finished = await conversations.finish_run(
+                user_id=author.user_id, run_id=started.run.run_id, outcome="succeeded", assistant_content=text,
+            )
+        assert finished is not None
+        projection_id = f"native:{started.run.run_id}"
+        if not private:
+            assert await search.store.chat_projections.mark_enqueued(projection_id=projection_id)
+        message_ids = tuple(
+            hashlib.sha256(f"{author.storage_namespace}|{chat.conversation_id}|{role}|archive|{projection_id}".encode())
+            .hexdigest()[:32]
+            for role in ("user", "assistant")
+        )
+        hit = IndexedChatHit(
+            conversation_id=chat.conversation_id, created_at=started.run.started_at,
+            message_ids=message_ids, text=text,
+        )
+        return finished.assistant_message, hit
+
+    older, good = await save_turn("Old workshop policy", "🌱 " * 1200 + passage + " ☀" * 250)
+    good = replace(good, text=passage)
+    exact, _ = await save_turn("Current policy", "The invoice retention policy changed.", day="10-30")
+    recent, _ = await save_turn("Audit receipts", recent_text, day="10-30")
+    for number in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE):
+        await save_turn(f"Recent {number}", "The weather station records temperature.", day="10-29")
+    changed, outdated = await save_turn("Changed record", passage)
+    _, wrong_project = await save_turn("Other project", passage, project_id=other_project.project_id)
+    _, foreign = await save_turn("Other owner", passage, author=other_owner, project_id=None)
+    _, protected = await save_turn("Private conversation", passage, private=True, project_id=None)
+    _, archived = await save_turn("Archived conversation", passage)
+    await conversations.update(user_id=owner.user_id, conversation_id=archived.conversation_id, archived=True)
+    detached, moved = await save_turn("To move during lookup", passage)
+
+    async def rank_recent(passages):
+        return [index for index, text in enumerate(passages) if text == recent_text]
+
+    class VectorRanker(SearchRanker):
+        min_score = 0.40
+
+        async def rank_with_vector(self, owner_id, query, passages):
+            return await self.rank(owner_id, query, passages), [1.0, 0.0]
+
+    lookup_calls = []
+
+    async def lookup(namespace, vector, conversation_ids, *, min_score):
+        lookup_calls.append((namespace, vector))
+        assert min_score == 0.40
+        assert {good.conversation_id, moved.conversation_id} <= set(conversation_ids)
+        assert not {item.conversation_id for item in (wrong_project, foreign, protected, archived)} & set(conversation_ids)
+        if not available:
+            raise SemanticSearchUnavailableError("Archive provider details are private.")
+        # Simulate results from a vector replica while the canonical sources change.
+        with search.store._lock, search.store._conn:
+            search.store._conn.execute(
+                "UPDATE app_messages SET content=? WHERE message_id=?",
+                ("The prior record was replaced.", changed.message_id),
+            )
+        await conversations.update(
+            user_id=owner.user_id, conversation_id=detached.conversation_id,
+            project_id=other_project.project_id, update_project=True,
+        )
+        return [outdated, moved, wrong_project, foreign, protected, archived, good]
+
+    ranker = VectorRanker(rank_recent)
+    search.service.semantic_rankers = {"message": ranker}
+    search.service.indexed_chat_search = SimpleNamespace(lookup=lookup)
+    params = {"q": query, "kind": "message", "project_id": project.project_id, "archived": "active"}
+    baseline = await search.client.post("/api/search", json=params)
+    assert baseline.status_code == 200, baseline.text
+    assert [item["target"]["message_id"] for item in baseline.json()["items"]] == [exact.message_id]
+    assert not lookup_calls and not ranker.calls
+
+    response = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["semantic_available"] is True
+    assert "Archive provider details" not in response.text
+    assert lookup_calls == [(owner.storage_namespace, [1.0, 0.0])]
+    [(_, ranked_query, texts)] = ranker.calls
+    assert ranked_query == query and len(texts) <= SEMANTIC_MAX_PASSAGES
+    assert not any(passage in text for text in texts)
+    assert body["items"][:1] == baseline.json()["items"]
+    related = {item["target"]["message_id"]: item for item in body["items"][1:]}
+    assert set(related) == ({recent.message_id, older.message_id} if available else {recent.message_id})
+    if available:
+        result = related[older.message_id]
+        assert result["match_kind"] == "semantic"
+        assert result["target"]["conversation_id"] == older.conversation_id
+        assert result["offset"] == len("🌱 " * 1200) and result["excerpt"].startswith(passage)
+        opened = await search.client.get("/api/search/source", params={
+            "source_id": result["source_id"], "revision": result["revision"], "offset": result["offset"],
+        })
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["target"] == result["target"]
+        assert opened.json()["text"].startswith(passage)
+
+
 async def test_semantic_candidates_apply_live_owner_project_date_archive_and_private_fences(search):
     owner = search.owners[0]
     project = await search.store.projects.create(user_id=owner.user_id, name="Field notes")
@@ -540,6 +677,81 @@ async def test_semantic_candidates_apply_live_owner_project_date_archive_and_pri
     assert related["source_id"] == current.source_id and related["match_kind"] == "semantic"
     assert not messages.calls
     assert files.calls == [(owner.user_id, "heliotrope marker", [current.text])]
+
+
+@pytest.mark.parametrize("private_required", [False, True])
+async def test_related_search_covers_the_selected_projects_saved_knowledge(native_search, private_required):
+    search = native_search
+    owner, other_owner = search.owners
+    project = await search.store.projects.create(
+        user_id=owner.user_id, name="Workshop", private_required=private_required,
+    )
+    other_project = await search.store.projects.create(user_id=owner.user_id, name="Stockroom")
+    knowledge = search.store.knowledge
+
+    async def save_note(project_id, text):
+        previous = await knowledge.get_text(user_id=owner.user_id, project_id=project_id)
+        _, [entry_id] = await knowledge.save_text(
+            user_id=owner.user_id, project_id=project_id, text=text, expected_revision=previous["revision"],
+        )
+        return entry_id
+
+    query = "precision tool storage"
+    detail = "The blue calipers are kept behind the spare hinges."
+    before = "🌱a" * 700
+    note = before + detail + "b" * (8_000 - len(before) - len(detail))
+    entry_id = await save_note(project.project_id, note)
+    other_note = "The brass ruler sits beside the oak clamp."
+    await save_note(other_project.project_id, other_note)
+
+    async def rank_passages(passages):
+        return [index for index, passage in enumerate(passages) if detail in passage]
+
+    ranker = SearchRanker(rank_passages)
+    search.service.semantic_rankers = {"document": ranker}
+    search.service.private_semantic_enabled = True
+    params = {"q": query, "kind": "knowledge", "project_id": project.project_id}
+    exact = await search.client.post("/api/search", json=params)
+    assert exact.status_code == 200, exact.text
+    assert exact.json()["items"] == []
+    assert not ranker.calls
+
+    related = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert related.status_code == 200, related.text
+    body = related.json()
+    assert body["semantic_available"] is True
+    assert "Related matches cover only some saved sources and passages." not in body["warnings"]
+    [result] = body["items"]
+    assert (result["match_kind"], result["private_required"]) == ("semantic", private_required)
+    assert result["source_id"] == f"knowledge:{entry_id}"
+    assert result["target"]["project_id"] == project.project_id
+    assert result["offset"] == 1_000 and result["excerpt"] == note[1_000:1_600]
+    assert detail in result["excerpt"]
+    # At the text limit, overlapped windows reach every character in one batch.
+    offsets = [*range(0, len(note) - 600, 500), len(note) - 600]
+    assert len(offsets) == SEMANTIC_MAX_PASSAGES
+    assert ranker.calls == [(owner.user_id, query, [note[i:i + 600] for i in offsets])]
+    assert ranker.checked_authority == ([True] if private_required else [])
+
+    link = {key: result[key] for key in ("source_id", "revision", "offset")}
+    opened = await search.client.get("/api/search/source", params=link)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["offset"] == result["offset"]
+    assert opened.json()["text"].startswith(result["excerpt"])
+
+    # All-Project Search uses the limited sample and excludes Private passages.
+    broad = await search.client.post("/api/search", json={"q": query, "kind": "knowledge", "mode": "semantic"})
+    assert broad.status_code == 200, broad.text
+    assert broad.json()["items"] == []
+    [_, (_, _, broad_passages)] = ranker.calls
+    assert other_note in broad_passages
+    assert all(len(passage) <= content_search.EXCERPT_CHARS for passage in broad_passages)
+    if private_required:
+        assert broad_passages == [other_note]
+
+    search.current[0] = other_owner
+    denied = await search.client.get("/api/search/source", params=link)
+    assert denied.status_code == 404
 
 
 async def test_private_project_related_search_uses_only_the_selected_owned_scope(search):

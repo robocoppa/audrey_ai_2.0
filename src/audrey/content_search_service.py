@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
 from itertools import islice, pairwise, zip_longest
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from audrey.content_search import (
     EXCERPT_CHARS,
@@ -31,13 +31,21 @@ from audrey.content_search_semantic import (
 )
 from audrey.content_sources import ContentSourceReader, SearchCoverageIssue
 
+if TYPE_CHECKING:
+    from audrey.content_search_chat_vectors import IndexedChatSearch
+
 log = logging.getLogger(__name__)
 SOURCE_KINDS = ("message", "file", "agent", "knowledge")
 _KINDS = SOURCE_KINDS
 _RELATED_LIMIT = 8
 _INDEXED_FILE_LIMIT = 4
 _INDEXED_FILE_READS = 8
-_INDEXED_FILE_TIMEOUT = 3
+_INDEXED_CHAT_LIMIT = 4
+_INDEXED_CHAT_READS = 8
+_INDEXED_LOOKUP_TIMEOUT = 3
+_ARCHIVE_MESSAGE_CHARS = 32_000
+_KNOWLEDGE_WINDOW_CHARS = 600
+_KNOWLEDGE_WINDOW_STEP = 500
 
 
 @dataclass
@@ -58,18 +66,29 @@ class _OwnerScan:
 class RelatedPassage:
     document: SearchDocument
     offset: int
+    length: int = EXCERPT_CHARS
 
     @property
     def text(self) -> str:
-        return self.document.text[self.offset : self.offset + EXCERPT_CHARS]
+        return self.document.text[self.offset : self.offset + self.length]
 
 
-def _passages(document: SearchDocument, preferred_offset: int | None) -> list[RelatedPassage]:
-    last = max(0, len(document.text) - EXCERPT_CHARS)
-    offsets = (0, last, last // 2) if last > EXCERPT_CHARS else (0, last)
+def _passages(
+    document: SearchDocument, preferred_offset: int | None, *, cover_knowledge: bool,
+) -> list[RelatedPassage]:
+    width = _KNOWLEDGE_WINDOW_CHARS if cover_knowledge else EXCERPT_CHARS
+    last = max(0, len(document.text) - width)
+    if cover_knowledge:
+        # Sixteen overlapping windows can cover the 8,000-character textbox.
+        offsets = (*range(0, last, _KNOWLEDGE_WINDOW_STEP), last)
+    else:
+        offsets = (0, last, last // 2) if last > width else (0, last)
     if preferred_offset is not None:
-        offsets = (min(preferred_offset, last), *offsets)
-    return [RelatedPassage(document, offset) for offset in dict.fromkeys(offsets)]
+        preferred = min(preferred_offset, last)
+        if cover_knowledge:
+            preferred = min(offsets, key=lambda offset: abs(offset - preferred))
+        offsets = (preferred, *offsets)
+    return [RelatedPassage(document, offset, width) for offset in dict.fromkeys(offsets)]
 
 
 def document_hash(document: SearchDocument) -> str:
@@ -133,6 +152,7 @@ class ContentSearchService:
         semantic_rankers: dict[str, SemanticSearchRanker] | None = None,
         private_semantic_enabled: bool = False,
         indexed_file_search: IndexedFileSearch | None = None,
+        indexed_chat_search: IndexedChatSearch | None = None,
     ):
         self.store = store
         self.reader = reader
@@ -144,6 +164,7 @@ class ContentSearchService:
         self.semantic_rankers = semantic_rankers or {}
         self.private_semantic_enabled = private_semantic_enabled
         self.indexed_file_search = indexed_file_search
+        self.indexed_chat_search = indexed_chat_search
         self._related_request = asyncio.Lock()
 
     def _private_search_current(self, owner: str, project_id: str | None) -> bool:
@@ -194,6 +215,59 @@ class ContentSearchService:
                 break
         return list(matches.values())
 
+    async def _indexed_chat_passages(
+        self, owner: str, namespace: str, vector: list[float], conversation_ids: list[str],
+        exclude: set[str], matches_filters: Callable[[SearchDocument], bool], *, min_score: float,
+    ) -> list[RelatedPassage]:
+        if self.indexed_chat_search is None:
+            return []
+        hits = await self.indexed_chat_search.lookup(
+            namespace, vector, conversation_ids, min_score=min_score,
+        )
+        allowed = set(conversation_ids)
+        resolved: dict[tuple, tuple[SearchDocument, SearchDocument] | None] = {}
+        matches: dict[str, RelatedPassage] = {}
+        for hit in hits:
+            if hit.conversation_id not in allowed:
+                continue
+            key = (hit.conversation_id, hit.created_at, hit.message_ids)
+            if key not in resolved:
+                if len(resolved) >= _INDEXED_CHAT_READS:
+                    continue
+                resolved[key] = await self.reader.resolve_archive_chat(owner, namespace, *key)
+            pair = resolved[key]
+            if pair is None:
+                continue
+            user, assistant = pair
+            user_text = user.text[:_ARCHIVE_MESSAGE_CHARS]
+            assistant_text = assistant.text[:_ARCHIVE_MESSAGE_CHARS]
+            # The archive indexes a prefixed question + answer. Prove the hit
+            # belongs to this version before translating it to a message offset.
+            prefix = f"User: {user_text}\nAssistant: "
+            archive_text = prefix + assistant_text
+            start = archive_text.find(hit.text)
+            if start < 0 or archive_text.find(hit.text, start + 1) >= 0:
+                continue
+            end = start + len(hit.text)
+            candidates = []
+            for document, base, length in (
+                (assistant, len(prefix), len(assistant_text)), (user, len("User: "), len(user_text)),
+            ):
+                offset = max(start, base) - base
+                overlap = min(end, base + length) - (base + offset)
+                if (
+                    overlap > 0 and document.source_id not in exclude and document.source_id not in matches
+                    and not document.private_required and matches_filters(document)
+                    and self.reader.is_current(document) and document.text[offset:offset + overlap].strip()
+                ):
+                    candidates.append((overlap, RelatedPassage(document, offset)))
+            if candidates:
+                _, passage = max(candidates, key=lambda entry: entry[0])
+                matches[passage.document.source_id] = passage
+            if len(matches) == _INDEXED_CHAT_LIMIT:
+                break
+        return list(matches.values())
+
     async def related(
         self,
         owner: str,
@@ -217,15 +291,24 @@ class ContentSearchService:
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 12
+        cover_knowledge = kind == "knowledge" and project_id is not None
         async with self._related_request, asyncio.timeout_at(deadline):
             groups: dict[str, list[tuple[SearchDocument, int | None]]] = {
                 "message": [], "document": [],
             }
             limited = stale = False
             indexed_file_ids = []
+            indexed_chat_ids = []
             if self.indexed_file_search is not None and not private_required and kind in {"all", "file"}:
                 try:
                     indexed_file_ids = await self.index.related_file_ids(
+                        owner, project_id=project_id, archived=archived, since=since, until=until, exclude=exclude,
+                    )
+                except ContentSearchError:
+                    limited = True
+            if self.indexed_chat_search is not None and not private_required and kind in {"all", "message"}:
+                try:
+                    indexed_chat_ids = await self.index.related_chat_ids(
                         owner, project_id=project_id, archived=archived, since=since, until=until, exclude=exclude,
                     )
                 except ContentSearchError:
@@ -252,22 +335,23 @@ class ContentSearchService:
                         groups[profile].append((document, hint.get("related_offset")))
 
             ranked: list[list[RelatedPassage]] = []
+            indexed_lookups = []
             for profile, documents in groups.items():
                 windows = []
                 for document, preferred_offset in documents:
                     if not self.reader.is_current(document):
                         stale = True
                         continue
-                    passages = _passages(document, preferred_offset)
+                    passages = _passages(document, preferred_offset, cover_knowledge=cover_knowledge)
                     offsets = sorted(passage.offset for passage in passages)
-                    limited |= any(end - start > EXCERPT_CHARS for start, end in pairwise(offsets))
+                    limited |= any(end - start > passages[0].length for start, end in pairwise(offsets))
                     windows.append(passages)
                 candidates = [passage for row in zip_longest(*windows) for passage in row
                               if passage is not None and passage.text.strip()]
                 limited |= len(candidates) > SEMANTIC_MAX_PASSAGES
                 batch = candidates[:SEMANTIC_MAX_PASSAGES]
-                search_indexed_files = profile == "document" and bool(indexed_file_ids)
-                if not batch and not search_indexed_files:
+                indexed_ids = indexed_chat_ids if profile == "message" else indexed_file_ids
+                if not batch and not indexed_ids:
                     continue
                 ranker = self.semantic_rankers.get(profile)
                 if ranker is None:
@@ -278,7 +362,7 @@ class ContentSearchService:
                     sources = {passage.document.source_id: passage.document for passage in batch}
                     authorize = partial(self._private_batch_current, owner, project_id, tuple(sources.values()))
                     order = await ranker.rank(owner, query, inputs, authorize=authorize)
-                elif search_indexed_files:
+                elif indexed_ids:
                     order, vector = await ranker.rank_with_vector(owner, query, inputs)
                 else:
                     order = await ranker.rank(owner, query, inputs)
@@ -288,22 +372,27 @@ class ContentSearchService:
                     passage = batch[index]
                     by_source.setdefault(passage.document.source_id, passage)
                 if vector is not None:
-                    # Give the optional index lane a deadline before the core
-                    # request expires so it cannot consume the fallback results.
-                    budget = min(_INDEXED_FILE_TIMEOUT, deadline - loop.time() - 0.2)
-                    if budget <= 0:
-                        limited = True
-                    else:
-                        try:
-                            async with asyncio.timeout(budget):
-                                indexed = await self._indexed_file_passages(
-                                    owner, namespace, vector, indexed_file_ids, exclude | by_source.keys(),
-                                    matches_filters, min_score=ranker.min_score,
-                                )
-                            ranked.append(indexed)
-                        except (ContentSearchError, SemanticSearchUnavailableError, TimeoutError, sqlite3.Error, OSError):
-                            limited = True
+                    lookup = self._indexed_chat_passages if profile == "message" else self._indexed_file_passages
+                    indexed_lookups.append((len(ranked), partial(
+                        lookup, owner, namespace, vector, indexed_ids, exclude | by_source.keys(),
+                        matches_filters, min_score=ranker.min_score,
+                    )))
+                    ranked.append([])
                 ranked.append(list(by_source.values()))
+
+            # Finish ranking the local sample first. An optional index lookup's
+            # timeout should leave both profiles' sample results available.
+            for number, (position, lookup) in enumerate(indexed_lookups):
+                remaining = len(indexed_lookups) - number
+                budget = min(_INDEXED_LOOKUP_TIMEOUT, (deadline - loop.time() - 0.2) / remaining)
+                if budget <= 0:
+                    limited = True
+                    break
+                try:
+                    async with asyncio.timeout(budget):
+                        ranked[position] = await lookup()
+                except (ContentSearchError, SemanticSearchUnavailableError, TimeoutError, sqlite3.Error, OSError):
+                    limited = True
 
             if private_required and not self._private_search_current(owner, project_id):
                 raise SemanticSearchUnavailableError("Private related search is unavailable.")

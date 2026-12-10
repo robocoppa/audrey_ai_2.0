@@ -27,6 +27,7 @@ from audrey.auth import require_admin_principal, require_user
 from audrey.chat_projection import ChatProjectionPromoter
 from audrey.config import get_config
 from audrey.content_search import ContentSearchError, ContentSearchIndex
+from audrey.content_search_chat_vectors import IndexedChatSearch
 from audrey.content_search_file_vectors import IndexedFileSearch
 from audrey.content_search_semantic import SemanticSearchRanker
 from audrey.content_search_service import ContentSearchService
@@ -452,6 +453,10 @@ async def lifespan(app: FastAPI):
                 semantic_rankers=semantic_rankers,
                 private_semantic_enabled=(cfg.raw.get("private_processing") or {}).get("enabled") is True,
                 indexed_file_search=IndexedFileSearch(qdrant) if semantic_rankers else None,
+                indexed_chat_search=IndexedChatSearch(
+                    qdrant, semantic_rankers["message"].profile,
+                    cfg.env.chat_archive_collection,
+                ) if archive_enabled and semantic_rankers else None,
             )
         except (ContentSearchError, OSError):
             log.warning("Local content search unavailable; canonical sources remain available")

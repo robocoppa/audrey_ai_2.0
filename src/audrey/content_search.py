@@ -527,6 +527,34 @@ class ContentSearchIndex:
             except sqlite3.Error as exc:
                 raise ContentSearchUnavailableError("Related file metadata is unavailable.") from exc
 
+    async def related_chat_ids(
+        self, owner_id: str, *, project_id: str | None, archived: bool | None,
+        since: date | None, until: date | None, exclude: set[str],
+    ) -> list[str]:
+        """Bound archive lookup to projected ordinary chats in the selected scope."""
+        _identifier(owner_id, "owner")
+        if len(exclude) > MAX_CANDIDATES:
+            raise ContentSearchQueryError("Invalid related search bounds.")
+        filters = _related_filters(owner_id, "message", False, project_id, archived, since, until)
+        return await anyio.to_thread.run_sync(
+            self._related_chat_ids, (*filters, json.dumps(sorted(exclude)), MAX_OWNER_SOURCES),
+        )
+
+    def _related_chat_ids(self, parameters: tuple) -> list[str]:
+        with self._lock:
+            self._check_open()
+            try:
+                rows = self._connection.execute(
+                    "SELECT DISTINCT json_extract(s.target_json, '$.conversation_id') AS conversation_id "  # noqa: S608
+                    f"FROM search_sources s WHERE {_RELATED_SOURCE_SCOPE} "
+                    "AND json_type(s.target_json, '$.conversation_id')='text' "
+                    "ORDER BY conversation_id LIMIT ?",
+                    parameters,
+                ).fetchall()
+                return [row["conversation_id"] for row in rows]
+            except sqlite3.Error as exc:
+                raise ContentSearchUnavailableError("Related chat metadata is unavailable.") from exc
+
     async def list_owners(self) -> list[str]:
         """Internal reconciliation inventory; never an endpoint identity selector."""
         return await anyio.to_thread.run_sync(self._list_owners)

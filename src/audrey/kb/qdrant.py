@@ -75,7 +75,7 @@ class KBHit:
 
 @dataclass(slots=True, frozen=True)
 class SearchScope:
-    """Narrows a search to particular files and/or artifact kinds (phase 40).
+    """Narrows a vector search to its authorized sources.
 
     One object rather than loose keyword arguments, so that "did the lexical
     side get the same filter as the dense side?" is answerable by looking at
@@ -116,6 +116,8 @@ class SearchScope:
     reference_document_ids: list[str] | None = None
     reference_tax_year: int | None = None
     reference_status: str | None = None
+    # Chat archive reads must include both the exact owner and live candidates.
+    conversation_ids: list[str] | None = None
 
     def __post_init__(self) -> None:
         if self.file_ids is not None and not self.file_ids:
@@ -133,6 +135,8 @@ class SearchScope:
             "current", "prior", "bulletins",
         ):
             raise ValueError("Reference catalog must be current, prior or bulletins.")
+        if self.conversation_ids is not None and (not self.conversation_ids or not self.user):
+            raise ValueError("Chat search requires an owner and at least one conversation.")
 
     def is_empty(self) -> bool:
         return (
@@ -146,6 +150,7 @@ class SearchScope:
             and self.reference_document_ids is None
             and self.reference_tax_year is None
             and self.reference_status is None
+            and self.conversation_ids is None
         )
 
 
@@ -184,6 +189,10 @@ def _as_filter(scope: SearchScope | None) -> qmodels.Filter | None:
     if scope.reference_document_ids is not None:
         must.append(qmodels.FieldCondition(
             key="document_id", match=qmodels.MatchAny(any=list(scope.reference_document_ids)),
+        ))
+    if scope.conversation_ids is not None:
+        must.append(qmodels.FieldCondition(
+            key="conversation_id", match=qmodels.MatchAny(any=list(scope.conversation_ids)),
         ))
     return qmodels.Filter(must=must, must_not=must_not)
 
@@ -278,8 +287,8 @@ class QdrantKB:
             name, dim, ", sparse=bm25" if sparse else "",
         )
 
-    def _validate_embedding_sync(self, name: str) -> None:
-        profile = getattr(self, "embedding_profile", None)
+    def _validate_embedding_sync(self, name: str, profile: EmbeddingProfile | None = None) -> None:
+        profile = profile or getattr(self, "embedding_profile", None)
         if profile is None:
             return
         info = self._client.get_collection(name)
@@ -290,9 +299,11 @@ class QdrantKB:
                 or (info.config.metadata or {}).get("audrey_embedding") != profile.metadata["audrey_embedding"]):
             raise ValueError("Text collection embedding identity changed; run the text reindex migration")
 
-    async def validate_text_embedding(self, name: str) -> None:
-        if getattr(self, "embedding_profile", None) is not None:
-            await asyncio.to_thread(self._validate_embedding_sync, name)
+    async def validate_text_embedding(
+        self, name: str, *, profile: EmbeddingProfile | None = None,
+    ) -> None:
+        if profile is not None or getattr(self, "embedding_profile", None) is not None:
+            await asyncio.to_thread(self._validate_embedding_sync, name, profile)
 
     async def has_sparse(self, collection: str) -> bool:
         """Whether `collection` can accept BM25 vectors, cached after first look.
@@ -441,9 +452,9 @@ class QdrantKB:
 
     async def search_text(
         self, vector: list[float], *, top_k: int = 5, collection: str | None = None,
-        scope: SearchScope | None = None,
+        scope: SearchScope | None = None, profile: EmbeddingProfile | None = None,
     ) -> list[KBHit]:
-        await self.validate_text_embedding(collection or self.text_collection)
+        await self.validate_text_embedding(collection or self.text_collection, profile=profile)
         return await self._search(
             vector, collection or self.text_collection, top_k=top_k, scope=scope,
         )

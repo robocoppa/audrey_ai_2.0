@@ -86,8 +86,17 @@ and Review can reopen an Agent's saved deliverables.
   ordinary-file embeddings to find passages across the saved file corpus,
   including paraphrases without shared query words. Tower acceptance is open.
 - [x] **Scanned PDF page navigation.** New OCR results carry physical-page
-  ranges, so exact matches can open the matching page of the retained scan.
-  Tower acceptance is open.
+  ranges. Click a PDF page match once to open the retained scan at that page.
+  The owner confirmed the direct-open check on December 10. The local fixture
+  was removed.
+- [x] **Related matches in older native chats.** Search reuses the existing
+  local archive embeddings for ordinary chats with verifiable saved turns.
+  Related results link to the current canonical message and passage. Local
+  checks passed. Tower verification is open.
+- [x] **Related matches across a Project’s saved knowledge.** Choose Knowledge
+  and one Project to rank passages across its full saved textbox. Results open
+  at the matching passage in the current note. This works in ordinary and
+  Private Projects. Tower verification is open.
 
 ### Deferred follow-up
 
@@ -96,8 +105,8 @@ and Review can reopen an Agent's saved deliverables.
   controlled change remains unverified.
 - **Other Tower checks.** Project file addition, removal and saved text checks,
   Find text, the Agent/Watch header refresh, and multiple-page coverage.
-- **Search coverage.** Full-corpus related matching for saved chats, reports,
-  and Project Knowledge remains a possible follow-up.
+- **Search coverage.** Broader related matching for imported chats, Agent
+  reports and Knowledge across all Projects remains a possible follow-up.
 
 ## Current implementation slice
 
@@ -115,10 +124,16 @@ strongest partial word matches across indexed ordinary sources. Recent sources
 fill the rest and can match by concept alone. On ordinary file searches, the
 same verified Qwen query vector retrieves candidates across the owner's
 existing scoped file index in Qdrant. Search opens a candidate only when its
-text has a unique match in the current canonical file. Older unindexed
-sources can still fall outside the sample. A word match in a long source can
+text has a unique match in the current canonical file. For ordinary chats,
+the verified Nomic query vector searches the existing archive. Chat hits must
+identify a current native turn and contain an exact passage from it. Search
+uses that passage's position in the current message. Older unindexed sources
+can still fall outside the sample. A word match in a long source can
 prioritize its actual passage. Local ranking uses up to 16 passages per
 embedding profile, using Nomic for Chat and Qwen for the other sources.
+With Knowledge and one Project selected, overlapping passages cover the
+8,000-character saved textbox within the same budget. Multiple legacy notes
+share the passage budget and can yield partial results.
 Passages carry canonical character offsets. Search keeps new embeddings in
 memory for the request. The scoped file index is reused as it already exists.
 Exact search covers Private sources and remains available during embedding outages.
@@ -129,9 +144,9 @@ verification, just before sending text, and checks authority again before
 returning results. Searches across all Projects continue to rank ordinary
 passages, with Private content available through exact matching.
 Exact PDF matches use the physical page of the highlighted term. Related
-matches offer the page when their whole passage falls on that page. The source
-reader verifies the locator against the current original before opening the
-existing PDF preview there. Files without verified page ranges retain saved-text
+matches offer the page when their whole passage falls on that page. The page
+action verifies the locator against the current original and opens the PDF
+preview directly. Files without verified page ranges retain saved-text
 navigation. Canonical reads derive embedded-text page ranges directly from the
 original. New OCR jobs record physical page spans as they recognize each page;
 the backend binds the saved spans to the PDF and saved OCR text. Blank pages keep
