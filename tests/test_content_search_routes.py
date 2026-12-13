@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 
 from audrey import content_search
+from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
 from audrey.app_state import repositories as app_repositories
 from audrey.auth import require_principal
@@ -407,6 +408,74 @@ async def test_related_search_ranks_an_older_passage_beyond_the_recent_sources(s
     )
     assert opened.status_code == 200, opened.text
     assert opened.json()["text"].startswith(hit["excerpt"])
+
+
+async def test_related_agent_search_finds_a_passage_between_the_sampled_windows(native_search):
+    search = native_search
+    owner, other_owner = search.owners
+    project = await search.store.projects.create(user_id=owner.user_id, name="Workshop")
+    repository = search.store.agents
+    query = "secure entry"
+    detail = "The brass padlock sits beneath the blue shelf."
+    before = "🌱a" * 2_300
+    report = before + detail + "b" * (18_600 - len(before) - len(detail))
+    companion = "c" * len(report)
+
+    async def save_report(objective, text):
+        async def execute(_task, stage):
+            return text if stage == "review" else "Prepare the saved report."
+
+        task = await repository.create(
+            user_id=owner.user_id, objective=objective, request_id=objective,
+            project_id=project.project_id,
+        )
+        assert await AgentRuntime(repository, execute).run_once()
+        return task["id"]
+
+    task_id = await save_report("Workshop inventory", report)
+    await save_report("Garden inventory", companion)
+
+    async def rank_passages(passages):
+        return [index for index, passage in enumerate(passages) if detail in passage]
+
+    ranker = SearchRanker(rank_passages)
+    search.service.semantic_rankers = {"document": ranker}
+    params = {"q": query, "kind": "agent", "project_id": project.project_id}
+    exact = await search.client.post("/api/search", json=params)
+    assert exact.status_code == 200, exact.text
+    assert not exact.json()["items"] and not ranker.calls
+
+    broad = await search.client.post("/api/search", json={**params, "kind": "all", "mode": "semantic"})
+    assert broad.status_code == 200, broad.text
+    assert broad.json()["semantic_available"] and not broad.json()["items"]
+    [(_, _, broad_passages)] = ranker.calls
+    assert len(broad_passages) == 6
+    assert all(len(passage) <= content_search.EXCERPT_CHARS for passage in broad_passages)
+
+    related = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert related.status_code == 200, related.text
+    body = related.json()
+    assert body["semantic_available"] and body["partial"]
+    assert "Related matches cover only some saved sources and passages." in body["warnings"]
+    [result] = body["items"]
+    assert result["target"]["task_id"] == task_id
+    assert result["match_kind"] == "semantic" and detail in result["excerpt"]
+    assert result["offset"] > 0
+    assert result["excerpt"] == report[result["offset"]:result["offset"] + 600]
+    [_, (ranked_owner, ranked_query, passages)] = ranker.calls
+    assert (ranked_owner, ranked_query) == (owner.user_id, query)
+    assert len(passages) == SEMANTIC_MAX_PASSAGES
+    assert all(len(passage) == 600 for passage in passages)
+    assert passages.count(companion[:600]) == SEMANTIC_MAX_PASSAGES // 2
+
+    link = {key: result[key] for key in ("source_id", "revision", "offset")}
+    opened = await search.client.get("/api/search/source", params=link)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["offset"] == result["offset"]
+    assert opened.json()["text"].startswith(result["excerpt"])
+    search.current[0] = other_owner
+    denied = await search.client.get("/api/search/source", params=link)
+    assert denied.status_code == 404
 
 
 @pytest.mark.parametrize("available", [True, False])

@@ -44,7 +44,7 @@ _INDEXED_CHAT_LIMIT = 4
 _INDEXED_CHAT_READS = 8
 _INDEXED_LOOKUP_TIMEOUT = 3
 _ARCHIVE_MESSAGE_CHARS = 32_000
-_KNOWLEDGE_WINDOW_CHARS = 600
+_EXPANDED_PASSAGE_CHARS = 600
 _KNOWLEDGE_WINDOW_STEP = 500
 
 
@@ -74,9 +74,10 @@ class RelatedPassage:
 
 
 def _passages(
-    document: SearchDocument, preferred_offset: int | None, *, cover_knowledge: bool,
+    document: SearchDocument, preferred_offset: int | None, *,
+    cover_knowledge: bool, expand_report: bool,
 ) -> list[RelatedPassage]:
-    width = _KNOWLEDGE_WINDOW_CHARS if cover_knowledge else EXCERPT_CHARS
+    width = _EXPANDED_PASSAGE_CHARS if cover_knowledge or expand_report else EXCERPT_CHARS
     last = max(0, len(document.text) - width)
     if cover_knowledge:
         # Sixteen overlapping windows can cover the 8,000-character textbox.
@@ -88,7 +89,16 @@ def _passages(
         if cover_knowledge:
             preferred = min(offsets, key=lambda offset: abs(offset - preferred))
         offsets = (preferred, *offsets)
-    return [RelatedPassage(document, offset, width) for offset in dict.fromkeys(offsets)]
+    starts = list(dict.fromkeys(offsets))
+    if expand_report:
+        # Keep the original anchors first, then spread the remaining passages
+        # into the biggest gaps so a long report does not use them all near its start.
+        while len(starts) < SEMANTIC_MAX_PASSAGES:
+            start, end = max(pairwise(sorted(starts)), key=lambda pair: pair[1] - pair[0], default=(0, 0))
+            if end - start <= width:
+                break
+            starts.append((start + end) // 2)
+    return [RelatedPassage(document, offset, width) for offset in starts]
 
 
 def document_hash(document: SearchDocument) -> str:
@@ -342,7 +352,9 @@ class ContentSearchService:
                     if not self.reader.is_current(document):
                         stale = True
                         continue
-                    passages = _passages(document, preferred_offset, cover_knowledge=cover_knowledge)
+                    passages = _passages(
+                        document, preferred_offset, cover_knowledge=cover_knowledge, expand_report=kind == "agent",
+                    )
                     offsets = sorted(passage.offset for passage in passages)
                     limited |= any(end - start > passages[0].length for start, end in pairwise(offsets))
                     windows.append(passages)

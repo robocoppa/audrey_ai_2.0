@@ -97,6 +97,9 @@ and Review can reopen an Agent's saved deliverables.
   and one Project to rank passages across its full saved textbox. Results open
   at the matching passage in the current note. This works in ordinary and
   Private Projects. Tower verification is open.
+- [x] **Related matches within long Agent reports.** Choose Agents to search
+  more of each sampled saved report. The local ranking budget is shared across
+  reports. Results open the ranked passage. Tower verification is open.
 
 ### Deferred follow-up
 
@@ -105,8 +108,9 @@ and Review can reopen an Agent's saved deliverables.
   controlled change remains unverified.
 - **Other Tower checks.** Project file addition, removal and saved text checks,
   Find text, the Agent/Watch header refresh, and multiple-page coverage.
-- **Search coverage.** Broader related matching for imported chats, Agent
-  reports and Knowledge across all Projects remains a possible follow-up.
+- **Search coverage.** Broader related matching for imported chats, and across
+  the full saved collection of Agent reports and Project Knowledge, remains a
+  possible follow-up.
 
 ## Current implementation slice
 
@@ -134,6 +138,9 @@ embedding profile, using Nomic for Chat and Qwen for the other sources.
 With Knowledge and one Project selected, overlapping passages cover the
 8,000-character saved textbox within the same budget. Multiple legacy notes
 share the passage budget and can yield partial results.
+With Agents selected, ranking takes wider passages and fills the largest
+gaps between sampled passages in each report. The same 16-passage budget is
+shared across reports, so long or numerous reports can yield partial results.
 Passages carry canonical character offsets. Search keeps new embeddings in
 memory for the request. The scoped file index is reused as it already exists.
 Exact search covers Private sources and remains available during embedding outages.
