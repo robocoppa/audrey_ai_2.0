@@ -103,6 +103,10 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Related matches in imported chats.** Search uses existing archive
   embeddings when both messages map to the same current owned imported turn.
   Results open the saved chat and its matching message. Tower verification is open.
+- [x] **Related matches across ordinary Projects.** Select Knowledge and All
+  Projects to find passages in older saved notes. A background worker builds a
+  bounded local vector index. Results open the current saved text. Tower
+  verification is open.
 
 ### Deferred follow-up
 
@@ -111,8 +115,8 @@ and Review can reopen an Agent's saved deliverables.
   controlled change remains unverified.
 - **Other Tower checks.** Project file addition, removal and saved text checks,
   Find text, the Agent/Watch header refresh, and multiple-page coverage.
-- **Search coverage.** Broader related matching across the full saved
-  collection of Agent reports and Project Knowledge remains a possible follow-up.
+- **Search coverage.** Broader related matching across the saved collection of
+  Agent reports remains a possible follow-up.
 
 ## Current implementation slice
 
@@ -141,11 +145,15 @@ embedding profile, using Nomic for Chat and Qwen for the other sources.
 With Knowledge and one Project selected, overlapping passages cover the
 8,000-character saved textbox within the same budget. Multiple legacy notes
 share the passage budget and can yield partial results.
+Knowledge searches across All Projects also use a local index of ordinary note
+passages. A background worker embeds current notes in bounded batches. Search
+checks the owner and revision before returning a passage. Backfill and storage
+limits can leave some notes outside the index.
 With Agents selected, ranking takes wider passages and fills the largest
 gaps between sampled passages in each report. The same 16-passage budget is
 shared across reports, so long or numerous reports can yield partial results.
-Passages carry canonical character offsets. Search keeps new embeddings in
-memory for the request. The scoped file index is reused as it already exists.
+Passages carry canonical character offsets. Query embeddings and sampled
+passages stay in memory for the request. Search reuses the scoped file index.
 Exact search covers Private sources and remains available during embedding outages.
 Browser searches send the query in the request body. Selecting a Private
 Project and opting into related matches ranks only its current Private passages.

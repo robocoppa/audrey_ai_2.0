@@ -12,6 +12,7 @@ from audrey.content_search_semantic import (
 )
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
+from audrey.scheduling import current_local_workload
 
 ENDPOINT = "http://ollama:11434"
 SETTINGS = {
@@ -87,6 +88,47 @@ async def test_exported_query_vector_uses_the_same_verified_batch(passages, rank
     assert order == ranks
     assert vector == pytest.approx([0.6, 0.8])
     assert bodies == [["query: plant", *[f"document: {passage}" for passage in passages]]]
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_background_embedding_verifies_model_and_sends_only_current_passages(revoke):
+    authorized = True
+    paths = []
+
+    def handler(request):
+        nonlocal authorized
+        path = request.url.path
+        paths.append(path)
+        assert current_local_workload() == "background"
+        assert current_processing_policy().local_models[SETTINGS["model"]] == SETTINGS["digest"]
+        if path == "/api/tags":
+            return httpx.Response(200, json=_tags())
+        if path == "/api/show":
+            authorized = not revoke
+            return httpx.Response(200, json=_metadata())
+        assert path == "/api/embed" and authorized
+        assert json.loads(request.content) == {
+            "input": ["document: Match this passage", "document: A second passage"],
+            "keep_alive": "24h", "model": SETTINGS["model"], "truncate": False,
+        }
+        return httpx.Response(200, json={"embeddings": [[3, 4], [0, 2]]})
+
+    ranker = _ranker(handler)
+
+    async def embed():
+        return await ranker.embed_passages(
+            "owner", ["Match this passage", "A second passage"], authorize=lambda: authorized,
+        )
+
+    if revoke:
+        with pytest.raises(SemanticSearchUnavailableError):
+            await embed()
+        assert paths == ["/api/tags", "/api/show"]
+    else:
+        assert await embed() == [[0.6, 0.8], [0.0, 1.0]]
+        assert paths == ["/api/tags", "/api/show", "/api/embed", "/api/tags", "/api/show"]
+    assert current_local_workload() == "interactive"
+    assert current_processing_policy() is None
 
 
 @pytest.mark.parametrize("problem", ["remote", "wrong_digest", "redirect", "outage"])
@@ -172,10 +214,13 @@ async def test_excessive_batches_and_cloud_settings_fail_before_transport():
 
     ranker = _ranker(no_request)
     assert await ranker.rank("owner", "search terms", []) == []
+    assert await ranker.embed_passages("owner", [], authorize=lambda: True) == []
     with pytest.raises(SemanticSearchUnavailableError):
         await ranker.rank("owner", "search terms", ["x"] * (SEMANTIC_MAX_PASSAGES + 1))
     with pytest.raises(SemanticSearchUnavailableError):
         await ranker.rank("owner", "search terms", ["x" * (SEMANTIC_PASSAGE_CHARS + 1)])
+    with pytest.raises(SemanticSearchUnavailableError):
+        await ranker.embed_passages("owner", ["x"] * (SEMANTIC_MAX_PASSAGES + 1), authorize=lambda: True)
     with pytest.raises(ProcessingPolicyError):
         _ranker(no_request, settings={**SETTINGS, "model": "relay:cloud"})
 

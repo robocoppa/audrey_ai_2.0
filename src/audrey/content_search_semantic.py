@@ -1,4 +1,4 @@
-"""Transient ranking for already-authorized personal search passages."""
+"""Verified local embeddings and ranking for personal search passages."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from audrey.content_search import MAX_QUERY_CHARS
 from audrey.embedding_profile import profile_from_mapping
 from audrey.models.ollama import OllamaClient, OllamaError
 from audrey.processing_policy import ProcessingPolicy, ProcessingPolicyError, processing_scope
+from audrey.scheduling import local_workload
 
 if TYPE_CHECKING:
     import httpx
@@ -26,6 +27,13 @@ _MAX_TIMEOUT_SECONDS = 12.0
 
 class SemanticSearchUnavailableError(RuntimeError):
     """Ranking could not run safely within its input or local processing limits."""
+
+
+def _validate_passages(passages: Sequence[str]) -> None:
+    if len(passages) > SEMANTIC_MAX_PASSAGES or any(
+        not 0 < len(passage) <= SEMANTIC_PASSAGE_CHARS for passage in passages
+    ):
+        raise SemanticSearchUnavailableError("Semantic search inputs exceed the configured bounds.")
 
 
 class SemanticSearchRanker:
@@ -79,14 +87,32 @@ class SemanticSearchRanker:
         authorize: Callable[[], bool] | None = None,
     ) -> tuple[list[int], list[float]]:
         """Return the ranks and normalized query vector from one verified batch."""
-        if (
-            len(passages) > SEMANTIC_MAX_PASSAGES
-            or not 0 < len(query) <= MAX_QUERY_CHARS
-            or not query.strip()
-            or any(not 0 < len(passage) <= SEMANTIC_PASSAGE_CHARS for passage in passages)
-        ):
+        if not 0 < len(query) <= MAX_QUERY_CHARS or not query.strip():
             raise SemanticSearchUnavailableError("Semantic search inputs exceed the configured bounds.")
+        _validate_passages(passages)
         batch = [self.profile.query(query), *(self.profile.document(text) for text in passages)]
+        query_vector, *document_vectors = await self._embed_batch(owner_id, batch, authorize=authorize)
+        scores = [
+            math.fsum(a * b for a, b in zip(query_vector, vector, strict=True))
+            for vector in document_vectors
+        ]
+        passing = (index for index, score in enumerate(scores) if score >= self.min_score)
+        return sorted(passing, key=scores.__getitem__, reverse=True), query_vector
+
+    async def embed_passages(
+        self, owner_id: str, passages: Sequence[str], *, authorize: Callable[[], bool],
+    ) -> list[list[float]]:
+        """Embed one document-only batch under background GPU admission."""
+        if not passages:
+            return []
+        _validate_passages(passages)
+        batch = [self.profile.document(text) for text in passages]
+        with local_workload("background"):
+            return await self._embed_batch(owner_id, batch, authorize=authorize)
+
+    async def _embed_batch(
+        self, owner_id: str, batch: list[str], *, authorize: Callable[[], bool] | None,
+    ) -> list[list[float]]:
         model = self.profile.model
         try:
             # Include admission, transport and both metadata checks in the same deadline.
@@ -105,13 +131,6 @@ class SemanticSearchRanker:
                         self.policy.assert_local_model_metadata(
                             model, installed_models=await ollama.tags(), metadata=await ollama.show(model),
                         )
-                query_vector, *document_vectors = self.profile.normalize_vectors(vectors, len(batch))
+                return self.profile.normalize_vectors(vectors, len(batch))
         except (OllamaError, ProcessingPolicyError, TimeoutError, ValueError, OverflowError):
             raise SemanticSearchUnavailableError("The local semantic search model is unavailable.") from None
-
-        scores = [
-            math.fsum(a * b for a, b in zip(query_vector, vector, strict=True))
-            for vector in document_vectors
-        ]
-        passing = (index for index, score in enumerate(scores) if score >= self.min_score)
-        return sorted(passing, key=scores.__getitem__, reverse=True), query_vector

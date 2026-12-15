@@ -938,6 +938,173 @@ async def test_related_search_covers_the_selected_projects_saved_knowledge(nativ
     assert denied.status_code == 404
 
 
+@pytest.mark.parametrize("edited_during_search", [False, True])
+async def test_indexed_knowledge_reaches_an_older_project_and_checks_the_current_note(
+    native_search, edited_during_search,
+):
+    search = native_search
+    owner, other_owner = search.owners
+    knowledge = search.store.knowledge
+    query = "precision instrument storage"
+    detail = "The brass calipers are behind the green vice."
+    note = "🌱 " * 275 + detail + " A cedar crate collects offcuts." * 30
+    recent = "The seed trays arrive on Monday."
+    private = "The workshop alarm belongs to the custodian."
+    identity = "a" * 64
+
+    async def save_note(principal, project, text):
+        previous = await knowledge.get_text(user_id=principal.user_id, project_id=project.project_id)
+        _, [entry_id] = await knowledge.save_text(
+            user_id=principal.user_id, project_id=project.project_id, text=text,
+            expected_revision=previous["revision"],
+        )
+        document = await search.service.reader.resolve(
+            principal.user_id, principal.storage_namespace, f"knowledge:{entry_id}",
+        )
+        assert document is not None
+        await search.index.replace_source(document)
+        return document
+
+    workshop = await search.store.projects.create(user_id=owner.user_id, name="Workshop")
+    old_note = await save_note(owner, workshop, note)
+    assert await search.index.replace_knowledge_vectors(old_note, identity, [(500, 600, [1.0, 0.0])])
+    for ordinal in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE + 1):
+        project = await search.store.projects.create(user_id=owner.user_id, name=f"Garden {ordinal + 1}")
+        await save_note(owner, project, f"{recent} Batch {ordinal + 1}.")
+    private_project = await search.store.projects.create(
+        user_id=owner.user_id, name="Private details", private_required=True,
+    )
+    private_note = await save_note(owner, private_project, private)
+    assert not await search.index.replace_knowledge_vectors(
+        private_note, identity, [(0, len(private), [1.0, 0.0])],
+    )
+    foreign_project = await search.store.projects.create(user_id=other_owner.user_id, name="Other workshop")
+    foreign_note = await save_note(other_owner, foreign_project, "The micrometer is on the shelf.")
+    assert await search.index.replace_knowledge_vectors(
+        foreign_note, identity, [(0, len(foreign_note.text), [1.0, 0.0])],
+    )
+
+    class KnowledgeRanker(SearchRanker):
+        profile = SimpleNamespace(identity=identity, dimensions=2)
+        min_score = 0.53
+
+        async def rank_with_vector(self, owner_id, query, passages, *, authorize=None):
+            await self.rank(owner_id, query, passages, authorize=authorize)
+            if edited_during_search:
+                version = await knowledge.get_text(user_id=owner.user_id, project_id=workshop.project_id)
+                await knowledge.save_text(
+                    user_id=owner.user_id, project_id=workshop.project_id,
+                    text="The workshop inventory has been cleared.", expected_revision=version["revision"],
+                )
+            return [], [1.0, 0.0]
+
+    ranker = KnowledgeRanker()
+    search.service.semantic_rankers = {"document": ranker}
+    search.service.knowledge_ranker = ranker
+    params = {"q": query, "kind": "knowledge"}
+    exact = await search.client.post("/api/search", json=params)
+    assert exact.status_code == 200 and not exact.json()["items"]
+    assert not ranker.calls
+
+    related = await search.client.post("/api/search", json={**params, "mode": "semantic"})
+    assert related.status_code == 200, related.text
+    assert related.json()["semantic_available"]
+    [(ranked_owner, ranked_query, passages)] = ranker.calls
+    assert (ranked_owner, ranked_query) == (owner.user_id, query)
+    assert len(passages) == content_search.MAX_RELATED_SOURCES_PER_PROFILE
+    assert all(passage.startswith(recent) for passage in passages)
+    link = {"source_id": old_note.source_id, "revision": str(old_note.revision), "offset": 500}
+    if edited_during_search:
+        assert not related.json()["items"]
+        stale = await search.client.get("/api/search/source", params=link)
+        assert stale.status_code == 409
+        return
+
+    [result] = related.json()["items"]
+    assert result["match_kind"] == "semantic" and not result["private_required"]
+    assert result["source_id"] == old_note.source_id
+    assert result["target"]["project_id"] == workshop.project_id
+    assert result["offset"] == 500 and result["excerpt"] == note[500:1_100]
+    assert detail in result["excerpt"]
+    opened = await search.client.get("/api/search/source", params=link)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["offset"] == result["offset"]
+    assert opened.json()["text"].startswith(result["excerpt"])
+    search.current[0] = other_owner
+    denied = await search.client.get("/api/search/source", params=link)
+    assert denied.status_code == 404
+
+
+async def test_background_knowledge_index_cannot_publish_a_late_embedding_after_purge(
+    native_search, monkeypatch,
+):
+    search = native_search
+    service = search.service
+    owner = search.owners[0]
+    identity = "b" * 64
+    texts = [f"The river pebble is in cabinet {ordinal}." for ordinal in (1, 2)]
+    for ordinal, note in enumerate(texts, start=1):
+        project = await search.store.projects.create(user_id=owner.user_id, name=f"Room {ordinal}")
+        version = await search.store.knowledge.get_text(user_id=owner.user_id, project_id=project.project_id)
+        await search.store.knowledge.save_text(
+            user_id=owner.user_id, project_id=project.project_id, text=note,
+            expected_revision=version["revision"],
+        )
+
+    entered, release, finished = (asyncio.Event() for _ in range(3))
+    embedded, write_attempts = [], []
+
+    async def embed(owner_id, passages, *, authorize):
+        assert asyncio.current_task() is service._knowledge_task
+        assert owner_id == owner.user_id and authorize()
+        embedded.extend(passages)
+        if len(embedded) == 2:
+            entered.set()
+            await release.wait()
+            assert not authorize()
+        return [[1.0, 0.0] for _ in passages]
+
+    original_embed_note = service._index_knowledge_note
+
+    async def observe_indexing(*args):
+        await original_embed_note(*args)
+        if entered.is_set():
+            finished.set()
+
+    original_publish = search.index.replace_knowledge_vectors
+
+    async def observe_publish(document, profile, windows):
+        write_attempts.append(document.source_id)
+        return await original_publish(document, profile, windows)
+
+    monkeypatch.setattr(service, "_index_knowledge_note", observe_indexing)
+    monkeypatch.setattr(search.index, "replace_knowledge_vectors", observe_publish)
+    service.knowledge_ranker = SimpleNamespace(
+        profile=SimpleNamespace(identity=identity, dimensions=2), embed_passages=embed,
+    )
+    scope = dict(project_id=None, archived=None, since=None, until=None, exclude=set(), min_score=0.53)
+
+    await service.start()
+    try:
+        async with asyncio.timeout(5):
+            exact = await search.client.post("/api/search", json={"q": "river pebble", "kind": "knowledge"})
+            assert exact.status_code == 200 and len(exact.json()["items"]) == 2
+            await entered.wait()
+            assert sorted(embedded) == texts
+            [persisted] = await search.index.related_knowledge_vectors(owner.user_id, identity, [1.0, 0.0], **scope)
+            assert write_attempts == [persisted[0]]
+
+            await search.store.purge_local_user_data(user_id=owner.user_id)
+            await service.purge_owner(owner.user_id)
+            release.set()
+            await finished.wait()
+            assert write_attempts == [persisted[0]]
+            assert await search.index.list_sources(owner.user_id) == []
+            assert await search.index.related_knowledge_vectors(owner.user_id, identity, [1.0, 0.0], **scope) == []
+    finally:
+        await service.stop()
+
+
 async def test_private_project_related_search_uses_only_the_selected_owned_scope(search):
     owner, other = search.owners
     private, unrelated = [

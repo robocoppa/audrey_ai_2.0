@@ -6,6 +6,7 @@ import hashlib
 import sqlite3
 import stat
 from dataclasses import replace
+from datetime import date
 
 import pytest
 
@@ -237,15 +238,145 @@ async def test_list_sources_is_bounded_metadata_and_retains_revision_type(index)
     assert "body_hash" in metadata
 
 
+_KNOWLEDGE_PROFILE = "a" * 64
+
+
+def knowledge_document(**changes):
+    return document(**{
+        "source_id": "knowledge:one", "kind": "knowledge", "project_id": "project-one",
+        "text": "🌳 a pear tree beside the sign", **changes,
+    })
+
+
+async def knowledge_matches(index, *, profile=_KNOWLEDGE_PROFILE, owner_id="alice", **filters):
+    return await index.related_knowledge_vectors(owner_id, profile, [1.0, 0.0], **{
+        "project_id": None, "archived": None, "since": None, "until": None, "exclude": set(),
+        "min_score": 0.5, **filters,
+    })
+
+
+async def test_knowledge_vectors_rank_owned_projects_in_one_embedding_profile(index):
+    first = knowledge_document()
+    older = knowledge_document(source_id="knowledge:earlier", project_id="project-two",
+                               updated_at="2026-10-01T00:00:00Z")
+    private = knowledge_document(source_id="knowledge:private", private_required=True)
+    other = knowledge_document(owner_id="bob")
+    for source in (first, older, private, other):
+        await index.replace_source(source)
+
+    pending = await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE)
+    assert pending["source_id"] == older.source_id and "text" not in pending
+    assert await index.replace_knowledge_vectors(first, _KNOWLEDGE_PROFILE, [
+        (0, 3, [1.0, 1.0]), (4, 7, [2.0, 0.0]),
+    ])
+    assert await index.replace_knowledge_vectors(older, _KNOWLEDGE_PROFILE, [(2, 5, [2.0, 1.0])])
+    assert await index.replace_knowledge_vectors(other, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
+    assert not await index.replace_knowledge_vectors(private, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
+    assert await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
+    assert await knowledge_matches(index) == [(first.source_id, "1", 4, 7), (older.source_id, "1", 2, 5)]
+    assert await knowledge_matches(index, owner_id="bob") == [(other.source_id, "1", 0, 3)]
+    assert await knowledge_matches(index, project_id=older.project_id) == [(older.source_id, "1", 2, 5)]
+    assert await knowledge_matches(index, since=date(2026, 10, 10)) == [(first.source_id, "1", 4, 7)]
+    assert await knowledge_matches(index, exclude={first.source_id}) == [(older.source_id, "1", 2, 5)]
+    assert await knowledge_matches(index, profile="b" * 64) == []
+
+
+async def test_knowledge_vectors_require_current_projection_and_are_removed_with_owner(index):
+    source = knowledge_document()
+    await index.replace_source(source)
+    vectors = [(0, 3, [1.0, 0.0])]
+    assert await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, vectors)
+    with pytest.raises(ContentSearchQueryError):
+        await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, float("nan")])])
+    assert await knowledge_matches(index) == [(source.source_id, "1", 0, 3)]
+
+    updated = replace(source, text="Updated text with the same revision")
+    await index.replace_source(updated)
+    assert not await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, vectors)
+    assert await knowledge_matches(index) == []
+    assert await index.replace_knowledge_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
+    await index.remove_owner("alice")
+    assert not await index.replace_knowledge_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
+    assert await knowledge_matches(index) == []
+
+
+async def test_full_knowledge_vector_allowance_preserves_existing_projection(index, monkeypatch):
+    original = knowledge_document()
+    pending = knowledge_document(source_id="knowledge:pending")
+    await index.replace_source(original)
+    await index.replace_source(pending)
+    vectors = [(0, 3, [1.0, 0.0])]
+    assert await index.replace_knowledge_vectors(original, _KNOWLEDGE_PROFILE, vectors)
+    byte_cost = index._connection.execute("SELECT byte_cost FROM search_knowledge_vectors").fetchone()[0]
+    monkeypatch.setattr(content_search, "_MAX_OWNER_KNOWLEDGE_VECTOR_BYTES", byte_cost)
+    assert await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
+    assert not await index.replace_knowledge_vectors(pending, _KNOWLEDGE_PROFILE, vectors)
+    new_profile = "b" * 64
+    assert (await index.knowledge_to_embed("alice", new_profile))["source_id"] == original.source_id
+    assert not await index.replace_knowledge_vectors(original, new_profile, [*vectors, (4, 7, [1.0, 0.0])])
+    assert await knowledge_matches(index) == [(original.source_id, "1", 0, 3)]
+    assert await index.replace_knowledge_vectors(original, new_profile, vectors)
+    assert await knowledge_matches(index) == []
+    assert await knowledge_matches(index, profile=new_profile) == [(original.source_id, "1", 0, 3)]
+
+
+async def test_exact_index_reclaims_knowledge_vectors_when_database_pages_are_full(index):
+    source = knowledge_document(text="garden " * 500)
+    await index.replace_source(source)
+    vector = [1.0] + [0.0] * 8191
+    assert await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, [
+        (offset, 100, vector) for offset in range(0, 1600, 100)
+    ])
+    page_count = index._connection.execute("PRAGMA page_count").fetchone()[0]
+    index._connection.execute(f"PRAGMA max_page_count={page_count}")
+
+    await index.replace_source(document(text="crusades " + "longer " * 5000))
+
+    assert [item["source_id"] for item in await index.search("alice", "crusades")] == ["message:one"]
+    assert index._connection.execute("SELECT COUNT(*) FROM search_knowledge_vectors").fetchone()[0] == 0
+
+
+async def test_existing_full_database_keeps_exact_search_without_optional_table(tmp_path, monkeypatch):
+    path = tmp_path / "content.sqlite"
+    original = ContentSearchIndex(path)
+    await original.replace_source(document())
+    original._connection.execute("DROP TABLE search_knowledge_vectors")
+    original.close()
+
+    class FullConnection(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if "CREATE TABLE IF NOT EXISTS search_knowledge_vectors" in sql:
+                error = sqlite3.OperationalError("database or disk is full")
+                error.sqlite_errorcode = sqlite3.SQLITE_FULL
+                raise error
+            return super().execute(sql, parameters)
+
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: connect(*args, **kwargs, factory=FullConnection))
+    reopened = ContentSearchIndex(path)
+    try:
+        assert len(await reopened.search("alice", "crusades")) == 1
+        assert await reopened.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
+        assert await knowledge_matches(reopened) == []
+    finally:
+        reopened.close()
+
+
 async def test_reopen_preserves_index_and_external_content_deletes(tmp_path):
     path = tmp_path / "content.sqlite"
     first = ContentSearchIndex(path)
     await first.replace_source(document())
+    note = knowledge_document()
+    await first.replace_source(note)
+    assert await first.replace_knowledge_vectors(note, _KNOWLEDGE_PROFILE, [(4, 7, [1.0, 0.0])])
     first.close()
     second = ContentSearchIndex(path)
     assert len(await second.search("alice", "crusades")) == 1
+    assert await knowledge_matches(second) == [(note.source_id, "1", 4, 7)]
     await second.remove_source("alice", "message:one")
     assert await second.search("alice", "crusades") == []
+    await second.remove_source("alice", note.source_id)
+    assert await knowledge_matches(second) == []
     second.close()
 
 

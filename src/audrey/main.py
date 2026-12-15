@@ -457,6 +457,7 @@ async def lifespan(app: FastAPI):
                     qdrant, semantic_rankers["message"].profile,
                     cfg.env.chat_archive_collection,
                 ) if archive_enabled and semantic_rankers else None,
+                knowledge_ranker=semantic_rankers.get("document"),
             )
         except (ContentSearchError, OSError):
             log.warning("Local content search unavailable; canonical sources remain available")
