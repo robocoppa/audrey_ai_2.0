@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import stat
 import threading
@@ -19,6 +20,7 @@ from typing import Literal
 
 import anyio
 
+from audrey.app_state.history_import import ARCHIVE_IMPORT_SOURCE, normalize_archive_timestamp
 from audrey.app_state.titles import fallback_conversation_title
 from audrey.canonical_db_sources import database_source_rows
 from audrey.canonical_db_sources import source_digest as _digest
@@ -227,11 +229,35 @@ class ContentSourceReader:
     def _owner(self, owner_id: str, namespace: str) -> bool:
         return self.store._conn.execute(_OWNER_SQL, (owner_id, namespace)).fetchone() is not None
 
+    async def archive_chat_ids(
+        self, owner_id: str, namespace: str, conversation_ids: list[str],
+    ) -> list[str]:
+        """Include both archive and native IDs for eligible conversations."""
+        return await anyio.to_thread.run_sync(
+            self._archive_chat_ids, owner_id, namespace, conversation_ids,
+        )
+
+    def _archive_chat_ids(self, owner_id: str, namespace: str, conversation_ids: list[str]) -> list[str]:
+        with self.store._lock:
+            if not self._owner(owner_id, namespace):
+                return []
+            rows = self.store._conn.execute(
+                """
+                SELECT c.conversation_id, i.source_conversation_id
+                FROM json_each(?) AS scoped JOIN app_conversations c ON c.conversation_id=scoped.value
+                LEFT JOIN app_history_import_conversations i
+                  ON i.conversation_id=c.conversation_id AND i.user_id=c.user_id AND i.source=?
+                WHERE c.user_id=? AND c.private_required=0
+                """,
+                (json.dumps(conversation_ids), ARCHIVE_IMPORT_SOURCE, owner_id),
+            ).fetchall()
+            return list(dict.fromkeys(value for row in rows for value in row if value))
+
     async def resolve_archive_chat(
         self, owner_id: str, namespace: str, conversation_id: str, created_at: str,
         message_ids: tuple[str, str],
     ) -> tuple[SearchDocument, SearchDocument] | None:
-        """Prove an archive identity against both current messages in a native turn."""
+        """Prove an archive identity against the current saved turn."""
         return await anyio.to_thread.run_sync(
             self._archive_chat, owner_id, namespace, conversation_id, created_at, message_ids,
         )
@@ -265,22 +291,60 @@ class ContentSourceReader:
                 )
                 if expected != message_ids:
                     continue
-                documents: list[SearchDocument] = []
-                for role in ("user", "assistant"):
-                    native_id = receipt[f"{role}_message_id"]
-                    if native_id is None:
-                        return None
-                    rows = database_source_rows(
-                        self.store._conn, owner_id=owner_id, kind="message", source_id=native_id,
-                    )
-                    if not rows or rows[0]["role"] != role or rows[0]["conversation_id"] != conversation_id:
-                        return None
-                    document = self._document(owner_id, namespace, "message", rows[0])
-                    if document is None:
-                        return None
-                    documents.append(document)
-                return documents[0], documents[1]
+                return self._archive_message_pair(
+                    owner_id, namespace, conversation_id,
+                    (receipt["user_message_id"], receipt["assistant_message_id"]),
+                )
+            return self._imported_archive_chat(owner_id, namespace, conversation_id, created_at, message_ids)
+
+    def _imported_archive_chat(
+        self, owner_id: str, namespace: str, conversation_id: str, created_at: str,
+        message_ids: tuple[str, str],
+    ) -> tuple[SearchDocument, SearchDocument] | None:
+        try:
+            stamp = normalize_archive_timestamp(created_at)
+        except (ValueError, OverflowError):
             return None
+        # Import records survive deletion of the conversation. Require live
+        # messages in the mapped ordinary conversation before reading any text.
+        rows = self.store._conn.execute(
+            """
+            SELECT c.conversation_id, m.message_id, m.sequence_no
+            FROM app_history_import_conversations i
+            JOIN app_conversations c ON c.conversation_id=i.conversation_id AND c.user_id=i.user_id
+            JOIN app_history_import_messages a
+              ON a.user_id=i.user_id AND a.source=i.source AND a.source_conversation_id=i.source_conversation_id
+            JOIN app_messages m
+              ON m.message_id=a.message_id AND m.user_id=c.user_id AND m.conversation_id=c.conversation_id
+             AND m.role=a.role AND m.created_at=a.source_created_at AND m.run_id IS NULL
+            WHERE i.user_id=? AND i.source=? AND i.source_conversation_id=? AND c.private_required=0
+              AND a.source_created_at=?
+              AND ((a.source_message_id=? AND a.role='user') OR (a.source_message_id=? AND a.role='assistant'))
+            ORDER BY a.role DESC
+            """,
+            (owner_id, ARCHIVE_IMPORT_SOURCE, conversation_id, stamp, *message_ids),
+        ).fetchall()
+        if len(rows) != 2 or rows[0]["sequence_no"] >= rows[1]["sequence_no"]:
+            return None
+        return self._archive_message_pair(
+            owner_id, namespace, rows[0]["conversation_id"], (rows[0]["message_id"], rows[1]["message_id"]),
+        )
+
+    def _archive_message_pair(
+        self, owner_id: str, namespace: str, conversation_id: str, message_ids: tuple[str | None, str | None],
+    ) -> tuple[SearchDocument, SearchDocument] | None:
+        documents = []
+        for role, native_id in zip(("user", "assistant"), message_ids, strict=True):
+            if native_id is None:
+                return None
+            rows = database_source_rows(self.store._conn, owner_id=owner_id, kind="message", source_id=native_id)
+            if not rows or rows[0]["role"] != role or rows[0]["conversation_id"] != conversation_id:
+                return None
+            document = self._document(owner_id, namespace, "message", rows[0])
+            if document is None:
+                return None
+            documents.append(document)
+        return documents[0], documents[1]
 
     def _rows(
         self,

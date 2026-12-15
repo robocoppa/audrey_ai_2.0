@@ -147,24 +147,38 @@ chmod 600 /Users/hermes1/.hermes/.env
 
 ## 6. Point the agent at Audrey
 
-Per-account `~/.hermes/config.yaml`, same shape as the laptop install — the
-provider `base_url` is what crosses the wire to Audrey, which fronts Ollama on
-the Unraid box:
+For a bot already using Audrey, select `audrey_passthrough/qwen4:latest` from
+the Audrey provider in the `/model` picker. Audrey sends the request and tool
+definitions to local `qwen4:latest` and returns structured tool calls to Hermes.
+
+For a new bot connecting to Audrey, add these settings to its
+`~/.hermes/config.yaml`.
 
 ```yaml
+model:
+  provider: "custom:audrey"
+  default: "audrey_passthrough/qwen4:latest"
+
 providers:
   audrey:
-    base_url: http://192.168.1.11:8000/v1
-    api_mode: openai-completions
+    api: http://192.168.1.11:8000/v1
+    transport: chat_completions
+    key_env: AUDREY_API_KEY
     request_timeout_seconds: 600
 
 streaming:
   enabled: false
 ```
 
-Keep `streaming.enabled: false` — see the 2026-05-29 resolution in
-`hermes-reference.md`. Per-agent secrets (bot token, provider keys) go in that
-account's `~/.hermes/.env` at mode 600.
+Set `AUDREY_API_KEY` to that bot account's Audrey personal access token with
+`compat:full` in its `~/.hermes/.env`. Keep per-agent secrets in that file at
+mode 600 and use the documented `streaming.enabled: false` setting.
+[Hermes custom providers](https://hermesagent.com/docs/integrations/providers#named-custom-providers)
+
+To check the connection, ask the bot `What is 23 × 17? Reply with just the number.`
+The bot should return `391`. To use Qwen 4 for new sessions, add `--global` to
+`/model custom:audrey:audrey_passthrough/qwen4:latest`.
+[Hermes model switching](https://hermesagent.com/docs/reference/cli-commands#model-slash-command-mid-session)
 
 **MCP servers do not collide between agents.** The `bot-tools` server is a
 remote HTTP endpoint (`http://192.168.1.11:9110/mcp`), so nothing binds a local

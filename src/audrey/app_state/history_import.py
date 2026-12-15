@@ -22,12 +22,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from audrey.app_state.titles import fallback_conversation_title
 
-_SOURCE = "audrey_archive_v1"
+ARCHIVE_IMPORT_SOURCE = "audrey_archive_v1"
 _MAX_EXPORT_BYTES = 100 * 1024 * 1024
 
 
 class HistoryImportError(ValueError):
     """The export, target account, or existing provenance is unsafe to import."""
+
+
+def normalize_archive_timestamp(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("archive timestamp is not ISO 8601") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("archive timestamp must include a timezone")
+    return parsed.astimezone(dt.UTC).isoformat(timespec="microseconds")
 
 
 class ArchiveMessage(BaseModel):
@@ -54,15 +66,7 @@ class ArchiveMessage(BaseModel):
     )
     @classmethod
     def validate_timestamp(cls, value: str) -> str:
-        if not value:
-            return ""
-        try:
-            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise ValueError("archive timestamp is not ISO 8601") from exc
-        if parsed.tzinfo is None:
-            raise ValueError("archive timestamp must include a timezone")
-        return parsed.astimezone(dt.UTC).isoformat(timespec="microseconds")
+        return normalize_archive_timestamp(value)
 
 
 class ArchiveExport(BaseModel):
@@ -77,7 +81,7 @@ class ArchiveExport(BaseModel):
     @field_validator("exported_at")
     @classmethod
     def validate_exported_at(cls, value: str) -> str:
-        return ArchiveMessage.validate_timestamp(value)
+        return normalize_archive_timestamp(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +263,7 @@ class HistoryImportRepository:
             mapped = self._conn.execute(
                 "SELECT conversation_id FROM app_history_import_conversations "
                 "WHERE user_id = ? AND source = ? AND source_conversation_id = ?",
-                (user_id, _SOURCE, source_id),
+                (user_id, ARCHIVE_IMPORT_SOURCE, source_id),
             ).fetchone()
             if mapped is not None:
                 target_id = str(mapped["conversation_id"])
@@ -286,7 +290,7 @@ class HistoryImportRepository:
                     "SELECT source_conversation_id, content_sha256 "
                     "FROM app_history_import_messages "
                     "WHERE user_id = ? AND source = ? AND source_message_id = ?",
-                    (user_id, _SOURCE, item.message_id),
+                    (user_id, ARCHIVE_IMPORT_SOURCE, item.message_id),
                 ).fetchone()
                 if has_provenance else None
             )
@@ -315,7 +319,7 @@ class HistoryImportRepository:
                 "SELECT MAX(source_created_at) AS latest "
                 "FROM app_history_import_messages "
                 "WHERE user_id = ? AND source = ? AND source_conversation_id = ?",
-                (user_id, _SOURCE, source_id),
+                (user_id, ARCHIVE_IMPORT_SOURCE, source_id),
             ).fetchone()["latest"]
             if latest and new[0].created_at < latest:
                 raise HistoryImportError(
@@ -350,7 +354,7 @@ class HistoryImportRepository:
             "INSERT INTO app_history_import_conversations "
             "(user_id, source, source_conversation_id, conversation_id, imported_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (user_id, _SOURCE, source_id, target_id, now),
+            (user_id, ARCHIVE_IMPORT_SOURCE, source_id, target_id, now),
         )
 
     def _append_messages(
@@ -388,7 +392,7 @@ class HistoryImportRepository:
                 "virtual_model, concrete_model, prompt_tokens, completion_tokens, "
                 "imported_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    user_id, _SOURCE, item.message_id, source_id, message_id,
+                    user_id, ARCHIVE_IMPORT_SOURCE, item.message_id, source_id, message_id,
                     _content_hash(item), item.role, item.created_at, int(item.partial),
                     item.virtual_model, item.concrete_model,
                     item.prompt_tokens, item.completion_tokens, now,
@@ -406,6 +410,6 @@ class HistoryImportRepository:
 
 
 __all__ = [
-    "ArchiveExport", "ArchiveMessage", "HistoryImportError",
-    "HistoryImportRepository", "ImportSummary", "load_archive_export",
+    "ARCHIVE_IMPORT_SOURCE", "ArchiveExport", "ArchiveMessage", "HistoryImportError",
+    "HistoryImportRepository", "ImportSummary", "load_archive_export", "normalize_archive_timestamp",
 ]

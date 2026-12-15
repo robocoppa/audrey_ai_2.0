@@ -100,6 +100,9 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Related matches within long Agent reports.** Choose Agents to search
   more of each sampled saved report. The local ranking budget is shared across
   reports. Results open the ranked passage. Tower verification is open.
+- [x] **Related matches in imported chats.** Search uses existing archive
+  embeddings when both messages map to the same current owned imported turn.
+  Results open the saved chat and its matching message. Tower verification is open.
 
 ### Deferred follow-up
 
@@ -108,9 +111,8 @@ and Review can reopen an Agent's saved deliverables.
   controlled change remains unverified.
 - **Other Tower checks.** Project file addition, removal and saved text checks,
   Find text, the Agent/Watch header refresh, and multiple-page coverage.
-- **Search coverage.** Broader related matching for imported chats, and across
-  the full saved collection of Agent reports and Project Knowledge, remains a
-  possible follow-up.
+- **Search coverage.** Broader related matching across the full saved
+  collection of Agent reports and Project Knowledge remains a possible follow-up.
 
 ## Current implementation slice
 
@@ -130,8 +132,9 @@ same verified Qwen query vector retrieves candidates across the owner's
 existing scoped file index in Qdrant. Search opens a candidate only when its
 text has a unique match in the current canonical file. For ordinary chats,
 the verified Nomic query vector searches the existing archive. Chat hits must
-identify a current native turn and contain an exact passage from it. Search
-uses that passage's position in the current message. Older unindexed sources
+identify a current native or imported turn and contain an exact passage from
+it. Imported turns use the saved message mappings and matching archive timestamps.
+Search uses that passage's position in the current message. Older unindexed sources
 can still fall outside the sample. A word match in a long source can
 prioritize its actual passage. Local ranking uses up to 16 passages per
 embedding profile, using Nomic for Chat and Qwen for the other sources.

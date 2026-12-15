@@ -231,14 +231,18 @@ class ContentSearchService:
     ) -> list[RelatedPassage]:
         if self.indexed_chat_search is None:
             return []
+        archive_ids = await self.reader.archive_chat_ids(owner, namespace, conversation_ids)
+        if not archive_ids:
+            return []
         hits = await self.indexed_chat_search.lookup(
-            namespace, vector, conversation_ids, min_score=min_score,
+            namespace, vector, archive_ids, min_score=min_score,
         )
-        allowed = set(conversation_ids)
+        allowed_archive = set(archive_ids)
+        allowed_conversations = set(conversation_ids)
         resolved: dict[tuple, tuple[SearchDocument, SearchDocument] | None] = {}
         matches: dict[str, RelatedPassage] = {}
         for hit in hits:
-            if hit.conversation_id not in allowed:
+            if hit.conversation_id not in allowed_archive:
                 continue
             key = (hit.conversation_id, hit.created_at, hit.message_ids)
             if key not in resolved:
@@ -267,6 +271,7 @@ class ContentSearchService:
                 overlap = min(end, base + length) - (base + offset)
                 if (
                     overlap > 0 and document.source_id not in exclude and document.source_id not in matches
+                    and document.target["conversation_id"] in allowed_conversations
                     and not document.private_required and matches_filters(document)
                     and self.reader.is_current(document) and document.text[offset:offset + overlap].strip()
                 ):

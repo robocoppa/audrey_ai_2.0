@@ -16,6 +16,7 @@ from audrey import content_search
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
 from audrey.app_state import repositories as app_repositories
+from audrey.app_state.history_import import ArchiveExport
 from audrey.auth import require_principal
 from audrey.content_search import ContentSearchError, ContentSearchIndex, SearchDocument
 from audrey.content_search_chat_vectors import IndexedChatHit
@@ -691,6 +692,120 @@ async def test_indexed_chat_search_reaches_older_native_passages(native_search, 
         assert opened.status_code == 200, opened.text
         assert opened.json()["target"] == result["target"]
         assert opened.json()["text"].startswith(passage)
+
+
+@pytest.mark.parametrize("fault", [None, "spliced", "timestamp", "edited", "moved", "deleted"])
+async def test_indexed_chat_search_follows_imported_turns_to_owned_messages(native_search, fault):
+    search = native_search
+    owner, other_owner = search.owners
+    project = await search.store.projects.create(user_id=owner.user_id, name="Workshop")
+    another = await search.store.projects.create(user_id=owner.user_id, name="Store room")
+    saved_at = "2026-03-09T12:00:00Z"
+    later = "2026-03-10T12:00:00Z"
+    user_id, assistant_id, later_user_id, later_assistant_id = (digit * 32 for digit in "1234")
+    detail = "The bronze padlock hangs beside the spare hinges."
+    prefix = "🌱 " * 950
+    answer = prefix + detail + " ☀" * 2100
+
+    def import_chat(principal, archive_id, messages):
+        export = ArchiveExport.model_validate({
+            "schema_version": 1,
+            "audrey_user_id": principal.user_id,
+            "account_email": principal.email,
+            "items": [{
+                "message_id": message_id, "conversation_id": archive_id,
+                "conversation_title": archive_id, "conversation_created_at": "",
+                "conversation_updated_at": "", "role": role, "content": content,
+                "created_at": stamp, "archived_at": stamp, "partial": False,
+                "virtual_model": "", "concrete_model": "", "prompt_tokens": 0,
+                "completion_tokens": 0,
+            } for message_id, role, content, stamp in messages],
+        })
+        imported = search.store.history_imports.apply(
+            user_id=principal.user_id, email=principal.email, export=export,
+        )
+        assert imported.new_messages == len(messages)
+
+    import_chat(owner, "old-workshop", [
+        (user_id, "user", "Could you locate this?", saved_at),
+        (assistant_id, "assistant", answer, saved_at),
+        (later_user_id, "user", "What else?", later),
+        (later_assistant_id, "assistant", "A shelf is empty.", later),
+    ])
+    import_chat(owner, "unassigned-chat", [("5" * 32, "user", "Outside the project.", saved_at)])
+    import_chat(other_owner, "foreign-chat", [("6" * 32, "user", "Another account.", saved_at)])
+    conversations = search.store.conversations
+    owned_chats = await conversations.list_for_user(user_id=owner.user_id)
+    chat = next(chat for chat in owned_chats if chat.title == "old-workshop")
+    await conversations.update(
+        user_id=owner.user_id, conversation_id=chat.conversation_id,
+        project_id=project.project_id, update_project=True,
+    )
+    messages = await conversations.list_messages(user_id=owner.user_id, conversation_id=chat.conversation_id)
+    assert messages is not None
+    assistant = next(message for message in messages if message.content == answer)
+
+    class VectorRanker(SearchRanker):
+        min_score = 0.40
+
+        async def rank_with_vector(self, owner_id, query, passages):
+            await self.rank(owner_id, query, passages)
+            return [], [1.0, 0.0]
+
+    lookup_calls = []
+
+    async def lookup(namespace, vector, conversation_ids, *, min_score):
+        lookup_calls.append((namespace, vector))
+        assert min_score == 0.40
+        assert {"old-workshop", chat.conversation_id} <= set(conversation_ids)
+        assert not {"unassigned-chat", "foreign-chat"} & set(conversation_ids)
+        if fault == "edited":
+            with search.store._lock, search.store._conn:
+                search.store._conn.execute(
+                    "UPDATE app_messages SET content=? WHERE message_id=?",
+                    ("The shelf was cleared.", assistant.message_id),
+                )
+        elif fault == "moved":
+            await conversations.update(
+                user_id=owner.user_id, conversation_id=chat.conversation_id,
+                project_id=another.project_id, update_project=True,
+            )
+        elif fault == "deleted":
+            assert await conversations.delete(user_id=owner.user_id, conversation_id=chat.conversation_id)
+        return [IndexedChatHit(
+            "old-workshop", later if fault == "timestamp" else saved_at,
+            (later_user_id if fault == "spliced" else user_id, assistant_id), detail,
+        )]
+
+    ranker = VectorRanker()
+    search.service.semantic_rankers = {"message": ranker}
+    search.service.indexed_chat_search = SimpleNamespace(lookup=lookup)
+    params = {"q": "equipment placement", "kind": "message", "project_id": project.project_id}
+    excluded = await search.client.post("/api/search", json={**params, "mode": "semantic", "archived": "active"})
+    assert excluded.status_code == 200 and not excluded.json()["items"]
+    assert not lookup_calls and not ranker.calls
+
+    response = await search.client.post("/api/search", json={**params, "mode": "semantic", "archived": "archived"})
+    assert response.status_code == 200, response.text
+    assert response.json()["semantic_available"]
+    assert lookup_calls == [(owner.storage_namespace, [1.0, 0.0])]
+    [(_, _, sampled)] = ranker.calls
+    assert sampled and not any(detail in passage for passage in sampled)
+    if fault is not None:
+        assert not response.json()["items"]
+        return
+    [result] = response.json()["items"]
+    assert result["match_kind"] == "semantic"
+    assert result["target"]["conversation_id"] == chat.conversation_id
+    assert result["target"]["message_id"] == assistant.message_id
+    assert result["offset"] == len(prefix) and result["excerpt"].startswith(detail)
+    link = {key: result[key] for key in ("source_id", "revision", "offset")}
+    opened = await search.client.get("/api/search/source", params=link)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["text"].startswith(detail)
+    search.current[0] = other_owner
+    denied = await search.client.get("/api/search/source", params=link)
+    assert denied.status_code == 404
 
 
 async def test_semantic_candidates_apply_live_owner_project_date_archive_and_private_fences(search):
