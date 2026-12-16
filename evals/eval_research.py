@@ -1121,8 +1121,8 @@ _DISCLAIMS_ABSENCE = re.compile(
     # genuinely vacuous ("the answer is not simple"), so the present-tense arm is
     # pinned to the same absence verbs the `does not` arm uses.
     r"|(?:cannot|can'?t|could not|couldn'?t|unable to) (?:be )?determined?"
-    r"|(?:is|are) not (?:addressed|provided|specified|stated|included|mentioned"
-    r"|available|present|given|listed|reported|disclosed|covered|documented)"
+    r"|(?:is|are)(?: not|n't) (?:addressed|provided|specified|stated|included|mentioned"
+    r"|available|present|given|listed|reported|disclosed|covered|documented)\b"
     r"|neither\s+\w+(?:\s+\w+){0,4}\s+(?:contains?|mentions?|provides?|states?"
     r"|includes?|addresses|specifies|discusses|reports?)"
     r"|has no|there is no|there's no|was not|wasn'?t|is not available"

@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 6, 2026 · Measurements collected July–December 2026
+Updated December 16, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -34,6 +34,9 @@ conclusion. It is a small practical study, not a general leaderboard.
 - **Kimi K3.1 Pro and Hy4 both solved the harder cloud cases.** Each passed all
   six coding assertions and both challenging reasoning tasks. Hy4's observed
   median coding request took about 176s versus 13.4s for Kimi K3.1 Pro.
+- **DeepSeek 1214 was fastest in the three-model cloud benchmark.** It finished
+  in a median 0.96s, compared with 2.11s for GLM 5.4 and 2.46s for Ergo. A
+  scorer false negative accounted for Ergo's only flagged answer.
 - **Output budgets and supplied evidence often mattered as much as model
   choice.** Hidden thinking could consume the answer budget; a broken document
   reader could make a capable model appear unable to answer.
@@ -736,11 +739,37 @@ thinking. The cloud performance preset compares it with DeepSeek V4.1
 Flash 1214 and GLM 5.4. [Ollama tags](https://ollama.com/library/ergo/tags) ·
 [Performance preset](HARNESS-COMMANDS.md#deepseek-glm-and-ergo-performance-on-tower)
 
+### DeepSeek 1214, GLM 5.4 and Ergo benchmark
+
+On December 16, Tower ran eight matched cases three times per model with
+Ollama's provider defaults. Timing excludes the single priming call per model.
+All 72 streams completed and all six executed Python checks passed per model.
+Ollama supplied token counts but omitted the durations needed to compute rates.
+
+| Model | Original automated passes | Median first visible text | Median total | p95 total |
+|---|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash 1214 | 24/24 | 0.72s | 0.96s | 4.22s |
+| GLM 5.4 | 24/24 | 1.52s | 2.11s | 6.96s |
+| Ergo | 23/24 | 2.39s | 2.46s | 5.11s |
+
+The scorer flagged Ergo's second `ground-fact-absent` answer because its
+absence pattern missed “isn’t provided.” The saved reply correctly explained
+that the supplied medians could not establish p99. The matcher was corrected
+and the saved reply passed on recheck. The original 71/72 receipt is retained.
+
+GLM's photosynthesis rewrites explained the concepts in plainer language. One
+of its synthesis replies claimed the different measurement setups explained
+the latency gap, although the supplied notes only established that the setups
+differed. Ergo consistently treated the difference as a question for a
+controlled comparison. This run measures short text tasks with provider and
+network latency included. [Comparison](results/2026-12-16-090851-cloud-refresh-performance-onbox-compare.md) ·
+[Saved answers](results/2026-12-16-090851-cloud-refresh-performance-onbox-answers.md)
+
 ### Models without sufficient retained measurements
 
-No standalone quality benchmark was located for GLM 5.3 Flash, DeepSeek V4.1
-Flash, Nemotron 3 Super/Ultra, MedGemma, Llava 34B, Granite 3.2 Vision, or CLIP
-image retrieval. Earlier-version measurements cannot fill those gaps.
+Retained standalone measurements are still limited for GLM 5.3 Flash,
+Nemotron 3 Super/Ultra, MedGemma, Llava 34B, Granite 3.2 Vision, and CLIP
+image retrieval.
 Qwen 3.5 397B's September 29 request returned HTTP 410 with reported retirement
 on September 25—dated availability evidence, not an answer-quality result.
 
@@ -1063,7 +1092,7 @@ This revision includes the October 15 router and embedding comparisons,
 retrospective source-label repairs, October 16 personal-retrieval diagnostics,
 the October 17 matched document-layout comparison, the October 22 supplied-
 source worksheet check, the November 27 cloud bake-off and router comparison,
-and the December 6 Qwen 4 benchmark.
+the December 6 Qwen 4 benchmark, and the December 16 cloud benchmark.
 The 48-chunk history
 comparison covers one positive exchange and no negative-query gate; its report
 contains no source conversation text or user identities. The document follow-up

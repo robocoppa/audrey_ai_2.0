@@ -114,6 +114,34 @@ on completion. Raw replies and reports are saved under
 `testing-out/<stamp>-cloud-refresh-performance/`. The same `--repeat`, `--full`,
 `--only` and `--models` options apply.
 
+### DeepSeek, GLM and Ergo answer quality on Tower
+
+From `/mnt/user/appdata/audrey_ai_2.0`, verify the three installed tags and
+the planned request count using the existing eval image.
+
+```bash
+evals/eval-onbox.sh --cloud-refresh-quality --check
+```
+
+Expect `deepseek-v4.1-flash:1214-cloud`, `glm-5.4:cloud`, `ergo:cloud` and
+`72 planned requests`. The preflight only queries Ollama's model inventory.
+
+```bash
+evals/eval-onbox.sh --cloud-refresh-quality
+```
+
+Each model answers the same 12 prompts twice at provider defaults. Tasks cover
+code, multistep reasoning, grounded answers, synthesis, writing and technical
+explanation. The collection detaches, with start and completion notices in
+Telegram. The first attachment, `*-onbox-review.md`, groups replies by prompt
+and repeat under shuffled anonymous labels and includes grading criteria for
+each task. Score the review packet before opening `*-onbox-answers.md`, which
+contains the label key and the original answers. The runner also saves raw
+replies and automated diagnostics under `testing-out/<stamp>-cloud-refresh-quality/`.
+
+Use `--only` to focus on a rubric-backed prompt and `--repeat` to sample it
+again. `--repeat 1` sends 36 requests for the default three-model lineup.
+
 ---
 
 ## 2. Eval compare — `eval_compare.py`  (LAPTOP or BOX)

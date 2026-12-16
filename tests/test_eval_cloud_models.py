@@ -1,4 +1,4 @@
-"""Transport and scoring coverage for the cloud bake-off and performance presets."""
+"""Transport and scoring coverage for the cloud model evaluation presets."""
 import importlib
 import json
 import sys
@@ -160,6 +160,92 @@ def test_cloud_refresh_scores_three_repeats_per_model_and_excludes_priming(monke
     for model in _CLOUD_REFRESH_MODELS:
         assert f"| `{model}` | Cloud | 3/3 | 3 | 0 | 0 |" in text
     assert text.count("20.00 / 20.00 (n=3)") == 3
+
+
+@pytest.mark.parametrize(("extra", "planned", "models"), [
+    ([], 72, _CLOUD_REFRESH_MODELS),
+    (["--only", "ground-fact-present", "--models", "ergo:cloud", "--repeat", "3"], 3, ("ergo:cloud",)),
+])
+def test_quality_preflight_counts_matched_responses_without_priming(
+    monkeypatch, bakeoff, tmp_path, capsys, extra, planned, models,
+):
+    def response(request):
+        assert request.method == "GET" and request.url.path == "/api/tags"
+        return _tags((*_CLOUD_REFRESH_MODELS, "glm-5.3:cloud"))
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(monkeypatch, bakeoff, "collect", "--preset", "cloud-refresh-quality",
+                "--capture", capture, "--check", *extra) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[1] for line in lines[:-1]] == list(models)
+    assert lines[-1] == f">> inventory OK · {planned} planned requests · provider defaults"
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize("extra,message", [
+    (["--full"], "already includes every rubric case"),
+    (["--only", "reasoning-unit-conversion"], "no cases match"),
+    (["--repeat", "100"], "benchmark exceeds"),
+])
+def test_quality_rejects_ungraded_case_selection_or_large_runs_before_network(
+    monkeypatch, bakeoff, tmp_path, capsys, extra, message,
+):
+    def response(request):
+        pytest.fail(f"quality setup error reached {request.url.path}")
+
+    _client(monkeypatch, bakeoff, response)
+    assert _run(monkeypatch, bakeoff, "collect", "--preset", "cloud-refresh-quality",
+                "--capture", tmp_path / "unused", *extra) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_quality_reuses_frozen_rubrics_and_writes_identity_key_only_with_named_answers(
+    monkeypatch, bakeoff, tmp_path,
+):
+    payloads = []
+
+    def response(request):
+        if request.method == "GET":
+            return _tags(_CLOUD_REFRESH_MODELS)
+        body = json.loads(request.content)
+        assert set(body) == {"model", "messages", "stream"} and body["stream"] is True
+        payloads.append((body["model"], body["messages"][0]["content"]))
+        frames = [
+            {"message": {"content": "COLD_START_MS: 2140"}},
+            {"done": True, "done_reason": "stop"},
+        ]
+        return httpx.Response(200, text="\n".join(map(json.dumps, frames)))
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(monkeypatch, bakeoff, "collect", "--preset", "cloud-refresh-quality",
+                "--capture", capture, "--only", "ground-fact-present") == 0
+    manifest, *replies = map(json.loads, capture.read_text().splitlines())
+    assert manifest["preset"] == "cloud-refresh-quality"
+    assert list(manifest["quality_rubrics"]) == ["ground-fact-present"]
+    assert len(replies) == 6 and all("warmup" not in reply for reply in replies)
+    prompt = payloads[0][1]
+    assert "vault-sync" in prompt
+    assert payloads == [(model, prompt) for model in _CLOUD_REFRESH_MODELS for _ in range(2)]
+
+    def unexpected(**_):
+        pytest.fail("quality scoring must use the captured answers and rubrics offline")
+
+    monkeypatch.setattr(bakeoff.httpx, "Client", unexpected)
+    monkeypatch.setattr(bakeoff, "load_quality_rubrics", unexpected)
+    answers, results, review = (tmp_path / name for name in ("answers.md", "results.json", "review.md"))
+    assert _run(monkeypatch, bakeoff, "score", "--capture", capture, "--answers", answers,
+                "--results", results, "--compare", review) == 0
+    entries = json.loads(results.read_text())
+    assert len(entries) == 6 and all(row["ok"] for row in entries)
+    deck = review.read_text()
+    assert deck.startswith("# Blind answer review\n")
+    assert deck.count("\nCOLD_START_MS: 2140\n") == 6
+    assert all(model not in deck for model in _CLOUD_REFRESH_MODELS)
+    assert "Blind review answer key" not in deck
+    key = answers.read_text().split("## Blind review answer key\n", 1)[1]
+    assert all(key.count(f"`{model}`") == 2 for model in _CLOUD_REFRESH_MODELS)
 
 
 @pytest.mark.parametrize(

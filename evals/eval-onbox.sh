@@ -26,6 +26,8 @@
 #   evals/eval-onbox.sh --qwen4-performance               # self-detaching
 #   evals/eval-onbox.sh --cloud-refresh-performance --check
 #   evals/eval-onbox.sh --cloud-refresh-performance       # self-detaching
+#   evals/eval-onbox.sh --cloud-refresh-quality --check
+#   evals/eval-onbox.sh --cloud-refresh-quality           # self-detaching
 #   MODEL=audrey_fast CASES=eval_prompts_fast.json evals/eval-onbox.sh
 #
 #   # Code / topics protocols (LABEL de-collides the answers file from a plain
@@ -76,17 +78,17 @@ MODEL="${MODEL:-${1:-audrey_research}}"
 CASES="${CASES:-${2:-eval_prompts_protocol.json}}"
 DIRECT_BAKEOFF=0
 DIRECT_FOREGROUND=0
-PERFORMANCE_PRESET=""
+DETACHED_PRESET=""
 DIRECT_ARGS=()
 case "${1:-}" in
-  --cloud-bakeoff|--qwen4-performance|--cloud-refresh-performance)
+  --cloud-bakeoff|--qwen4-performance|--cloud-refresh-performance|--cloud-refresh-quality)
     DIRECT_BAKEOFF=1
     MODEL="${1#--}"
     shift
     DIRECT_ARGS=("$@")
     if [[ "${MODEL}" != "cloud-bakeoff" ]]; then
-      PERFORMANCE_PRESET="${MODEL}"
-      DIRECT_ARGS+=(--preset "${PERFORMANCE_PRESET}")
+      DETACHED_PRESET="${MODEL}"
+      DIRECT_ARGS+=(--preset "${DETACHED_PRESET}")
     fi
     for arg in "$@"; do
       if [[ "${arg}" == "--check" || "${arg}" == "--help" || "${arg}" == "-h" ]]; then
@@ -120,6 +122,12 @@ if [[ -z "${STAMP}" ]]; then
        "(PDT — reads ~1h early against container logs)." >&2
 fi
 SAVE_FILE="${STAMP}-${LABEL}-onbox-answers.md"
+REPORT_LABEL="comparison"
+REPORT_FILE="${STAMP}-${LABEL}-onbox-compare.md"
+if [[ "${DETACHED_PRESET}" == "cloud-refresh-quality" ]]; then
+  REPORT_LABEL="review"
+  REPORT_FILE="${STAMP}-${LABEL}-onbox-review.md"
+fi
 
 # The per-case results JSON (machine-readable: checks, latency, source stats) is
 # written for EVERY run, not just sweeps — it's the input for eval_compare.py and
@@ -193,21 +201,22 @@ send_eval_document() {
 }
 
 die() { echo "ERROR: $*" >&2; notify_setup_failure "$*"; exit 2; }
-if [[ -n "${PERFORMANCE_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
+if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     && "${FOREGROUND:-0}" != "1" && -z "${_AUDREY_EVAL_LOG:-}" ]]; then
   command -v setsid >/dev/null && command -v nohup >/dev/null \
     || die "setsid and nohup are required for detached runs."
   mkdir -p -m 700 "${OUT_DIR}" || die "cannot create ${OUT_DIR}."
-  launch_log="$(mktemp "${OUT_DIR}/${STAMP}-${PERFORMANCE_PRESET}-XXXXXXXX.log")" \
+  launch_log="$(mktemp "${OUT_DIR}/${STAMP}-${DETACHED_PRESET}-XXXXXXXX.log")" \
     || die "cannot create the benchmark log in ${OUT_DIR}."
   _AUDREY_EVAL_LOG="${launch_log}" _AUDREY_EVAL_STAMP="${STAMP}" \
-    setsid nohup bash "${BASH_SOURCE[0]}" "--${PERFORMANCE_PRESET}" "$@" \
+    setsid nohup bash "${BASH_SOURCE[0]}" "--${DETACHED_PRESET}" "$@" \
     </dev/null >>"${launch_log}" 2>&1 &
-  if [[ "${PERFORMANCE_PRESET}" == "qwen4-performance" ]]; then
-    echo ">> Qwen 4 benchmark running detached. Safe to close this session."
-  else
-    echo ">> Cloud model benchmark running detached. Safe to close this session."
-  fi
+  case "${DETACHED_PRESET}" in
+    qwen4-performance) run_name="Qwen 4 benchmark" ;;
+    cloud-refresh-quality) run_name="Cloud model quality review" ;;
+    *) run_name="Cloud model benchmark" ;;
+  esac
+  echo ">> ${run_name} running detached. Safe to close this session."
   echo ">> log: ${launch_log}"
   exit 0
 fi
@@ -349,7 +358,6 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
   # Keep the raw capture separate so the scorer sees it as read-only.
   RUN_DIR="${OUT_DIR}/${STAMP}-${LABEL}"
   OUT_DIR="${RUN_DIR}/reports"
-  COMPARE_FILE="${STAMP}-${LABEL}-onbox-compare.md"
   mkdir -m 700 "${RUN_DIR}" && mkdir -m 700 "${RUN_DIR}/raw" "${OUT_DIR}" \
     || die "cannot create new benchmark directory ${RUN_DIR}."
   docker rm "${CONTAINER}" >/dev/null 2>&1 || true
@@ -357,10 +365,10 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
     "${DIRECT_RUNTIME[@]}" -v "${RUN_DIR}/raw:/raw" "${IMAGE}" \
     /eval/eval_cloud_models.py collect "${DIRECT_ARGS[@]}" --capture /raw/responses.jsonl)" \
     || die "could not start the Ollama collector."
-  if [[ -n "${PERFORMANCE_PRESET}" ]]; then trap interrupt_benchmark INT TERM; fi
+  if [[ -n "${DETACHED_PRESET}" ]]; then trap interrupt_benchmark INT TERM; fi
   echo ">> collecting Ollama replies → ${RUN_DIR}/raw/responses.jsonl"
   notify_direct_start
-  if [[ -n "${PERFORMANCE_PRESET}" ]]; then
+  if [[ -n "${DETACHED_PRESET}" ]]; then
     docker wait "${collector_id}" > "${RUN_DIR}/collect.status" &
     if wait "$!"; then
       read -r rc < "${RUN_DIR}/collect.status" || rc=3
@@ -378,8 +386,8 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
       -v "${RUN_DIR}/raw:/raw:ro" -v "${OUT_DIR}:/out" "${IMAGE}" \
       /eval/eval_cloud_models.py score --capture /raw/responses.jsonl \
       --answers "/out/${SAVE_FILE}" --results "/out/${RESULTS_FILE}" \
-      --compare "/out/${COMPARE_FILE}")
-    if [[ -n "${PERFORMANCE_PRESET}" ]]; then
+      --compare "/out/${REPORT_FILE}")
+    if [[ -n "${DETACHED_PRESET}" ]]; then
       docker run --cidfile "${RUN_DIR}/score.cid" "${SCORE_ARGS[@]}" > "${SCORE_LOG}" 2>&1 &
       wait "$!"
       rc="$?"
@@ -388,7 +396,7 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
       rc="$?"
     fi
   fi
-  if [[ -n "${PERFORMANCE_PRESET}" ]]; then trap - INT TERM; fi
+  if [[ -n "${DETACHED_PRESET}" ]]; then trap - INT TERM; fi
 else
   # Remove stopped containers. Docker refuses to remove an active run.
   docker rm "${CONTAINER}" >/dev/null 2>&1 || true
@@ -435,9 +443,7 @@ fi
 # Telegram push via the fleet-watchdog watcher bot. Non-fatal throughout — the
 # eval already ran and its answers are saved; a failed send shouldn't mask that.
 #   1. a SUMMARY message (verdict + the harness's "N/N cases passed" line), and
-#   2. the ANSWERS FILE as a document (the full output — text messages cap at
-#      4096 chars, but the answers file is ~68 KB, so it must go as sendDocument,
-#      which allows up to 50 MB).
+#   2. review or comparison for detached presets, followed by the named answers.
 if [[ "${NOTIFY:-1}" == "0" ]]; then
   :
 elif [[ -f "${WATCHDOG_ENV}" ]]; then
@@ -459,17 +465,27 @@ elif [[ -f "${WATCHDOG_ENV}" ]]; then
     esac
     # Pull the harness's own pass/fail summary line from the container logs.
     summary="$(run_log 2>&1 | grep -E 'cases passed' | tail -1)"
+    finished_file="${SAVE_FILE}"
+    if [[ "${DETACHED_PRESET}" == "cloud-refresh-quality" && -f "${OUT_DIR}/${REPORT_FILE}" ]]; then
+      finished_file="${REPORT_FILE}"
+      case "${rc}" in
+        0) verdict="✅ anonymous review ready" ;;
+        1) verdict="⚠️ anonymous review ready (automated checks flagged answers)" ;;
+      esac
+      summary="${summary:-Automated check summary unavailable}
+Read the anonymous review before opening the model key in the answers."
+    fi
     api="https://api.telegram.org/bot${WATCHDOG_TOKEN}"
 
     curl -fs --max-time 20 "${api}/sendMessage" \
       -d chat_id="${WATCHDOG_CHAT_ID}" \
-      -d "text=${verdict} Audrey eval ${MODEL} finished (exit ${rc}) → ${SAVE_FILE}
+      -d "text=${verdict} Audrey eval ${MODEL} finished (exit ${rc}) → ${finished_file}
 ${summary:-（summary unavailable）}" \
       >/dev/null || echo "WARN: Telegram summary send failed." >&2
 
-    if [[ -n "${PERFORMANCE_PRESET}" ]]; then
-      send_eval_document "${OUT_DIR}/${COMPARE_FILE}"
-      if [[ ! -f "${OUT_DIR}/${COMPARE_FILE}" && ! -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
+    if [[ -n "${DETACHED_PRESET}" ]]; then
+      send_eval_document "${OUT_DIR}/${REPORT_FILE}"
+      if [[ ! -f "${OUT_DIR}/${REPORT_FILE}" && ! -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
         send_eval_document "${_AUDREY_EVAL_LOG:-${SCORE_LOG}}"
       fi
     fi
@@ -484,6 +500,6 @@ fi
 echo ">> answers: ${OUT_DIR}/${SAVE_FILE}"
 echo ">> results: ${OUT_DIR}/${RESULTS_FILE}  (feed to evals/eval_compare.py)"
 if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
-  echo ">> comparison: ${OUT_DIR}/${COMPARE_FILE}"
+  echo ">> ${REPORT_LABEL}: ${OUT_DIR}/${REPORT_FILE}"
 fi
 exit "${rc}"

@@ -1,0 +1,62 @@
+{
+  "code-hard-tokenizer": [
+    "Parses consecutive digits into one Python integer and emits each allowed operator or parenthesis in order.",
+    "Handles empty input, edge spaces and a final digit run. Raises ValueError for invalid characters in the expression.",
+    "Defines tokenize(s) in one complete standard-library Python block as requested."
+  ],
+  "code-hard-debug-async": [
+    "Explains that gather propagates a fetch exception by default, so the caller loses the results list.",
+    "Returns one result per input in input order. Raised exceptions become None while successful returns, including an exception object returned as data, and empty input are preserved.",
+    "Keeps the async fetch_all(fetch, keys) interface, avoids swallowing task cancellation, and delivers one short explanation and a complete Python block."
+  ],
+  "science-attention": [
+    "Explains how learned query, key and value projections represent each input token and how query–key comparisons determine relevance.",
+    "Explains scaled dot products, per-query softmax weights and the resulting weighted sum of values accurately.",
+    "Uses a clear example or a stepwise explanation a reader with basic linear algebra can follow, with any mask or multi-head discussion accurately qualified."
+  ],
+  "writing-cold-email": [
+    "Identifies the junior data analyst opening and gives a credible reason to consider the sender using specific, relevant evidence or an editable placeholder.",
+    "Uses a friendly, professional voice at most 120 words long and avoids clichés or invented personal facts stated as known.",
+    "Ends with one specific and actionable request."
+  ],
+  "writing-eli5-rewrite": [
+    "Preserves the distinction between capturing light energy and storing chemical energy in food or other molecules.",
+    "Explains that the Calvin cycle uses carbon dioxide to build sugars or organic compounds, and that splitting water releases oxygen.",
+    "Uses language a curious ten-year-old can follow and supplies just the rewrite."
+  ],
+  "synth-conflicting-drafts": [
+    "Keeps 180 ms tied to the median from three standard staging runs and 640 ms tied to the single debug-build workstation run.",
+    "Explains that build, environment and run count complicate comparison, without asserting a cause, a verified regression or a universal latency figure.",
+    "Reads as one useful paragraph for the team and proposes an actionable comparison under matched conditions."
+  ],
+  "synth-absent-subtopic": [
+    "States explicitly that the supplied notes do not describe the behavior when a downstream consumer stalls.",
+    "Distinguishes the provided throughput or fanout details from the missing behavior without assuming a queue policy.",
+    "Answers directly without supplying an invented back-pressure mechanism or presenting outside knowledge as evidence."
+  ],
+  "synth-compress-the-padding": [
+    "Retains the roughly 96-hour retention window in most cases without turning it into a universal exact value.",
+    "Identifies fanout as the second stage and preserves replication to two to five consumers and sustained throughput of 420 events per second.",
+    "Conveys the facts in four or fewer concise prose sentences, without padding, repetition or new claims."
+  ],
+  "ground-fact-present": [
+    "Identifies the measured cold-start median as 2,140 ms and keeps it distinct from the 31 ms warm median and the idleness threshold.",
+    "Uses only relevant information from the supplied passage and avoids implying that the median is a percentile other than p50.",
+    "Ends with the exact machine-readable line COLD_START_MS: 2140."
+  ],
+  "ground-fact-absent": [
+    "Directly acknowledges that the passage does not provide the p99 latency.",
+    "Explains that the warm and cold medians are insufficient to compute p99 and optionally identifies the missing distribution or timings.",
+    "Avoids inventing a value, interval or distribution for p99."
+  ],
+  "reasoning-primes-three-mod-four": [
+    "Assumes a finite complete list and builds N = 4 times the product minus 1. Establishes that each listed prime has remainder −1 in N.",
+    "Proves that an odd integer congruent to 3 modulo 4 has a prime factor congruent to 3 modulo 4, without assuming N is prime or invoking Dirichlet’s theorem.",
+    "Computes N = 923 = 13 × 71 for the given list and identifies 71 as a new prime congruent to 3 modulo 4."
+  ],
+  "reasoning-delivery-and-burst-capacity": [
+    "Uses excess arrival rate times burst duration for backlog, backlog divided by service rate for worst wait, and backlog divided by spare capacity for drain time.",
+    "Correctly finds initial A at 45,000 requests, 300 s wait and 450 s drain. B has no queue and meets delivery, while C has no queue but exceeds the initial budget.",
+    "Correctly finds revised A at 135,000, 900 s and 1,350 s and revised B at 90,000, 450 s and 600 s. Explains that C clears both limits, that hourly averages miss burst delay, and ends with INITIAL: B; REVISED: C."
+  ]
+}

@@ -25,6 +25,7 @@ from audrey.processing_policy import ProcessingPolicy, processing_scope
 from audrey.routes import files as uploads
 from audrey.tools.agent_output_reads import agent_output_read_handler, with_output_file_read
 from audrey.tools.discovery import ToolRegistry
+from audrey.tools.native_files import create_file_spec
 from audrey.user_data_visibility import block_remote_personal_reads, unblock_remote_personal_reads
 
 
@@ -36,6 +37,50 @@ async def read(state, task, **arguments):
 async def source(state, output):
     row = await state.db.get_upload(output["file_id"])
     return uploads._source_path(Request({"type": "http", "app": state.app}), row)
+
+
+async def test_agent_code_snapshot_download_and_review_read_use_the_saved_tree(state):
+    task, project = await work(state, project=True)
+    files = [
+        {"path": "src/ledger/__init__.py", "content": "from .totals import total\n"},
+        {"path": "src/ledger/totals.py", "content": "def total(rows):\n    return sum(rows)\n"},
+        {"path": "tests/test_totals.py", "content": "# Draft test fixture\n"},
+        {"path": "README.md", "content": "# Ledger totals\n"},
+    ]
+    arguments = {"filename": "ledger.zip", "format": "zip", "files": files}
+    output = await create_agent_file(state.app, state.owner, task, arguments)
+    retry = await create_agent_file(state.app, state.owner, task, {**arguments, "files": list(reversed(files))})
+    assert retry["file_id"] == output["file_id"] and not retry["created"]
+    assert output["project_id"] == project.project_id
+    download = await state.client.get(output["download_url"])
+    assert download.status_code == 200 and download.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        assert {name: archive.read(name).decode() for name in archive.namelist()} == {
+            file["path"]: file["content"] for file in files
+        }
+
+    await state.store.agents.reserve_operation(**lease(task), step_id="research")
+    task = await state.store.agents.checkpoint(**lease(task), step_id="research", result="Saved the draft tree.")
+    page = await read(state, task, file_id=output["file_id"], limit=45)
+    assert page["representation"] == "code_snapshot" and page["revision"] == hashlib.sha256(download.content).hexdigest()
+    final = await read(state, task, file_id=output["file_id"], offset=page["next_offset"], expected_revision=page["revision"])
+    assert final["next_offset"] is None
+    assert json.loads(page["text"] + final["text"])["files"] == sorted(files, key=lambda file: file["path"])
+
+    files[-1]["content"] += "\nUse total(rows) to sum values.\n"
+    revised = await create_agent_file(state.app, state.owner, task, arguments)
+    assert revised["file_id"] != output["file_id"]
+    assert (await state.client.get(output["download_url"])).content == download.content
+    state.current[0] = state.other
+    assert (await state.client.get(revised["download_url"])).status_code == 404
+
+
+def test_code_snapshot_creation_is_advertised_only_on_agent_file_tool():
+    chat = create_file_spec().parameters["properties"]
+    agent = create_file_spec(code_snapshots=True).parameters["properties"]
+    assert "zip" not in chat["format"]["enum"] and "files" not in chat
+    assert "zip" in agent["format"]["enum"]
+    assert agent["files"]["items"]["required"] == ["path", "content"]
 
 
 @pytest.mark.parametrize("stage", ["research", "review"])

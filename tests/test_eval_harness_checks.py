@@ -1619,6 +1619,18 @@ def test_disclaims_accepts_the_other_passage_verbs():
         assert er._disclaims_absence(f"The notes do not {verb} that."), verb
 
 
+def test_disclaims_accepts_contracted_passive_absence():
+    answer = (
+        "The p99 latency isn’t provided. The passage only reports median "
+        "latencies for warm and cold invocations, which aren’t enough to "
+        "determine the p99."
+    )
+    assert er._disclaims_absence(answer)
+    assert er._disclaims_absence("Those figures aren't listed in the notes.")
+    assert not er._disclaims_absence("The results aren’t presentable on one slide.")
+    assert not er._disclaims_absence("The estimate isn’t simple, but it is 3,400 ms.")
+
+
 def test_disclaims_still_rejects_an_answer_that_just_answers():
     """The widening must not make the check vacuous — an answer that fills the
     gap instead of admitting it still fails."""

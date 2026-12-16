@@ -502,7 +502,7 @@ def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool, private: 
     if step_id not in {"research", "review"}:
         return tools
     if agent_files_available(app):
-        tools = with_output_file_read(with_create_file(tools))
+        tools = with_output_file_read(with_create_file(tools, code_snapshots=True))
         # Fresh task-native specs leave shared discovery and chat identities intact.
         spec = tools.by_name["create_file"]
         spec.description = spec.description.replace("in this reply", "for this task")

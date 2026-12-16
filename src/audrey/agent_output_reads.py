@@ -19,13 +19,15 @@ from pathlib import Path
 
 import anyio
 
+from audrey.agent_code_snapshots import read_code_snapshot
 from audrey.agent_file_inputs import _page_arguments, _page_result
 from audrey.agent_files import _authority, agent_files_available
 from audrey.kb.user_store import sanitize_user
 
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 MAX_TEXT_CHARS = 500000
-_FORMATS = frozenset({".txt", ".md", ".csv", ".json", ".docx", ".xlsx"})
+_OFFICE_FORMATS = frozenset({".docx", ".xlsx"})
+_FORMATS = _OFFICE_FORMATS | {".txt", ".md", ".csv", ".json", ".zip"}
 _UNAVAILABLE = {"error": "output_unavailable", "detail": "This Agent's saved output is unavailable."}
 
 
@@ -128,7 +130,12 @@ def _read_source(root, namespace, file_id, suffix):
         if len(data) != pin[2] or len(data) > MAX_OUTPUT_BYTES or _pin(os.fstat(descriptor)) != pin:
             raise _UnavailableOutputError
     try:
-        text = _office_text(data, suffix) if suffix in {".docx", ".xlsx"} else data.decode("utf-8")
+        if suffix == ".zip":
+            text = read_code_snapshot(data)
+        elif suffix in _OFFICE_FORMATS:
+            text = _office_text(data, suffix)
+        else:
+            text = data.decode("utf-8")
     except Exception:  # noqa: BLE001 - untrusted parser errors can contain source bodies
         raise _UnavailableOutputError from None
     if not text.strip() or len(text) > MAX_TEXT_CHARS or "\x00" in text:
@@ -235,8 +242,10 @@ async def read_agent_output(app, principal, task, arguments, *, scope_guard=None
                 return {"error": "output_changed", "detail": "The saved output changed; begin a fresh read at offset zero."}
             if offset > len(text):
                 return {"error": "offset_invalid", "detail": "The offset is past the end of this output's text."}
-            return _result(file_id, receipt["filename"], text, offset, limit, revision,
-                           "extracted_text" if suffix in {".docx", ".xlsx"} else "plain_text")
+            representation = "code_snapshot" if suffix == ".zip" else (
+                "extracted_text" if suffix in _OFFICE_FORMATS else "plain_text"
+            )
+            return _result(file_id, receipt["filename"], text, offset, limit, revision, representation)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile):
         # Parser errors may carry document content or paths. Never expose them.
         with app.state.application_store._lock:

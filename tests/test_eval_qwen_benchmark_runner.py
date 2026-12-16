@@ -14,7 +14,8 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
-_PERFORMANCE_PRESETS = ("qwen4-performance", "cloud-refresh-performance")
+_QUALITY_PRESET = "cloud-refresh-quality"
+_DETACHED_PRESETS = ("qwen4-performance", "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
 import json
@@ -48,10 +49,11 @@ elif args[0] == "stop":
 elif args[0] == "run" and "score" in args:
     mount = next(args[i + 1] for i, arg in enumerate(args) if arg == "-v" and args[i + 1].endswith(":/out"))
     report_dir = Path(mount.removesuffix(":/out"))
+    quality = args[args.index("--compare") + 1].endswith("-onbox-review.md")
     for flag, content in {
-        "--answers": "# Fixture answers\\n",
+        "--answers": "# Fixture answers\\n" + ("## Anonymous response key\\n" if quality else ""),
         "--results": "[]\\n",
-        "--compare": "# Fixture performance comparison\\n",
+        "--compare": "# Fixture anonymous review\\n" if quality else "# Fixture performance comparison\\n",
     }.items():
         (report_dir / Path(args[args.index(flag) + 1]).name).write_text(content)
     print("1/2 cases passed all applicable checks")
@@ -112,7 +114,7 @@ def _wait_for_file(path: Path) -> None:
     assert path.exists(), f"launcher did not reach {path.name}"
 
 
-@pytest.mark.parametrize("preset", [*_PERFORMANCE_PRESETS, "cloud-bakeoff"])
+@pytest.mark.parametrize("preset", [*_DETACHED_PRESETS, "cloud-bakeoff"])
 def test_preflight_foreground_skips_scoring_and_notifications(runner_env, preset):
     root, env = runner_env
     result = subprocess.run(
@@ -126,16 +128,18 @@ def test_preflight_foreground_skips_scoring_and_notifications(runner_env, preset
     assert "--rm" in check and "-d" not in check
     assert "--read-only" in check and "--env-file" not in check
     assert "collect" in check and "score" not in check and "--check" in check
-    if preset in _PERFORMANCE_PRESETS:
+    if preset in _DETACHED_PRESETS:
         assert check[check.index("--preset") + 1] == preset
     else:
         assert "--preset" not in check
     assert not _calls(root / "telegram.jsonl")
 
 
-@pytest.mark.parametrize("preset", _PERFORMANCE_PRESETS)
-def test_detached_performance_run_scores_offline_and_sends_comparison(runner_env, preset):
+@pytest.mark.parametrize("preset", _DETACHED_PRESETS)
+def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runner_env, preset):
     root, env = runner_env
+    quality = preset == _QUALITY_PRESET
+    report_label = "review" if quality else "comparison"
     result = subprocess.run(
         ["bash", str(_RUNNER), f"--{preset}", "--repeat", "2"],
         env=env, capture_output=True, text=True, timeout=5,
@@ -157,10 +161,10 @@ def test_detached_performance_run_scores_offline_and_sends_comparison(runner_env
 
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        if _calls(root / "telegram.jsonl") and ">> comparison:" in launch_log.read_text():
+        if _calls(root / "telegram.jsonl") and f">> {report_label}:" in launch_log.read_text():
             break
         time.sleep(0.01)
-    assert ">> comparison:" in launch_log.read_text(), launch_log.read_text()
+    assert f">> {report_label}:" in launch_log.read_text(), launch_log.read_text()
     operations = _calls(root / "docker.jsonl")
     [collect, score] = [call for call in operations if call[0] == "run"]
     assert collect[collect.index("--network") + 1] == "ollama-net"
@@ -174,14 +178,22 @@ def test_detached_performance_run_scores_offline_and_sends_comparison(runner_env
     finished = next(row for row in sends if "finished" in row.get("message", ""))
     assert "finished (exit 1)" in finished["message"]
     assert "1/2 cases passed" in finished["message"]
-    comparison, answers = (row for row in sends if row["method"] == "sendDocument")
-    assert comparison["document"].endswith("-onbox-compare.md")
+    report, answers = (row for row in sends if row["method"] == "sendDocument")
+    assert report["document"].endswith("-onbox-review.md" if quality else "-onbox-compare.md")
     assert answers["document"].endswith("-onbox-answers.md")
-    assert comparison["content"] == "# Fixture performance comparison\n"
+    if quality:
+        assert "automated checks flagged answers" in finished["message"]
+        assert "Read the anonymous review before opening the model key" in finished["message"]
+        assert report["document"] in finished["message"]
+        assert report["content"] == "# Fixture anonymous review\n"
+        assert "Anonymous response key" in answers["content"]
+    else:
+        assert answers["document"] in finished["message"]
+        assert report["content"] == "# Fixture performance comparison\n"
     assert "fake-token" not in launch_log.read_text()
 
 
-@pytest.mark.parametrize("preset", _PERFORMANCE_PRESETS)
+@pytest.mark.parametrize("preset", _DETACHED_PRESETS)
 def test_interrupt_stops_only_the_collector_and_reports_exit_130(runner_env, preset):
     root, env = runner_env
     with subprocess.Popen(

@@ -7,7 +7,7 @@ import json
 import os
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 from pydantic import ValidationError
@@ -21,13 +21,16 @@ from audrey.processing_policy import ProcessingPolicyError, current_processing_p
 from audrey.routes import files as uploads
 from audrey.user_data_visibility import remote_personal_reads_blocked
 
+if TYPE_CHECKING:
+    from audrey.agent_code_snapshots import CodeSnapshotRequest
+
 # Change this only when DOCX/XLSX rendering changes. New renderer versions create
 # new immutable outputs; prior-version tombstones still prevent resurrection.
 _OFFICE_RENDERER_REVISION = 2
 
 
 def _output_ids(principal: Principal, conversation_id: str, private: bool,
-                body: CreateFileRequest) -> list[str]:
+                body: CreateFileRequest | CodeSnapshotRequest) -> list[str]:
     normalized = body.model_dump(mode="json", exclude_none=True)
     # Newly introduced defaults must not change identities of non-office files,
     # or hide pre-formatting outputs and deletion tombstones from legacy requests.

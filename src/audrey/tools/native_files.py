@@ -99,12 +99,26 @@ def _valid_file(item: object) -> bool:
             and item.get("download_url") == f"/api/files/{file_id}/download")
 
 
-def create_file_spec(server_url: str = "http://native.invalid") -> ToolSpec:
+def create_file_spec(server_url: str = "http://native.invalid", *, code_snapshots: bool = False) -> ToolSpec:
     from audrey.file_rendering import CreateFileRequest
 
     schema = CreateFileRequest.model_json_schema(ref_template="#/components/schemas/{model}")
     parameters = _resolve_refs(schema, schema.get("$defs", {}))
     parameters.pop("$defs", None)
+    snapshot_help = ""
+    if code_snapshots:
+        from audrey.agent_code_snapshots import CodeSnapshotRequest
+
+        snapshot_schema = CodeSnapshotRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+        snapshot_parameters = _resolve_refs(snapshot_schema, snapshot_schema.get("$defs", {}))
+        parameters["properties"]["format"]["enum"].append("zip")
+        parameters["properties"]["files"] = snapshot_parameters["properties"]["files"]
+        snapshot_help = (
+            "For a requested multi-file Python project, use format=zip and a .zip filename with files only. "
+            "Each entry has a portable relative path and UTF-8 text content. Include the complete source tree, "
+            "tests and instructions when appropriate. Report test execution only when a tool supplies an execution result. "
+            "Use read_output_file to inspect saved snapshot contents. "
+        )
     declaration = TOOL_DECLARATIONS["create_file"]
     return ToolSpec(
         name="create_file",
@@ -112,6 +126,7 @@ def create_file_spec(server_url: str = "http://native.invalid") -> ToolSpec:
                      "Supply filename and structured content; the server saves it in My files and the current Project. "
                      "For styled DOCX, set content_format=markdown and use headings, lists, bold/italic and pipe tables in content. "
                      "For XLSX, set header_row=true only when the first row contains headers; column_formats and column_widths control display. Currency means US dollars. "
+                     f"{snapshot_help}"
                      "Do not invent a download link or filesystem path. Repeating identical content in this reply reuses the file. "
                      "Generated content is output, not independent evidence. This does not save or validate a Tax review case."),
         parameters=parameters, server_url=server_url.rstrip("/"), path="/create_file",
@@ -119,9 +134,11 @@ def create_file_spec(server_url: str = "http://native.invalid") -> ToolSpec:
     )
 
 
-def with_create_file(tools: ToolRegistry, *, server_url: str = "http://native.invalid") -> ToolRegistry:
+def with_create_file(
+    tools: ToolRegistry, *, server_url: str = "http://native.invalid", code_snapshots: bool = False,
+) -> ToolRegistry:
     """Add a native side capability without mutating shared discovery."""
-    return ToolRegistry({**tools.by_name, "create_file": create_file_spec(server_url)})
+    return ToolRegistry({**tools.by_name, "create_file": create_file_spec(server_url, code_snapshots=code_snapshots)})
 
 
 def append_generated_file_links(content: str, files: list[dict], *, max_chars: int = 64000) -> str:

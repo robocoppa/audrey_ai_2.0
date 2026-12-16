@@ -20,6 +20,7 @@ from typing import Any
 from fastapi import Request
 from pydantic import ValidationError
 
+from audrey.agent_code_snapshots import CodeSnapshotRequest, render_code_snapshot
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentOutputLimitError, AgentTaskError, _stamp
@@ -63,7 +64,7 @@ async def recover_agent_output_staging_for_startup(app: Any, *, batch_size: int 
             for row in rows:
                 file_id = row["file_id"]
                 if str(uuid.UUID(file_id)) != file_id or Path(row["filename"]).suffix.lower() not in {
-                    ".txt", ".md", ".csv", ".json", ".docx", ".xlsx",
+                    ".txt", ".md", ".csv", ".json", ".docx", ".xlsx", ".zip",
                 }:
                     raise ValueError("Invalid stored Agent output identity.")
                 async with app.state.file_operation_locks.hold(file_id):
@@ -189,11 +190,15 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
     try:
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode()) > 262144:
             raise ValueError
-        body = CreateFileRequest.model_validate(arguments)
+        if isinstance(arguments, dict) and arguments.get("format") == "zip":
+            body = CodeSnapshotRequest.model_validate(arguments)
+        else:
+            body = CreateFileRequest.model_validate(arguments)
     except (ValidationError, TypeError, ValueError, RecursionError):
         return {"error": "arguments_invalid", "detail": (
-            "Use a safe filename matching format (txt, md, csv, json, docx or xlsx) "
-            "and only its content, data, rows or sheets field. Keep total input under 256 KiB."
+            "Use a safe filename matching format (txt, md, csv, json, docx, xlsx or zip) "
+            "and only its content, data, rows, sheets or files field. ZIP snapshots require unique "
+            "relative source or text paths. Keep total input under 256 KiB."
         )}
     identities = _output_ids(principal, "agent:" + task["id"], private_required, body)
     file_id = identities[-1]
@@ -226,7 +231,10 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                 guard()
                 rendered = None
             else:
-                rendered = await asyncio.to_thread(render_file, body)
+                if isinstance(body, CodeSnapshotRequest):
+                    rendered = await asyncio.to_thread(render_code_snapshot, body)
+                else:
+                    rendered = await asyncio.to_thread(render_file, body)
                 guard()
                 now, expired = uploads._reservation_window(request)
                 reservation = await storage.reserve_single_upload(
