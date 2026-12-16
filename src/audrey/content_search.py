@@ -38,23 +38,25 @@ MAX_RELATED_SOURCES_PER_PROFILE = 12
 CHUNK_CHARS = 4_000
 CHUNK_OVERLAP = 200
 EXCERPT_CHARS = 400
-_MAX_OWNER_KNOWLEDGE_VECTOR_BYTES = 8_000_000
-_MAX_GLOBAL_KNOWLEDGE_VECTOR_BYTES = 16_000_000
+PASSAGE_WINDOW_LIMITS = {"knowledge": 16, "agent": 128}
+PASSAGE_WINDOW_CHARS = 600
+PASSAGE_WINDOW_STEP = 500
+_MAX_OWNER_PASSAGE_VECTOR_BYTES = 8_000_000  # Per kind
+_MAX_GLOBAL_PASSAGE_VECTOR_BYTES = 16_000_000  # Per kind
 _LEXICAL_SPACE_RESERVE_BYTES = 8_000_000
-_MAX_KNOWLEDGE_VECTOR_HITS = 24
-_MAX_KNOWLEDGE_VECTOR_WINDOWS = 16
-_MAX_KNOWLEDGE_VECTOR_WINDOW_CHARS = 850
+_MAX_PASSAGE_VECTOR_HITS = 24
 _VECTOR_PROFILE = re.compile(r"[0-9a-f]{64}")
 _KINDS = frozenset({"message", "file", "agent", "knowledge"})
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
-_RELATED_SOURCE_SCOPE = (
-    "s.owner_id=? AND s.kind=? AND s.private_required=? AND s.char_count>0 "
+_RELATED_SOURCE_FILTERS = (
+    "s.private_required=? AND s.char_count>0 "
     "AND (? IS NULL OR s.project_id=? OR EXISTS ("
     "SELECT 1 FROM json_each(s.target_json, '$.project_ids') WHERE value=?)) "
     "AND (? IS NULL OR s.archived=?) "
     "AND (? IS NULL OR DATE(s.updated_at)>=?) AND (? IS NULL OR DATE(s.updated_at)<=?) "
     "AND s.source_id NOT IN (SELECT value FROM json_each(?))"
 )
+_RELATED_SOURCE_SCOPE = "s.owner_id=? AND s.kind=? AND " + _RELATED_SOURCE_FILTERS
 
 
 class ContentSearchError(RuntimeError):
@@ -194,7 +196,7 @@ class ContentSearchIndex:
     def __init__(self, path: str | Path) -> None:
         self._lock = threading.RLock()
         self._closed = False
-        self._knowledge_vectors_available = False
+        self._passage_vectors_available = False
         try:
             if str(path) != ":memory:":
                 database = Path(path)
@@ -254,7 +256,7 @@ class ContentSearchIndex:
                     raise
                 # FTS5 secure-delete first shipped in SQLite 3.42. The raw
                 # content table still uses secure_delete on older runtimes.
-            self._initialize_knowledge_vectors()
+            self._initialize_passage_vectors()
             if str(path) != ":memory:":
                 for suffix in ("-wal", "-shm"):
                     sidecar = Path(f"{path}{suffix}")
@@ -266,7 +268,9 @@ class ContentSearchIndex:
                 connection.close()
             raise ContentSearchUnavailableError("Local full-text search is unavailable.") from exc
 
-    def _initialize_knowledge_vectors(self) -> None:
+    def _initialize_passage_vectors(self) -> None:
+        # Keep installed Knowledge vectors in place. The parent source identifies
+        # which kind of passage each row contains.
         try:
             self._connection.execute(
                 """
@@ -288,7 +292,7 @@ class ContentSearchIndex:
             # An existing lexical database can reach its page limit before the
             # optional table is introduced. Keep exact search available.
             return
-        self._knowledge_vectors_available = True
+        self._passage_vectors_available = True
 
     def close(self) -> None:
         with self._lock:
@@ -426,9 +430,9 @@ class ContentSearchIndex:
                 if isinstance(exc, ContentSearchError):
                     raise
                 if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
-                    # Exact search can reclaim optional Knowledge vectors when
+                    # Exact search can reclaim optional passage vectors when
                     # the file reaches SQLite's hard page limit.
-                    if reclaim_vectors and self._evict_knowledge_vectors():
+                    if reclaim_vectors and self._evict_passage_vectors():
                         self._replace_source(document, revision, target, reclaim_vectors=False)
                         return
                     raise ContentSearchQuotaError(
@@ -436,8 +440,8 @@ class ContentSearchIndex:
                     ) from exc
                 raise ContentSearchUnavailableError("Local search indexing failed.") from exc
 
-    def _evict_knowledge_vectors(self) -> bool:
-        if not self._knowledge_vectors_available:
+    def _evict_passage_vectors(self) -> bool:
+        if not self._passage_vectors_available:
             return False
         try:
             return self._connection.execute("DELETE FROM search_knowledge_vectors").rowcount > 0
@@ -495,76 +499,93 @@ class ContentSearchIndex:
                     "Local search metadata is unavailable."
                 ) from exc
 
-    async def knowledge_to_embed(
-        self, owner_id: str, profile: str, *, after: str = "",
+    async def passage_source_to_embed(
+        self, owner_id: str, profile: str, *, kind: str, after: str = "", dimensions: int | None = None,
     ) -> dict[str, Any] | None:
-        """Return one ordinary Knowledge source needing vectors for this profile."""
+        """Return one ordinary saved source needing vectors for this profile."""
         _identifier(owner_id, "owner")
         _vector_profile(profile)
+        if kind not in PASSAGE_WINDOW_LIMITS:
+            raise ContentSearchQueryError("Unsupported passage source kind.")
+        if dimensions is not None and (type(dimensions) is not int or not 1 <= dimensions <= 8_192):
+            raise ContentSearchQueryError("Invalid search embedding dimensions.")
         if after:
             _identifier(after, "source cursor")
-        if not self._knowledge_vectors_available:
+        if not self._passage_vectors_available:
             return None
-        return await anyio.to_thread.run_sync(self._knowledge_to_embed, owner_id, profile, after)
+        return await anyio.to_thread.run_sync(self._passage_source_to_embed, owner_id, profile, kind, after, dimensions)
 
-    def _knowledge_to_embed(self, owner_id: str, profile: str, after: str) -> dict[str, Any] | None:
+    def _passage_source_to_embed(
+        self, owner_id: str, profile: str, kind: str, after: str, dimensions: int | None,
+    ) -> dict[str, Any] | None:
         with self._lock:
             self._check_open()
             try:
-                global_bytes, owner_bytes = self._knowledge_vector_usage(owner_id)
-                can_grow = (
-                    global_bytes < _MAX_GLOBAL_KNOWLEDGE_VECTOR_BYTES
-                    and owner_bytes < _MAX_OWNER_KNOWLEDGE_VECTOR_BYTES
-                    and self._knowledge_vector_headroom() > 0
+                global_bytes, owner_bytes = self._passage_vector_usage(owner_id, kind)
+                available = min(
+                    _MAX_GLOBAL_PASSAGE_VECTOR_BYTES - global_bytes,
+                    _MAX_OWNER_PASSAGE_VECTOR_BYTES - owner_bytes,
+                    self._passage_vector_headroom(),
                 )
+                row_bytes = 4 * (dimensions or 0) + len(owner_id.encode()) + len(profile) + 64
+                # Estimate the maximum windows for this body. Credit any old profile's rows
+                # because publication replaces them, including when the allowance is full.
                 row = self._connection.execute(
                     "SELECT s.* FROM search_sources s WHERE s.owner_id=? AND s.source_id>? "
-                    "AND s.kind='knowledge' AND s.private_required=0 AND s.project_id IS NOT NULL "
-                    "AND s.char_count>0 AND (? OR EXISTS (SELECT 1 FROM search_knowledge_vectors v "
-                    "WHERE v.owner_id=s.owner_id AND v.source_id=s.source_id)) "
+                    "AND s.kind=? AND s.private_required=0 AND (s.kind='agent' OR s.project_id IS NOT NULL) "
+                    "AND s.char_count>0 "
                     "AND NOT EXISTS (SELECT 1 FROM search_knowledge_vectors v "
                     "WHERE v.owner_id=s.owner_id AND v.source_id=s.source_id AND v.profile=?) "
+                    "AND (CASE WHEN ? IS NULL THEN 1 ELSE MIN(?, (MAX(0,s.char_count-?)+?-1)/?+1) "
+                    "* (?+length(CAST(s.source_id AS BLOB))) END) "
+                    "<= ? + COALESCE((SELECT SUM(v.byte_cost) FROM search_knowledge_vectors v "
+                    "WHERE v.owner_id=s.owner_id AND v.source_id=s.source_id),0) "
                     "ORDER BY s.source_id LIMIT 1",
-                    (owner_id, after, can_grow, profile),
+                    (
+                        owner_id, after, kind, profile, dimensions, PASSAGE_WINDOW_LIMITS[kind],
+                        PASSAGE_WINDOW_CHARS, PASSAGE_WINDOW_STEP, PASSAGE_WINDOW_STEP, row_bytes,
+                        max(0, available) if dimensions is None else available,
+                    ),
                 ).fetchone()
                 return self._metadata(row) if row is not None else None
             except sqlite3.Error as exc:
-                raise ContentSearchUnavailableError("Knowledge embedding metadata is unavailable.") from exc
+                raise ContentSearchUnavailableError("Passage embedding metadata is unavailable.") from exc
 
-    def _knowledge_vector_usage(self, owner_id: str) -> tuple[int, int]:
+    def _passage_vector_usage(self, owner_id: str, kind: str) -> tuple[int, int]:
         global_bytes, owner_bytes = self._connection.execute(
-            "SELECT COALESCE(SUM(byte_cost),0), "
-            "COALESCE(SUM(CASE WHEN owner_id=? THEN byte_cost ELSE 0 END),0) "
-            "FROM search_knowledge_vectors",
-            (owner_id,),
+            "SELECT COALESCE(SUM(v.byte_cost),0), "
+            "COALESCE(SUM(CASE WHEN v.owner_id=? THEN v.byte_cost ELSE 0 END),0) "
+            "FROM search_knowledge_vectors v JOIN search_sources s "
+            "ON s.owner_id=v.owner_id AND s.source_id=v.source_id WHERE s.kind=?",
+            (owner_id, kind),
         ).fetchone()
         return global_bytes, owner_bytes
 
-    def _knowledge_vector_headroom(self) -> int:
+    def _passage_vector_headroom(self) -> int:
         def pragma(name: str) -> int:
             return self._connection.execute(f"PRAGMA {name}").fetchone()[0]
 
         pages = pragma("max_page_count") - pragma("page_count") + pragma("freelist_count")
         return pages * pragma("page_size") - _LEXICAL_SPACE_RESERVE_BYTES
 
-    async def replace_knowledge_vectors(
+    async def replace_passage_vectors(
         self, document: SearchDocument, profile: str, windows: list[tuple[int, int, list[float]]],
     ) -> bool:
-        """Publish a complete batch for the unchanged ordinary Knowledge projection."""
+        """Publish all windows atomically for the unchanged ordinary source."""
         if (
-            not self._knowledge_vectors_available or document.kind != "knowledge"
-            or document.private_required or document.project_id is None
+            not self._passage_vectors_available or document.kind not in PASSAGE_WINDOW_LIMITS
+            or document.private_required or (document.kind == "knowledge" and document.project_id is None)
         ):
             return False
         _vector_profile(profile)
-        return await anyio.to_thread.run_sync(self._replace_knowledge_vectors, document, profile, windows)
+        return await anyio.to_thread.run_sync(self._replace_passage_vectors, document, profile, windows)
 
-    def _replace_knowledge_vectors(
+    def _replace_passage_vectors(
         self, document: SearchDocument, profile: str, windows: list[tuple[int, int, list[float]]],
     ) -> bool:
         revision, _ = self._validate_document(document)
-        if not isinstance(windows, list) or not 1 <= len(windows) <= _MAX_KNOWLEDGE_VECTOR_WINDOWS:
-            raise ContentSearchQueryError("Invalid Knowledge embedding window count.")
+        if not isinstance(windows, list) or not 1 <= len(windows) <= PASSAGE_WINDOW_LIMITS[document.kind]:
+            raise ContentSearchQueryError("Invalid passage embedding window count.")
         rows = []
         offsets = set()
         dimensions = None
@@ -573,18 +594,18 @@ class ContentSearchIndex:
         metadata_bytes = len(owner.encode()) + len(source_id.encode()) + len(profile) + 64
         for window in windows:
             if not isinstance(window, (tuple, list)) or len(window) != 3:
-                raise ContentSearchQueryError("Invalid Knowledge embedding window.")
+                raise ContentSearchQueryError("Invalid passage embedding window.")
             offset, length, vector = window
             if (
                 type(offset) is not int or type(length) is not int or offset < 0
-                or not 1 <= length <= _MAX_KNOWLEDGE_VECTOR_WINDOW_CHARS
+                or not 1 <= length <= PASSAGE_WINDOW_CHARS
                 or offset in offsets or offset + length > len(document.text)
                 or not document.text[offset : offset + length].strip()
             ):
-                raise ContentSearchQueryError("Invalid Knowledge embedding window.")
+                raise ContentSearchQueryError("Invalid passage embedding window.")
             unit = _unit_search_vector(vector)
             if dimensions is not None and len(unit) != dimensions:
-                raise ContentSearchQueryError("Knowledge embedding dimensions differ within the batch.")
+                raise ContentSearchQueryError("Passage embedding dimensions differ within the source.")
             dimensions = len(unit)
             blob = struct.pack(f"<{dimensions}f", *unit)
             rows.append((owner, source_id, profile, offset, length, blob, len(blob) + metadata_bytes))
@@ -598,9 +619,9 @@ class ContentSearchIndex:
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 parent = connection.execute(
-                    "SELECT 1 FROM search_sources WHERE owner_id=? AND source_id=? AND kind='knowledge' "
-                    "AND private_required=0 AND project_id=? AND revision_json=? AND body_hash=?",
-                    (owner, source_id, document.project_id, revision, body_hash),
+                    "SELECT 1 FROM search_sources WHERE owner_id=? AND source_id=? AND kind=? "
+                    "AND private_required=0 AND project_id IS ? AND revision_json=? AND body_hash=?",
+                    (owner, source_id, document.kind, document.project_id, revision, body_hash),
                 ).fetchone()
                 if parent is None:
                     connection.execute("ROLLBACK")
@@ -609,11 +630,11 @@ class ContentSearchIndex:
                     "DELETE FROM search_knowledge_vectors WHERE owner_id=? AND source_id=?",
                     (owner, source_id),
                 )
-                global_bytes, owner_bytes = self._knowledge_vector_usage(owner)
+                global_bytes, owner_bytes = self._passage_vector_usage(owner, document.kind)
                 if (
-                    global_bytes + new_bytes > _MAX_GLOBAL_KNOWLEDGE_VECTOR_BYTES
-                    or owner_bytes + new_bytes > _MAX_OWNER_KNOWLEDGE_VECTOR_BYTES
-                    or new_bytes > self._knowledge_vector_headroom()
+                    global_bytes + new_bytes > _MAX_GLOBAL_PASSAGE_VECTOR_BYTES
+                    or owner_bytes + new_bytes > _MAX_OWNER_PASSAGE_VECTOR_BYTES
+                    or new_bytes > self._passage_vector_headroom()
                 ):
                     connection.execute("ROLLBACK")
                     return False
@@ -625,26 +646,30 @@ class ContentSearchIndex:
                     connection.execute("ROLLBACK")
                 if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
                     return False
-                raise ContentSearchUnavailableError("Knowledge embeddings could not be saved.") from exc
+                raise ContentSearchUnavailableError("Passage embeddings could not be saved.") from exc
 
-    async def related_knowledge_vectors(
-        self, owner_id: str, profile: str, vector: list[float], *, project_id: str | None,
+    async def related_passage_vectors(
+        self, owner_id: str, profile: str, vector: list[float], *, kinds: tuple[str, ...], project_id: str | None,
         archived: bool | None, since: date | None, until: date | None, exclude: set[str],
         min_score: float,
     ) -> list[tuple[str, str, int, int]]:
         """Rank one stored window per source inside the requested ordinary scope."""
         _identifier(owner_id, "owner")
         _vector_profile(profile)
-        if len(exclude) > MAX_CANDIDATES or type(min_score) not in {int, float} or not -1 <= min_score <= 1:
+        if (
+            not 1 <= len(kinds) <= len(PASSAGE_WINDOW_LIMITS)
+            or any(kind not in PASSAGE_WINDOW_LIMITS for kind in kinds)
+            or len(exclude) > MAX_CANDIDATES or type(min_score) not in {int, float} or not -1 <= min_score <= 1
+        ):
             raise ContentSearchQueryError("Invalid related search bounds.")
-        if not self._knowledge_vectors_available:
+        if not self._passage_vectors_available:
             return []
-        filters = _related_filters(owner_id, "knowledge", False, project_id, archived, since, until)
+        filters = _related_filters(owner_id, json.dumps(kinds), False, project_id, archived, since, until)
         return await anyio.to_thread.run_sync(
-            self._related_knowledge_vectors, (*filters, json.dumps(sorted(exclude)), profile), vector, min_score,
+            self._related_passage_vectors, (*filters, json.dumps(sorted(exclude)), profile), vector, min_score,
         )
 
-    def _related_knowledge_vectors(
+    def _related_passage_vectors(
         self, parameters: tuple, vector: list[float], min_score: float,
     ) -> list[tuple[str, str, int, int]]:
         query = _unit_search_vector(vector)
@@ -656,12 +681,13 @@ class ContentSearchIndex:
                     "SELECT s.source_id, s.revision_json, v.offset, v.window_length, v.vector "  # noqa: S608
                     "FROM search_sources s JOIN search_knowledge_vectors v "
                     "ON v.owner_id=s.owner_id AND v.source_id=s.source_id "
-                    f"WHERE {_RELATED_SOURCE_SCOPE} AND v.profile=? AND length(v.vector)=? "
+                    "WHERE s.owner_id=? AND s.kind IN (SELECT value FROM json_each(?)) "
+                    f"AND {_RELATED_SOURCE_FILTERS} AND v.profile=? AND length(v.vector)=? "
                     "ORDER BY s.source_id, v.offset",
                     (*parameters, codec.size),
                 ).fetchall()
             except sqlite3.Error as exc:
-                raise ContentSearchUnavailableError("Local Knowledge embeddings are unavailable.") from exc
+                raise ContentSearchUnavailableError("Local passage embeddings are unavailable.") from exc
 
         # Compute similarity after releasing the lexical index's connection lock.
         best = {}
@@ -672,7 +698,7 @@ class ContentSearchIndex:
         ranked = sorted(best.items(), key=lambda item: (-item[1][0], item[0]))
         return [
             (source_id, str(json.loads(revision)), offset, length)
-            for source_id, (_, revision, offset, length) in ranked[:_MAX_KNOWLEDGE_VECTOR_HITS]
+            for source_id, (_, revision, offset, length) in ranked[:_MAX_PASSAGE_VECTOR_HITS]
         ]
 
     async def related_search_sources(

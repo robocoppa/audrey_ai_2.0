@@ -13,12 +13,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
-from itertools import islice, pairwise, zip_longest
+from itertools import batched, islice, pairwise, zip_longest
 from typing import TYPE_CHECKING, Any
 
 from audrey.content_search import (
     EXCERPT_CHARS,
     MAX_RELATED_SOURCES_PER_PROFILE,
+    PASSAGE_WINDOW_CHARS,
+    PASSAGE_WINDOW_LIMITS,
+    PASSAGE_WINDOW_STEP,
     ContentSearchError,
     ContentSearchIndex,
     SearchDocument,
@@ -42,13 +45,13 @@ _INDEXED_FILE_LIMIT = 4
 _INDEXED_FILE_READS = 8
 _INDEXED_CHAT_LIMIT = 4
 _INDEXED_CHAT_READS = 8
-_INDEXED_KNOWLEDGE_LIMIT = 4
-_INDEXED_KNOWLEDGE_READS = 8
+_INDEXED_PASSAGE_LIMIT = 4
+_INDEXED_PASSAGE_READS = 8
 _INDEXED_LOOKUP_TIMEOUT = 3
-_KNOWLEDGE_RESCAN_SECONDS = 30
+_PASSAGE_RESCAN_SECONDS = 30
+_PASSAGE_STORAGE_RETRY_SECONDS = 5 * 60
+_PASSAGE_KINDS = ("knowledge", "agent")
 _ARCHIVE_MESSAGE_CHARS = 32_000
-_EXPANDED_PASSAGE_CHARS = 600
-_KNOWLEDGE_WINDOW_STEP = 500
 
 
 @dataclass
@@ -61,8 +64,8 @@ class _OwnerScan:
     coverage: dict[str, SearchCoverageIssue] = field(default_factory=dict)
     completed_at: float = 0
     indexed: dict[str, dict] | None = None
-    knowledge_after: str = ""
-    knowledge_retry_at: float = 0
+    passage_after: dict[str, str] = field(default_factory=dict)
+    passage_retry_at: dict[str, float] = field(default_factory=dict)
     generation: int = field(default_factory=lambda: secrets.randbits(64))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -82,11 +85,11 @@ def _passages(
     document: SearchDocument, preferred_offset: int | None, *,
     cover_knowledge: bool, expand_report: bool,
 ) -> list[RelatedPassage]:
-    width = _EXPANDED_PASSAGE_CHARS if cover_knowledge or expand_report else EXCERPT_CHARS
+    width = PASSAGE_WINDOW_CHARS if cover_knowledge or expand_report else EXCERPT_CHARS
     last = max(0, len(document.text) - width)
     if cover_knowledge:
         # Sixteen overlapping windows can cover the 8,000-character textbox.
-        offsets = (*range(0, last, _KNOWLEDGE_WINDOW_STEP), last)
+        offsets = (*range(0, last, PASSAGE_WINDOW_STEP), last)
     else:
         offsets = (0, last, last // 2) if last > width else (0, last)
     if preferred_offset is not None:
@@ -151,7 +154,7 @@ def _valid_excerpt(document: SearchDocument, candidate: dict) -> bool:
 
 
 class ContentSearchService:
-    """One small indexing worker, independent of model and embedding services.
+    """Bounded lexical indexing with optional local passage backfill.
 
     Owners are admitted by an authenticated request or recovered from the existing
     projection. Each pass advances bounded keyset pages, then removes obsolete
@@ -168,7 +171,7 @@ class ContentSearchService:
         private_semantic_enabled: bool = False,
         indexed_file_search: IndexedFileSearch | None = None,
         indexed_chat_search: IndexedChatSearch | None = None,
-        knowledge_ranker: SemanticSearchRanker | None = None,
+        passage_ranker: SemanticSearchRanker | None = None,
     ):
         self.store = store
         self.reader = reader
@@ -176,14 +179,14 @@ class ContentSearchService:
         self._owners: dict[str, _OwnerScan] = {}
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
-        self._knowledge_wake = asyncio.Event()
-        self._knowledge_task: asyncio.Task[None] | None = None
+        self._passage_wake = asyncio.Event()
+        self._passage_task: asyncio.Task[None] | None = None
         self.requests = asyncio.Semaphore(4)
         self.semantic_rankers = semantic_rankers or {}
         self.private_semantic_enabled = private_semantic_enabled
         self.indexed_file_search = indexed_file_search
         self.indexed_chat_search = indexed_chat_search
-        self.knowledge_ranker = knowledge_ranker
+        self.passage_ranker = passage_ranker
         self._related_request = asyncio.Lock()
 
     def _private_search_current(self, owner: str, project_id: str | None) -> bool:
@@ -307,7 +310,7 @@ class ContentSearchService:
         matches_filters: Callable[[SearchDocument], bool],
         private_required: bool = False,
     ) -> tuple[list[RelatedPassage], bool, bool]:
-        """Rank ephemeral passages only after checking their canonical sources."""
+        """Rank local passages and return matches from their canonical sources."""
         if not self.semantic_rankers or self._related_request.locked():
             raise SemanticSearchUnavailableError("Related search is unavailable.")
         if private_required and not self._private_search_current(owner, project_id):
@@ -316,10 +319,9 @@ class ContentSearchService:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 12
         cover_knowledge = kind == "knowledge" and project_id is not None
-        search_knowledge_index = (
-            kind == "knowledge" and project_id is None and not private_required
-            and self.knowledge_ranker is not None
-        )
+        passage_kinds = ()
+        if self.passage_ranker is not None and not private_required and not cover_knowledge:
+            passage_kinds = tuple(source_kind for source_kind in _PASSAGE_KINDS if kind in {"all", source_kind})
         async with self._related_request, asyncio.timeout_at(deadline):
             groups: dict[str, list[tuple[SearchDocument, int | None]]] = {
                 "message": [], "document": [],
@@ -381,7 +383,8 @@ class ContentSearchService:
                 limited |= len(candidates) > SEMANTIC_MAX_PASSAGES
                 batch = candidates[:SEMANTIC_MAX_PASSAGES]
                 indexed_ids = indexed_chat_ids if profile == "message" else indexed_file_ids
-                if not batch and not indexed_ids and not (search_knowledge_index and stale):
+                search_passages = profile == "document" and bool(passage_kinds)
+                if not batch and not indexed_ids and not (search_passages and stale):
                     continue
                 ranker = self.semantic_rankers.get(profile)
                 if ranker is None:
@@ -392,7 +395,7 @@ class ContentSearchService:
                     sources = {passage.document.source_id: passage.document for passage in batch}
                     authorize = partial(self._private_batch_current, owner, project_id, tuple(sources.values()))
                     order = await ranker.rank(owner, query, inputs, authorize=authorize)
-                elif indexed_ids or search_knowledge_index:
+                elif indexed_ids or search_passages:
                     order, vector = await ranker.rank_with_vector(owner, query, inputs)
                 else:
                     order = await ranker.rank(owner, query, inputs)
@@ -402,21 +405,23 @@ class ContentSearchService:
                     passage = batch[index]
                     by_source.setdefault(passage.document.source_id, passage)
                 if vector is not None:
-                    excluded = exclude | by_source.keys()
-                    if search_knowledge_index:
+                    if search_passages:
                         run_lookup = partial(
-                            self._indexed_knowledge_passages, owner, namespace, vector,
-                            profile=ranker.profile.identity, archived=archived, since=since, until=until,
-                            exclude=excluded, matches_filters=matches_filters, min_score=ranker.min_score,
+                            self._indexed_saved_passages, owner, namespace, vector,
+                            profile=ranker.profile.identity, kinds=passage_kinds, project_id=project_id,
+                            archived=archived, since=since, until=until, exclude=exclude,
+                            matches_filters=matches_filters, min_score=ranker.min_score,
                         )
-                    else:
+                        indexed_lookups.append((len(ranked), run_lookup))
+                        ranked.append([])
+                    if indexed_ids:
                         lookup = self._indexed_chat_passages if profile == "message" else self._indexed_file_passages
                         run_lookup = partial(
-                            lookup, owner, namespace, vector, indexed_ids, excluded,
+                            lookup, owner, namespace, vector, indexed_ids, exclude | by_source.keys(),
                             matches_filters, min_score=ranker.min_score,
                         )
-                    indexed_lookups.append((len(ranked), run_lookup))
-                    ranked.append([])
+                        indexed_lookups.append((len(ranked), run_lookup))
+                        ranked.append([])
                 ranked.append(list(by_source.values()))
 
             # Finish ranking the local sample first. An optional index lookup's
@@ -436,30 +441,40 @@ class ContentSearchService:
             if private_required and not self._private_search_current(owner, project_id):
                 raise SemanticSearchUnavailableError("Private related search is unavailable.")
             # Merge ranks instead of comparing similarity across embedding profiles.
-            merged = (passage for row in zip_longest(*ranked) for passage in row if passage is not None)
-            return list(islice(merged, _RELATED_LIMIT)), limited, stale
+            indexed_matches = {
+                passage.document.source_id: passage
+                for position, _ in indexed_lookups for passage in ranked[position]
+            }
+            merged = {}
+            for row in zip_longest(*ranked):
+                for passage in row:
+                    if passage is not None:
+                        source_id = passage.document.source_id
+                        merged.setdefault(source_id, indexed_matches.get(source_id, passage))
+            return list(islice(merged.values(), _RELATED_LIMIT)), limited, stale
 
-    async def _indexed_knowledge_passages(
-        self, owner: str, namespace: str, vector: list[float], *, profile: str,
+    async def _indexed_saved_passages(
+        self, owner: str, namespace: str, vector: list[float], *, profile: str, kinds: tuple[str, ...],
+        project_id: str | None,
         archived: bool | None, since: date | None, until: date | None, exclude: set[str],
         matches_filters: Callable[[SearchDocument], bool], min_score: float,
     ) -> list[RelatedPassage]:
-        hints = await self.index.related_knowledge_vectors(
-            owner, profile, vector, project_id=None, archived=archived, since=since, until=until,
+        hints = await self.index.related_passage_vectors(
+            owner, profile, vector, kinds=kinds, project_id=project_id, archived=archived, since=since, until=until,
             exclude=exclude, min_score=min_score,
         )
         matches = []
-        for source_id, revision, offset, length in hints[:_INDEXED_KNOWLEDGE_READS]:
+        for source_id, revision, offset, length in hints[:_INDEXED_PASSAGE_READS]:
             document = await self.reader.resolve(owner, namespace, source_id)
             if (
-                document is None or document.owner_id != owner or document.kind != "knowledge"
+                document is None or document.owner_id != owner or document.kind not in kinds
                 or document.private_required or str(document.revision) != revision
                 or not matches_filters(document) or not self.reader.is_current(document)
                 or offset + length > len(document.text)
             ):
                 continue
             matches.append(RelatedPassage(document, offset, length))
-            if len(matches) == _INDEXED_KNOWLEDGE_LIMIT:
+            if len(matches) == _INDEXED_PASSAGE_LIMIT:
                 break
         return matches
 
@@ -472,21 +487,21 @@ class ContentSearchService:
                 self._owners[owner] = _OwnerScan(principal.storage_namespace)
         self._task = asyncio.create_task(self._run(), name="audrey.content_search")
         self._wake.set()
-        if self.knowledge_ranker is not None:
-            self._knowledge_task = asyncio.create_task(
-                self._run_knowledge_index(self.knowledge_ranker), name="audrey.knowledge_search_index",
+        if self.passage_ranker is not None:
+            self._passage_task = asyncio.create_task(
+                self._run_passage_index(self.passage_ranker), name="audrey.saved_passage_search_index",
             )
-            self._knowledge_wake.set()
+            self._passage_wake.set()
 
     async def stop(self) -> None:
-        tasks = [task for task in (self._task, self._knowledge_task) if task is not None]
+        tasks = [task for task in (self._task, self._passage_task) if task is not None]
         for task in tasks:
             task.cancel()
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._task = None
-        self._knowledge_task = None
+        self._passage_task = None
 
     async def purge_owner(self, owner: str) -> None:
         """Purge cached personal text after canonical deletion fences are installed."""
@@ -531,7 +546,7 @@ class ContentSearchService:
                     await self.index.remove_source(owner, source_id)
                     scan.seen.discard(source_id)
                 self._changed(owner)
-        self._knowledge_wake.set()
+        self._passage_wake.set()
 
     @staticmethod
     def _restart_scan(scan: _OwnerScan) -> None:
@@ -618,8 +633,8 @@ class ContentSearchService:
                     try:
                         await self.index.replace_source(document)
                         scan.generation += 1
-                        if document.kind == "knowledge" and not document.private_required:
-                            self._knowledge_wake.set()
+                        if document.kind in _PASSAGE_KINDS and not document.private_required:
+                            self._passage_wake.set()
                     except ContentSearchError:
                         scan.warnings.add("Some sources exceed the local search allowance.")
                         # A failed replacement must not retain a previous text
@@ -661,55 +676,73 @@ class ContentSearchService:
             except TimeoutError:
                 pass
 
-    async def _run_knowledge_index(self, ranker: SemanticSearchRanker) -> None:
-        """Backfill one ordinary note per owner per pass off the search path."""
+    async def _run_passage_index(self, ranker: SemanticSearchRanker) -> None:
+        """Backfill at most one ordinary source per kind and owner per pass."""
         loop = asyncio.get_running_loop()
         while True:
-            self._knowledge_wake.clear()
+            self._passage_wake.clear()
             progressed = False
             for owner, scan in list(self._owners.items()):
-                if self._owners.get(owner) is not scan or scan.knowledge_retry_at > loop.time():
-                    continue
-                try:
-                    hint = await self.index.knowledge_to_embed(owner, ranker.profile.identity, after=scan.knowledge_after)
-                    if hint is None:
-                        scan.knowledge_after = ""
-                        scan.knowledge_retry_at = loop.time() + _KNOWLEDGE_RESCAN_SECONDS
+                for kind in _PASSAGE_KINDS:
+                    if self._owners.get(owner) is not scan or scan.passage_retry_at.get(kind, 0) > loop.time():
                         continue
-                    scan.knowledge_after = hint["source_id"]
-                    await self._index_knowledge_note(owner, scan, hint, ranker)
-                    progressed = True
-                except (ContentSearchError, SemanticSearchUnavailableError, sqlite3.Error, OSError):
-                    scan.knowledge_retry_at = loop.time() + _KNOWLEDGE_RESCAN_SECONDS
+                    try:
+                        hint = await self.index.passage_source_to_embed(
+                            owner, ranker.profile.identity, kind=kind, after=scan.passage_after.get(kind, ""),
+                            dimensions=ranker.profile.dimensions,
+                        )
+                        if hint is not None:
+                            scan.passage_after[kind] = hint["source_id"]
+                            published = await self._index_passage_source(owner, scan, hint, ranker)
+                            if published is False:
+                                scan.passage_retry_at[kind] = loop.time() + _PASSAGE_STORAGE_RETRY_SECONDS
+                            progressed = True
+                            continue
+                        scan.passage_after.pop(kind, None)
+                    except (ContentSearchError, SemanticSearchUnavailableError, sqlite3.Error, OSError):
+                        pass
+                    scan.passage_retry_at[kind] = loop.time() + _PASSAGE_RESCAN_SECONDS
             if progressed:
                 await asyncio.sleep(0.1)
                 continue
             try:
-                await asyncio.wait_for(self._knowledge_wake.wait(), timeout=_KNOWLEDGE_RESCAN_SECONDS)
+                await asyncio.wait_for(self._passage_wake.wait(), timeout=_PASSAGE_RESCAN_SECONDS)
             except TimeoutError:
                 pass
 
-    async def _index_knowledge_note(
+    async def _index_passage_source(
         self, owner: str, scan: _OwnerScan, hint: dict, ranker: SemanticSearchRanker,
-    ) -> None:
+    ) -> bool | None:
         document = await self.reader.resolve(owner, scan.namespace, hint["source_id"])
         if (
-            document is None or document.private_required or not _same_document(document, hint)
+            document is None or document.kind not in _PASSAGE_KINDS or document.private_required
+            or not _same_document(document, hint)
             or not self.reader.is_current(document) or self._owners.get(owner) is not scan
         ):
-            return
+            return None
 
         def authorize() -> bool:
             return self._owners.get(owner) is scan and self.reader.is_current(document)
 
-        passages = _passages(document, None, cover_knowledge=True, expand_report=False)[:SEMANTIC_MAX_PASSAGES]
-        windows = [(passage.offset, passage.text) for passage in passages if passage.text.strip()]
-        vectors = await ranker.embed_passages(owner, [text for _, text in windows], authorize=authorize)
+        # Overlap the whole saved report in bounded batches. Increase the stride
+        # for legacy oversized sources so their ending still gets indexed.
+        last = max(0, len(document.text) - PASSAGE_WINDOW_CHARS)
+        intervals = PASSAGE_WINDOW_LIMITS[document.kind] - 1
+        stride = max(PASSAGE_WINDOW_STEP, (last + intervals - 1) // intervals)
+        offsets = (*range(0, last, stride), last)
+        windows = (
+            (offset, document.text[offset : offset + PASSAGE_WINDOW_CHARS]) for offset in offsets
+        )
+        embedded = []
+        for batch in batched(((offset, text) for offset, text in windows if text.strip()), SEMANTIC_MAX_PASSAGES):
+            if not authorize():
+                return None
+            vectors = await ranker.embed_passages(owner, [text for _, text in batch], authorize=authorize)
+            embedded.extend((offset, len(text), vector) for (offset, text), vector in zip(batch, vectors, strict=True))
         async with scan.lock:
-            if vectors and authorize():
-                await self.index.replace_knowledge_vectors(document, ranker.profile.identity, [
-                    (offset, len(text), vector) for (offset, text), vector in zip(windows, vectors, strict=True)
-                ])
+            if embedded and authorize():
+                return await self.index.replace_passage_vectors(document, ranker.profile.identity, embedded)
+        return None
 
     async def hydrate(self, owner: str, namespace: str, candidate: dict) -> SearchDocument | None:
         document = await self.reader.resolve(owner, namespace, candidate["source_id"])

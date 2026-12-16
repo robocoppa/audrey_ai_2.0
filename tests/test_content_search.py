@@ -248,10 +248,17 @@ def knowledge_document(**changes):
     })
 
 
-async def knowledge_matches(index, *, profile=_KNOWLEDGE_PROFILE, owner_id="alice", **filters):
-    return await index.related_knowledge_vectors(owner_id, profile, [1.0, 0.0], **{
+def report_document(**changes):
+    return document(**{
+        "source_id": "agent:report", "kind": "agent", "title": "Saved report",
+        "text": "A report about rainfall", **changes,
+    })
+
+
+async def passage_matches(index, *, profile=_KNOWLEDGE_PROFILE, owner_id="alice", **filters):
+    return await index.related_passage_vectors(owner_id, profile, [1.0, 0.0], **{
         "project_id": None, "archived": None, "since": None, "until": None, "exclude": set(),
-        "min_score": 0.5, **filters,
+        "kinds": ("knowledge",), "min_score": 0.5, **filters,
     })
 
 
@@ -264,40 +271,40 @@ async def test_knowledge_vectors_rank_owned_projects_in_one_embedding_profile(in
     for source in (first, older, private, other):
         await index.replace_source(source)
 
-    pending = await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE)
+    pending = await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="knowledge")
     assert pending["source_id"] == older.source_id and "text" not in pending
-    assert await index.replace_knowledge_vectors(first, _KNOWLEDGE_PROFILE, [
+    assert await index.replace_passage_vectors(first, _KNOWLEDGE_PROFILE, [
         (0, 3, [1.0, 1.0]), (4, 7, [2.0, 0.0]),
     ])
-    assert await index.replace_knowledge_vectors(older, _KNOWLEDGE_PROFILE, [(2, 5, [2.0, 1.0])])
-    assert await index.replace_knowledge_vectors(other, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
-    assert not await index.replace_knowledge_vectors(private, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
-    assert await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
-    assert await knowledge_matches(index) == [(first.source_id, "1", 4, 7), (older.source_id, "1", 2, 5)]
-    assert await knowledge_matches(index, owner_id="bob") == [(other.source_id, "1", 0, 3)]
-    assert await knowledge_matches(index, project_id=older.project_id) == [(older.source_id, "1", 2, 5)]
-    assert await knowledge_matches(index, since=date(2026, 10, 10)) == [(first.source_id, "1", 4, 7)]
-    assert await knowledge_matches(index, exclude={first.source_id}) == [(older.source_id, "1", 2, 5)]
-    assert await knowledge_matches(index, profile="b" * 64) == []
+    assert await index.replace_passage_vectors(older, _KNOWLEDGE_PROFILE, [(2, 5, [2.0, 1.0])])
+    assert await index.replace_passage_vectors(other, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
+    assert not await index.replace_passage_vectors(private, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, 0.0])])
+    assert await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="knowledge") is None
+    assert await passage_matches(index) == [(first.source_id, "1", 4, 7), (older.source_id, "1", 2, 5)]
+    assert await passage_matches(index, owner_id="bob") == [(other.source_id, "1", 0, 3)]
+    assert await passage_matches(index, project_id=older.project_id) == [(older.source_id, "1", 2, 5)]
+    assert await passage_matches(index, since=date(2026, 10, 10)) == [(first.source_id, "1", 4, 7)]
+    assert await passage_matches(index, exclude={first.source_id}) == [(older.source_id, "1", 2, 5)]
+    assert await passage_matches(index, profile="b" * 64) == []
 
 
 async def test_knowledge_vectors_require_current_projection_and_are_removed_with_owner(index):
     source = knowledge_document()
     await index.replace_source(source)
     vectors = [(0, 3, [1.0, 0.0])]
-    assert await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, vectors)
+    assert await index.replace_passage_vectors(source, _KNOWLEDGE_PROFILE, vectors)
     with pytest.raises(ContentSearchQueryError):
-        await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, float("nan")])])
-    assert await knowledge_matches(index) == [(source.source_id, "1", 0, 3)]
+        await index.replace_passage_vectors(source, _KNOWLEDGE_PROFILE, [(0, 3, [1.0, float("nan")])])
+    assert await passage_matches(index) == [(source.source_id, "1", 0, 3)]
 
     updated = replace(source, text="Updated text with the same revision")
     await index.replace_source(updated)
-    assert not await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, vectors)
-    assert await knowledge_matches(index) == []
-    assert await index.replace_knowledge_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
+    assert not await index.replace_passage_vectors(source, _KNOWLEDGE_PROFILE, vectors)
+    assert await passage_matches(index) == []
+    assert await index.replace_passage_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
     await index.remove_owner("alice")
-    assert not await index.replace_knowledge_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
-    assert await knowledge_matches(index) == []
+    assert not await index.replace_passage_vectors(updated, _KNOWLEDGE_PROFILE, vectors)
+    assert await passage_matches(index) == []
 
 
 async def test_full_knowledge_vector_allowance_preserves_existing_projection(index, monkeypatch):
@@ -306,27 +313,125 @@ async def test_full_knowledge_vector_allowance_preserves_existing_projection(ind
     await index.replace_source(original)
     await index.replace_source(pending)
     vectors = [(0, 3, [1.0, 0.0])]
-    assert await index.replace_knowledge_vectors(original, _KNOWLEDGE_PROFILE, vectors)
+    assert await index.replace_passage_vectors(original, _KNOWLEDGE_PROFILE, vectors)
     byte_cost = index._connection.execute("SELECT byte_cost FROM search_knowledge_vectors").fetchone()[0]
-    monkeypatch.setattr(content_search, "_MAX_OWNER_KNOWLEDGE_VECTOR_BYTES", byte_cost)
-    assert await index.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
-    assert not await index.replace_knowledge_vectors(pending, _KNOWLEDGE_PROFILE, vectors)
+    monkeypatch.setattr(content_search, "_MAX_OWNER_PASSAGE_VECTOR_BYTES", byte_cost)
+    assert await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="knowledge") is None
+    assert not await index.replace_passage_vectors(pending, _KNOWLEDGE_PROFILE, vectors)
     new_profile = "b" * 64
-    assert (await index.knowledge_to_embed("alice", new_profile))["source_id"] == original.source_id
-    assert not await index.replace_knowledge_vectors(original, new_profile, [*vectors, (4, 7, [1.0, 0.0])])
-    assert await knowledge_matches(index) == [(original.source_id, "1", 0, 3)]
-    assert await index.replace_knowledge_vectors(original, new_profile, vectors)
-    assert await knowledge_matches(index) == []
-    assert await knowledge_matches(index, profile=new_profile) == [(original.source_id, "1", 0, 3)]
+    assert (await index.passage_source_to_embed("alice", new_profile, kind="knowledge"))["source_id"] == original.source_id
+    assert not await index.replace_passage_vectors(original, new_profile, [*vectors, (4, 7, [1.0, 0.0])])
+    assert await passage_matches(index) == [(original.source_id, "1", 0, 3)]
+    assert await index.replace_passage_vectors(original, new_profile, vectors)
+    assert await passage_matches(index) == []
+    assert await passage_matches(index, profile=new_profile) == [(original.source_id, "1", 0, 3)]
 
 
-async def test_exact_index_reclaims_knowledge_vectors_when_database_pages_are_full(index):
+async def test_agent_passage_vectors_cover_report_tails_and_follow_source_changes(tmp_path):
+    path = tmp_path / "search.sqlite"
+    tail = "🪶 an exact landmark for the saved report"
+    report = report_document(text="x" * 63_500 + tail)
+    index = ContentSearchIndex(path)
+    try:
+        await index.replace_source(report)
+        with pytest.raises(ContentSearchQueryError):
+            await index.replace_passage_vectors(report, _KNOWLEDGE_PROFILE, [(0, 601, [0.0, 1.0])])
+        windows = [(offset, 600, [0.0, 1.0]) for offset in range(0, 63_000, 500)]
+        windows.extend([(63_000, 500, [0.0, 1.0]), (63_500, len(tail), [1.0, 0.0])])
+        assert len(windows) == content_search.PASSAGE_WINDOW_LIMITS["agent"]
+        assert await index.replace_passage_vectors(report, _KNOWLEDGE_PROFILE, windows)
+        with pytest.raises(ContentSearchQueryError):
+            await index.replace_passage_vectors(report, _KNOWLEDGE_PROFILE, [*windows, (1, 2, [1.0, 0.0])])
+    finally:
+        index.close()
+
+    reopened = ContentSearchIndex(path)
+    try:
+        assert await passage_matches(reopened, kinds=("agent",)) == [(report.source_id, "1", 63_500, len(tail))]
+        moved = replace(report, revision=2, project_id="project-two")
+        await reopened.replace_source(moved)
+        assert not await reopened.replace_passage_vectors(report, _KNOWLEDGE_PROFILE, windows)
+        assert await passage_matches(reopened, kinds=("agent",)) == []
+        assert await reopened.replace_passage_vectors(moved, _KNOWLEDGE_PROFILE, windows)
+        assert await passage_matches(reopened, kinds=("agent",), project_id="project-one") == []
+        assert await passage_matches(reopened, kinds=("agent",), project_id="project-two") == [
+            (report.source_id, "2", 63_500, len(tail)),
+        ]
+        await reopened.remove_source("alice", report.source_id)
+        assert await passage_matches(reopened, kinds=("agent",)) == []
+    finally:
+        reopened.close()
+
+
+async def test_passage_vector_scope_and_quotas_are_separate_per_kind(index, monkeypatch):
+    standalone = report_document(source_id="agent:standalone", archived=True)
+    private = report_document(source_id="agent:private", private_required=True, project_id="project-one")
+    pending = report_document(source_id="agent:other", project_id="project-one")
+    other_owner = report_document(owner_id="bob")
+    note = knowledge_document()
+    for source in (standalone, private, pending, other_owner, note):
+        await index.replace_source(source)
+
+    assert (await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="agent"))["source_id"] == (
+        pending.source_id
+    )
+    assert (await index.passage_source_to_embed(
+        "alice", _KNOWLEDGE_PROFILE, kind="agent", after=pending.source_id,
+    ))["source_id"] == standalone.source_id
+    vectors = [(0, 3, [1.0, 0.0])]
+    assert await index.replace_passage_vectors(standalone, _KNOWLEDGE_PROFILE, vectors)
+    assert not await index.replace_passage_vectors(private, _KNOWLEDGE_PROFILE, vectors)
+    assert await index.replace_passage_vectors(other_owner, _KNOWLEDGE_PROFILE, [(4, 3, [1.0, 0.0])])
+    byte_cost = index._connection.execute(
+        "SELECT byte_cost FROM search_knowledge_vectors WHERE owner_id='alice'",
+    ).fetchone()[0]
+    monkeypatch.setattr(content_search, "_MAX_OWNER_PASSAGE_VECTOR_BYTES", byte_cost)
+    assert await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="agent") is None
+    assert not await index.replace_passage_vectors(pending, _KNOWLEDGE_PROFILE, vectors)
+    assert (await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="knowledge"))["source_id"] == (
+        note.source_id
+    )
+    assert await index.replace_passage_vectors(note, _KNOWLEDGE_PROFILE, vectors)
+    assert await passage_matches(index, kinds=("agent", "knowledge")) == [
+        (standalone.source_id, "1", 0, 3), (note.source_id, "1", 0, 3),
+    ]
+    assert await passage_matches(index, kinds=("agent", "knowledge"), archived=False) == [(note.source_id, "1", 0, 3)]
+    assert await passage_matches(index, kinds=("agent",), owner_id="bob") == [(other_owner.source_id, "1", 4, 3)]
+
+
+async def test_passage_backfill_preflights_windows_and_credits_replaced_vectors(index, monkeypatch):
+    long_report = report_document(source_id="agent:a", text="word " * 1200)
+    short_report = report_document(source_id="agent:b")
+    for source in (long_report, short_report):
+        await index.replace_source(source)
+
+    vector = [1.0] + [0.0] * 31
+    row_cost = 4 * len(vector) + len(short_report.source_id) + len(short_report.owner_id) + len(_KNOWLEDGE_PROFILE) + 64
+    monkeypatch.setattr(content_search, "_MAX_OWNER_PASSAGE_VECTOR_BYTES", row_cost)
+    [without_width, with_width] = [
+        await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="agent", dimensions=dimensions)
+        for dimensions in (None, len(vector))
+    ]
+    assert without_width["source_id"] == long_report.source_id
+    assert with_width["source_id"] == short_report.source_id
+
+    assert await index.replace_passage_vectors(short_report, _KNOWLEDGE_PROFILE, [(0, 3, vector)])
+    assert await index.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="agent", dimensions=32) is None
+    replacement = await index.passage_source_to_embed("alice", "b" * 64, kind="agent", dimensions=32)
+    assert replacement["source_id"] == short_report.source_id
+    assert await index.passage_source_to_embed("alice", "b" * 64, kind="agent", dimensions=33) is None
+
+
+async def test_exact_index_reclaims_passage_vectors_when_database_pages_are_full(index):
     source = knowledge_document(text="garden " * 500)
     await index.replace_source(source)
     vector = [1.0] + [0.0] * 8191
-    assert await index.replace_knowledge_vectors(source, _KNOWLEDGE_PROFILE, [
+    assert await index.replace_passage_vectors(source, _KNOWLEDGE_PROFILE, [
         (offset, 100, vector) for offset in range(0, 1600, 100)
     ])
+    report = report_document()
+    await index.replace_source(report)
+    assert await index.replace_passage_vectors(report, _KNOWLEDGE_PROFILE, [(0, 10, vector)])
     page_count = index._connection.execute("PRAGMA page_count").fetchone()[0]
     index._connection.execute(f"PRAGMA max_page_count={page_count}")
 
@@ -356,8 +461,8 @@ async def test_existing_full_database_keeps_exact_search_without_optional_table(
     reopened = ContentSearchIndex(path)
     try:
         assert len(await reopened.search("alice", "crusades")) == 1
-        assert await reopened.knowledge_to_embed("alice", _KNOWLEDGE_PROFILE) is None
-        assert await knowledge_matches(reopened) == []
+        assert await reopened.passage_source_to_embed("alice", _KNOWLEDGE_PROFILE, kind="knowledge") is None
+        assert await passage_matches(reopened) == []
     finally:
         reopened.close()
 
@@ -368,15 +473,15 @@ async def test_reopen_preserves_index_and_external_content_deletes(tmp_path):
     await first.replace_source(document())
     note = knowledge_document()
     await first.replace_source(note)
-    assert await first.replace_knowledge_vectors(note, _KNOWLEDGE_PROFILE, [(4, 7, [1.0, 0.0])])
+    assert await first.replace_passage_vectors(note, _KNOWLEDGE_PROFILE, [(4, 7, [1.0, 0.0])])
     first.close()
     second = ContentSearchIndex(path)
     assert len(await second.search("alice", "crusades")) == 1
-    assert await knowledge_matches(second) == [(note.source_id, "1", 4, 7)]
+    assert await passage_matches(second) == [(note.source_id, "1", 4, 7)]
     await second.remove_source("alice", "message:one")
     assert await second.search("alice", "crusades") == []
     await second.remove_source("alice", note.source_id)
-    assert await knowledge_matches(second) == []
+    assert await passage_matches(second) == []
     second.close()
 
 

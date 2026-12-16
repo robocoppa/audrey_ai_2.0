@@ -107,6 +107,9 @@ and Review can reopen an Agent's saved deliverables.
   Projects to find passages in older saved notes. A background worker builds a
   bounded local vector index. Results open the current saved text. Tower
   verification is open.
+- [x] **Related matches across saved Agent reports.** Choose Agents or All to
+  find relevant passages in older ordinary reports, including standalone reports.
+  Search opens the matching passage in the current report. Tower verification is open.
 
 ### Deferred follow-up
 
@@ -115,8 +118,6 @@ and Review can reopen an Agent's saved deliverables.
   controlled change remains unverified.
 - **Other Tower checks.** Project file addition, removal and saved text checks,
   Find text, the Agent/Watch header refresh, and multiple-page coverage.
-- **Search coverage.** Broader related matching across the saved collection of
-  Agent reports remains a possible follow-up.
 
 ## Current implementation slice
 
@@ -145,15 +146,14 @@ embedding profile, using Nomic for Chat and Qwen for the other sources.
 With Knowledge and one Project selected, overlapping passages cover the
 8,000-character saved textbox within the same budget. Multiple legacy notes
 share the passage budget and can yield partial results.
-Knowledge searches across All Projects also use a local index of ordinary note
-passages. A background worker embeds current notes in bounded batches. Search
-checks the owner and revision before returning a passage. Backfill and storage
-limits can leave some notes outside the index.
-With Agents selected, ranking takes wider passages and fills the largest
-gaps between sampled passages in each report. The same 16-passage budget is
-shared across reports, so long or numerous reports can yield partial results.
-Passages carry canonical character offsets. Query embeddings and sampled
-passages stay in memory for the request. Search reuses the scoped file index.
+Knowledge searches across All Projects and searches for Agent reports also use
+a local passage index. All sources searches can use both collections. A background
+worker embeds ordinary notes and reports in bounded overlapping batches. Search
+reuses the document query vector and checks each hit against the current owned
+source and selected filters. Backfill and storage limits can leave some reports
+or notes outside the index. Request-time sampling with Agents selected spreads
+the 16-passage ranking budget across reports. Passages carry canonical character
+offsets. Query embeddings and sampled passages stay in memory for the request.
 Exact search covers Private sources and remains available during embedding outages.
 Browser searches send the query in the request body. Selecting a Private
 Project and opting into related matches ranks only its current Private passages.

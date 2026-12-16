@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -477,6 +478,124 @@ async def test_related_agent_search_finds_a_passage_between_the_sampled_windows(
     search.current[0] = other_owner
     denied = await search.client.get("/api/search/source", params=link)
     assert denied.status_code == 404
+
+
+async def test_indexed_agent_search_reaches_older_reports_and_checks_current_access(native_search, monkeypatch):
+    search = native_search
+    owner, other_owner = search.owners
+    repository = search.store.agents
+    project = await search.store.projects.create(user_id=owner.user_id, name="Workshop")
+    private_project = await search.store.projects.create(
+        user_id=owner.user_id, name="Private workshop", private_required=True,
+    )
+    query = "secure entry"
+    detail = "The brass padlock sits beneath the blue shelf."
+    private_detail = "The spare brass padlock is behind the painted mural."
+    foreign_detail = "Another brass padlock belongs to the ceramic studio."
+    report = "🌱a" * 8_355 + detail + "b" * 1_800
+    newer_report = "The seed trays arrive on Monday."
+    identity = "d" * 64
+    now = datetime(2026, 11, 1, 12, tzinfo=UTC)
+    monkeypatch.setattr(repository, "_clock", lambda: now)
+
+    async def save_report(principal, objective, text, project_id=None):
+        nonlocal now
+        now += timedelta(days=1)
+
+        async def execute(_task, stage):
+            return text if stage == "review" else "Prepare the saved report."
+
+        task = await repository.create(
+            user_id=principal.user_id, objective=objective, request_id=objective, project_id=project_id,
+        )
+        assert await AgentRuntime(repository, execute).run_once()
+        completed = await repository.get(user_id=principal.user_id, task_id=task["id"])
+        assert completed["status"] == "completed"
+        return completed
+
+    old = await save_report(owner, "Workshop inventory", report, project.project_id)
+    for ordinal in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE):
+        await save_report(owner, f"Garden inventory {ordinal}", newer_report, project.project_id)
+    await save_report(owner, "Restricted inventory", private_detail, private_project.project_id)
+    foreign = await save_report(other_owner, "Studio inventory", foreign_detail)
+    expected_sources = {f"agent:{task['id']}:report" for task in (old, foreign)}
+    published, embedded = set(), []
+    ready = asyncio.Event()
+    publish = search.index.replace_passage_vectors
+
+    async def observe_indexing(document, profile, windows):
+        saved = await publish(document, profile, windows)
+        if saved:
+            published.add(document.source_id)
+            if expected_sources <= published:
+                ready.set()
+        return saved
+
+    async def rank_passages(passages):
+        return [index for index, passage in enumerate(passages) if "brass padlock" in passage]
+
+    class ReportRanker(SearchRanker):
+        profile = SimpleNamespace(identity=identity, dimensions=2)
+        min_score = 0.53
+
+        async def embed_passages(self, owner_id, passages, *, authorize):
+            assert authorize() and 0 < len(passages) <= SEMANTIC_MAX_PASSAGES
+            assert all(len(passage) <= 600 for passage in passages)
+            embedded.append((owner_id, passages))
+            return [[1.0, 0.0] if "brass padlock" in passage else [0.0, 1.0] for passage in passages]
+
+        async def rank_with_vector(self, owner_id, query, passages, *, authorize=None):
+            return await self.rank(owner_id, query, passages, authorize=authorize), [1.0, 0.0]
+
+    ranker = ReportRanker(rank_passages)
+    search.service.semantic_rankers = {"document": ranker}
+    search.service.passage_ranker = ranker
+    monkeypatch.setattr(search.index, "replace_passage_vectors", observe_indexing)
+    params = {"q": query, "mode": "semantic"}
+    exact = await search.client.post("/api/search", json={"q": query, "kind": "agent"})
+    assert exact.status_code == 200 and not exact.json()["items"]
+    assert not ranker.calls
+    await search.service.prepare(other_owner.user_id, other_owner.storage_namespace)
+    await search.service.start()
+    try:
+        async with asyncio.timeout(6):
+            await ready.wait()
+        owner_batches = [passages for owner_id, passages in embedded if owner_id == owner.user_id]
+        assert sum(any(passage.startswith("🌱a") for passage in batch) for batch in owner_batches) > 1
+        assert not any(private_detail in passage for batch in owner_batches for passage in batch)
+
+        for filters in ({"kind": "agent"}, {"kind": "all", "project_id": project.project_id}):
+            response = await search.client.post("/api/search", json={**params, **filters})
+            assert response.status_code == 200, response.text
+            assert response.json()["semantic_available"]
+            [result] = response.json()["items"]
+            assert result["match_kind"] == "semantic" and not result["private_required"]
+            assert result["target"]["task_id"] == old["id"]
+            assert result["offset"] > 16_000 and detail in result["excerpt"]
+            assert result["excerpt"] == report[result["offset"]:result["offset"] + 600]
+        assert len(ranker.calls) == 2
+        assert all(passages and set(passages) == {newer_report} for _, _, passages in ranker.calls)
+
+        link = {key: result[key] for key in ("source_id", "revision", "offset")}
+        opened = await search.client.get("/api/search/source", params=link)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["text"].startswith(result["excerpt"])
+
+        search.current[0] = other_owner
+        denied = await search.client.get("/api/search/source", params=link)
+        assert denied.status_code == 404
+        response = await search.client.post("/api/search", json={**params, "kind": "agent"})
+        assert response.status_code == 200, response.text
+        [result] = response.json()["items"]
+        assert result["target"]["task_id"] == foreign["id"]
+
+        search.current[0] = owner
+        assert await repository.delete(user_id=owner.user_id, task_id=old["id"], expected_revision=old["revision"])
+        response = await search.client.post("/api/search", json={**params, "kind": "agent"})
+        assert response.status_code == 200, response.text
+        assert not response.json()["items"]
+    finally:
+        await search.service.stop()
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -967,7 +1086,7 @@ async def test_indexed_knowledge_reaches_an_older_project_and_checks_the_current
 
     workshop = await search.store.projects.create(user_id=owner.user_id, name="Workshop")
     old_note = await save_note(owner, workshop, note)
-    assert await search.index.replace_knowledge_vectors(old_note, identity, [(500, 600, [1.0, 0.0])])
+    assert await search.index.replace_passage_vectors(old_note, identity, [(500, 600, [1.0, 0.0])])
     for ordinal in range(content_search.MAX_RELATED_SOURCES_PER_PROFILE + 1):
         project = await search.store.projects.create(user_id=owner.user_id, name=f"Garden {ordinal + 1}")
         await save_note(owner, project, f"{recent} Batch {ordinal + 1}.")
@@ -975,12 +1094,12 @@ async def test_indexed_knowledge_reaches_an_older_project_and_checks_the_current
         user_id=owner.user_id, name="Private details", private_required=True,
     )
     private_note = await save_note(owner, private_project, private)
-    assert not await search.index.replace_knowledge_vectors(
+    assert not await search.index.replace_passage_vectors(
         private_note, identity, [(0, len(private), [1.0, 0.0])],
     )
     foreign_project = await search.store.projects.create(user_id=other_owner.user_id, name="Other workshop")
     foreign_note = await save_note(other_owner, foreign_project, "The micrometer is on the shelf.")
-    assert await search.index.replace_knowledge_vectors(
+    assert await search.index.replace_passage_vectors(
         foreign_note, identity, [(0, len(foreign_note.text), [1.0, 0.0])],
     )
 
@@ -1000,7 +1119,7 @@ async def test_indexed_knowledge_reaches_an_older_project_and_checks_the_current
 
     ranker = KnowledgeRanker()
     search.service.semantic_rankers = {"document": ranker}
-    search.service.knowledge_ranker = ranker
+    search.service.passage_ranker = ranker
     params = {"q": query, "kind": "knowledge"}
     exact = await search.client.post("/api/search", json=params)
     assert exact.status_code == 200 and not exact.json()["items"]
@@ -1055,7 +1174,7 @@ async def test_background_knowledge_index_cannot_publish_a_late_embedding_after_
     embedded, write_attempts = [], []
 
     async def embed(owner_id, passages, *, authorize):
-        assert asyncio.current_task() is service._knowledge_task
+        assert asyncio.current_task() is service._passage_task
         assert owner_id == owner.user_id and authorize()
         embedded.extend(passages)
         if len(embedded) == 2:
@@ -1064,25 +1183,25 @@ async def test_background_knowledge_index_cannot_publish_a_late_embedding_after_
             assert not authorize()
         return [[1.0, 0.0] for _ in passages]
 
-    original_embed_note = service._index_knowledge_note
+    original_embed_note = service._index_passage_source
 
     async def observe_indexing(*args):
         await original_embed_note(*args)
         if entered.is_set():
             finished.set()
 
-    original_publish = search.index.replace_knowledge_vectors
+    original_publish = search.index.replace_passage_vectors
 
     async def observe_publish(document, profile, windows):
         write_attempts.append(document.source_id)
         return await original_publish(document, profile, windows)
 
-    monkeypatch.setattr(service, "_index_knowledge_note", observe_indexing)
-    monkeypatch.setattr(search.index, "replace_knowledge_vectors", observe_publish)
-    service.knowledge_ranker = SimpleNamespace(
+    monkeypatch.setattr(service, "_index_passage_source", observe_indexing)
+    monkeypatch.setattr(search.index, "replace_passage_vectors", observe_publish)
+    service.passage_ranker = SimpleNamespace(
         profile=SimpleNamespace(identity=identity, dimensions=2), embed_passages=embed,
     )
-    scope = dict(project_id=None, archived=None, since=None, until=None, exclude=set(), min_score=0.53)
+    scope = dict(kinds=("knowledge",), project_id=None, archived=None, since=None, until=None, exclude=set(), min_score=0.53)
 
     await service.start()
     try:
@@ -1091,7 +1210,7 @@ async def test_background_knowledge_index_cannot_publish_a_late_embedding_after_
             assert exact.status_code == 200 and len(exact.json()["items"]) == 2
             await entered.wait()
             assert sorted(embedded) == texts
-            [persisted] = await search.index.related_knowledge_vectors(owner.user_id, identity, [1.0, 0.0], **scope)
+            [persisted] = await search.index.related_passage_vectors(owner.user_id, identity, [1.0, 0.0], **scope)
             assert write_attempts == [persisted[0]]
 
             await search.store.purge_local_user_data(user_id=owner.user_id)
@@ -1100,7 +1219,7 @@ async def test_background_knowledge_index_cannot_publish_a_late_embedding_after_
             await finished.wait()
             assert write_attempts == [persisted[0]]
             assert await search.index.list_sources(owner.user_id) == []
-            assert await search.index.related_knowledge_vectors(owner.user_id, identity, [1.0, 0.0], **scope) == []
+            assert await search.index.related_passage_vectors(owner.user_id, identity, [1.0, 0.0], **scope) == []
     finally:
         await service.stop()
 
