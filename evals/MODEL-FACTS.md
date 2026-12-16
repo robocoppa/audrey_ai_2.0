@@ -610,11 +610,11 @@ latency gap and comparable correctness on the harder cases. The single pass
 leaves room for targeted repeats where the models differed. The automatic
 tallies cover the stated checks. Manual reading found additional mistakes.
 
-The Cloud mode configuration uses DeepSeek V4 Pro, GLM 5.3, and Hy4
-in that order for drafts. GLM and Hy4 tied on automated checks and GLM
-was faster. Kimi K3.1 Pro synthesizes the answer, with GLM 5.3 as its
-fallback. The configured order matters when fewer than three draft
-slots are available.
+After this bake-off, the Cloud mode used DeepSeek V4 Pro, GLM 5.3, and Hy4
+in that draft order. GLM 5.3 and Hy4 tied on automated checks and GLM 5.3
+was faster. Kimi K3.1 Pro synthesized the answer, with GLM 5.3 as its
+fallback. The configured order matters when fewer than three draft slots
+are available.
 
 ### DeepSeek V4 Pro
 
@@ -707,6 +707,34 @@ Installed metadata on October 7, Ollama 0.35.1, advertised:
 Metadata describes available controls, not whether every client forwarded them.
 Neither advertised `medium`; GLM did not advertise an off value. Repeated prose,
 coding, research, and vision comparisons for these versions remain absent.
+
+### DeepSeek V4.1 Flash 1214
+
+On December 16, 2026, Ollama listed `deepseek-v4.1-flash:cloud` and
+`:1017-cloud` under digest `567966df89fe`, with the 1214 release under
+`:1214-cloud` at `9262fa88970e`. The owner confirmed pulling the new tag.
+Ollama advertises tool calling, vision and thinking for 1214.
+[Ollama tags](https://ollama.com/library/deepseek-v4.1-flash/tags) ·
+[1214 capability listing](https://ollama.com/library/deepseek-v4.1-flash:1214-cloud)
+
+### GLM 5.4
+
+On December 16, 2026, the owner confirmed pulling `glm-5.4:cloud`. Ollama
+listed digest `4b0e5f5d7538` and advertised vision, tool calling and thinking.
+Z.ai documents `low`, `high` and `max` reasoning effort with thinking enabled.
+Audrey assigned 5.4 the former 5.3 routing, synthesis, Research and passthrough
+roles. The benchmark figures above were measured on 5.3.
+[Ollama tags](https://ollama.com/library/glm-5.4/tags) ·
+[Ollama capabilities](https://ollama.com/library/glm-5.4:cloud) ·
+[Z.ai migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
+
+### Amazon Ergo
+
+On December 16, 2026, the owner confirmed pulling `ergo:cloud`. Ollama
+listed digest `c4f89ed368a1` and advertised text input, tool calling and
+thinking. The cloud performance preset compares it with DeepSeek V4.1
+Flash 1214 and GLM 5.4. [Ollama tags](https://ollama.com/library/ergo/tags) ·
+[Performance preset](HARNESS-COMMANDS.md#deepseek-glm-and-ergo-performance-on-tower)
 
 ### Models without sufficient retained measurements
 

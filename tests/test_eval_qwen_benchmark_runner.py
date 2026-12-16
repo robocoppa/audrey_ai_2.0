@@ -14,6 +14,7 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
+_PERFORMANCE_PRESETS = ("qwen4-performance", "cloud-refresh-performance")
 
 _FAKE_DOCKER = """
 import json
@@ -111,11 +112,11 @@ def _wait_for_file(path: Path) -> None:
     assert path.exists(), f"launcher did not reach {path.name}"
 
 
-@pytest.mark.parametrize("flag", ["--qwen4-performance", "--cloud-bakeoff"])
-def test_preflight_foreground_skips_scoring_and_notifications(runner_env, flag):
+@pytest.mark.parametrize("preset", [*_PERFORMANCE_PRESETS, "cloud-bakeoff"])
+def test_preflight_foreground_skips_scoring_and_notifications(runner_env, preset):
     root, env = runner_env
     result = subprocess.run(
-        ["bash", str(_RUNNER), flag, "--check"],
+        ["bash", str(_RUNNER), f"--{preset}", "--check"],
         env=env, capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 0, result.stderr
@@ -125,14 +126,18 @@ def test_preflight_foreground_skips_scoring_and_notifications(runner_env, flag):
     assert "--rm" in check and "-d" not in check
     assert "--read-only" in check and "--env-file" not in check
     assert "collect" in check and "score" not in check and "--check" in check
-    assert ("qwen4-performance" in check) == (flag == "--qwen4-performance")
+    if preset in _PERFORMANCE_PRESETS:
+        assert check[check.index("--preset") + 1] == preset
+    else:
+        assert "--preset" not in check
     assert not _calls(root / "telegram.jsonl")
 
 
-def test_detached_qwen4_run_scores_offline_and_sends_comparison(runner_env):
+@pytest.mark.parametrize("preset", _PERFORMANCE_PRESETS)
+def test_detached_performance_run_scores_offline_and_sends_comparison(runner_env, preset):
     root, env = runner_env
     result = subprocess.run(
-        ["bash", str(_RUNNER), "--qwen4-performance", "--repeat", "2"],
+        ["bash", str(_RUNNER), f"--{preset}", "--repeat", "2"],
         env=env, capture_output=True, text=True, timeout=5,
     )
     try:
@@ -142,10 +147,11 @@ def test_detached_qwen4_run_scores_offline_and_sends_comparison(runner_env):
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")
         ))
+        assert preset in launch_log.name
         _wait_for_file(root / "waiting")
         assert not any("score" in call for call in _calls(root / "docker.jsonl"))
         [started] = _calls(root / "telegram.jsonl")
-        assert "qwen4-performance started" in started["message"]
+        assert f"{preset} started" in started["message"]
     finally:
         (root / "release").touch()
 
@@ -158,7 +164,7 @@ def test_detached_qwen4_run_scores_offline_and_sends_comparison(runner_env):
     operations = _calls(root / "docker.jsonl")
     [collect, score] = [call for call in operations if call[0] == "run"]
     assert collect[collect.index("--network") + 1] == "ollama-net"
-    assert collect[collect.index("--preset") + 1] == "qwen4-performance"
+    assert collect[collect.index("--preset") + 1] == preset
     assert collect[collect.index("--repeat") + 1] == "2"
     assert score[score.index("--network") + 1] == "none"
     assert any(mount.endswith(":/raw:ro") for mount in score)
@@ -175,10 +181,11 @@ def test_detached_qwen4_run_scores_offline_and_sends_comparison(runner_env):
     assert "fake-token" not in launch_log.read_text()
 
 
-def test_interrupt_stops_only_the_collector_and_reports_exit_130(runner_env):
+@pytest.mark.parametrize("preset", _PERFORMANCE_PRESETS)
+def test_interrupt_stops_only_the_collector_and_reports_exit_130(runner_env, preset):
     root, env = runner_env
     with subprocess.Popen(
-        ["bash", str(_RUNNER), "--qwen4-performance"],
+        ["bash", str(_RUNNER), f"--{preset}"],
         env={**env, "FOREGROUND": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as process:
         try:

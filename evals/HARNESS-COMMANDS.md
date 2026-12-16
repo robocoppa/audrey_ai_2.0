@@ -88,6 +88,32 @@ model residency.
 and `--only` with a case-name substring to isolate a prompt. Add `--check` to
 the exact intended options to verify the model list and count before generation.
 
+### DeepSeek, GLM and Ergo performance on Tower
+
+From `/mnt/user/appdata/audrey_ai_2.0`, check the three installed tags and
+the request count using the existing eval image.
+
+```bash
+evals/eval-onbox.sh --cloud-refresh-performance --check
+```
+
+Expect `deepseek-v4.1-flash:1214-cloud`, `glm-5.4:cloud`, `ergo:cloud` and
+`72 planned requests`. The preflight sends no inference requests. Start the
+run after the preflight succeeds.
+
+```bash
+evals/eval-onbox.sh --cloud-refresh-performance
+```
+
+The three models receive the same eight cases and three repeats with provider
+defaults. Each model also gets one priming request, reported separately. The
+comparison covers first visible text, total time, token throughput when Ollama
+reports it, stream failures, and automated answer checks. The launcher detaches
+and the watcher bot sends a start notice and attaches the comparison and answers
+on completion. Raw replies and reports are saved under
+`testing-out/<stamp>-cloud-refresh-performance/`. The same `--repeat`, `--full`,
+`--only` and `--models` options apply.
+
 ---
 
 ## 2. Eval compare — `eval_compare.py`  (LAPTOP or BOX)

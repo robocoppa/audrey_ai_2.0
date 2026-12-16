@@ -133,11 +133,11 @@ def test_kimi_k31_pro_leads_mixed_and_research_drafts(cfg):
 
 
 def test_cloud_only_panels_follow_the_bakeoff_draft_order(cfg):
-    expected_workers = ["deepseek-v4-pro:cloud", "glm-5.3:cloud", "hy4:cloud"]
+    expected_workers = ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
     for task, pool in cfg["deep_panel_cloud"].items():
         assert pool["workers"] == expected_workers, task
         assert pool["synthesizer"] == "kimi-k3.1-pro:cloud", task
-        assert pool["fallback_synth"] == "glm-5.3:cloud", task
+        assert pool["fallback_synth"] == "glm-5.4:cloud", task
     assert "hy4:cloud" in cfg["fast_path"]["tool_capable_models"]
 
 

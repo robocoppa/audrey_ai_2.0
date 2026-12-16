@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two model requests proving reasoning admission; no uploads or stored responses.
 
-Installed metadata confirmed Kimi supports false and GLM supports low.
+Kimi supports false. Z.ai documents named thinking levels for GLM 5.4.
 This checks protocol delivery, not a measured quality or token-saving effect.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 KIMI = "audrey_passthrough/kimi-k3:cloud"
-GLM = "audrey_passthrough/glm-5.3:cloud"
+GLM = "audrey_passthrough/glm-5.4:cloud"
 BASE_URL = os.getenv("AUDREY_SMOKE_BASE_URL", os.getenv("AUDREY_EVAL_BASE_URL", "")).rstrip("/").removesuffix("/v1")
 API_KEY = os.getenv("AUDREY_EVAL_API_KEY", "")
 TIMEOUT_SECONDS = float(os.getenv("AUDREY_RESPONSES_SMOKE_TIMEOUT_SECONDS", "300"))

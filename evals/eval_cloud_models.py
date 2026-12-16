@@ -36,6 +36,7 @@ BASELINES = (
 )
 MODELS = CANDIDATES + BASELINES
 QWEN4_PRESET = "qwen4-performance"
+CLOUD_REFRESH_PRESET = "cloud-refresh-performance"
 QWEN4_MODELS = (
     "qwen4:latest",
     "qwen3.8:latest",
@@ -46,7 +47,15 @@ QWEN4_MODELS = (
     "minimax-m3.1-flash:cloud",
     "hy4:cloud",
 )
-QWEN4_CASES = frozenset({
+PERFORMANCE_MODELS = {
+    QWEN4_PRESET: QWEN4_MODELS,
+    CLOUD_REFRESH_PRESET: ("deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "ergo:cloud"),
+}
+_PERFORMANCE_TITLES = {
+    QWEN4_PRESET: "Qwen 4",
+    CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
+}
+_COMPACT_CASES = frozenset({
     "code-hard-tokenizer",
     "code-word-frequency",
     "reasoning-markup-discount",
@@ -69,9 +78,9 @@ _NATIVE_DURATIONS = {
 }
 
 
-def _selected_models(override: str | None, *, benchmark: bool) -> tuple[str, ...]:
+def _selected_models(override: str | None, *, preset: str) -> tuple[str, ...]:
     if override is None:
-        return QWEN4_MODELS if benchmark else MODELS
+        return PERFORMANCE_MODELS.get(preset, MODELS)
     tags = tuple(tag.strip() for tag in override.split(","))
     if len(tags) > _MAX_MODELS or any(len(tag) > 128 or not _MODEL_TAG.fullmatch(tag) for tag in tags):
         raise ValueError(f"--models requires a list of at most {_MAX_MODELS} valid Ollama tags")
@@ -137,15 +146,15 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
 
 
 def collect(args: argparse.Namespace) -> int:
-    benchmark = args.preset == QWEN4_PRESET
+    benchmark = args.preset in PERFORMANCE_MODELS
     repeat = args.repeat if args.repeat is not None else (3 if benchmark else 1)
     if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--repeat must be positive and --timeout must be positive and finite")
-    models = _selected_models(args.models, benchmark=benchmark)
+    models = _selected_models(args.models, preset=args.preset)
     cases = json.loads(SUITE.read_text())
     if benchmark and not args.full and not args.only:
-        cases = [case for case in cases if case["name"] in QWEN4_CASES]
-        if {case["name"] for case in cases} != QWEN4_CASES:
+        cases = [case for case in cases if case["name"] in _COMPACT_CASES]
+        if {case["name"] for case in cases} != _COMPACT_CASES:
             raise ValueError("the compact benchmark suite is missing required cases")
     if args.only:
         filter_text = args.only.lower()
@@ -168,7 +177,7 @@ def collect(args: argparse.Namespace) -> int:
         with args.capture.open("x") as out:
             manifest = {"cases": cases, "tags": tags}
             if benchmark:
-                manifest.update(preset=QWEN4_PRESET, warmups=True)
+                manifest.update(preset=args.preset, warmups=True)
             out.write(json.dumps(manifest) + "\n")
             out.flush()
             previous_model = None
@@ -248,13 +257,13 @@ def _shown_seconds(value: object) -> str:
     return f"{seconds:.2f}" if seconds is not None else "—"
 
 
-def performance_comparison(records: list[dict], tags: dict[str, str], warmups: dict[str, dict]) -> str:
+def performance_comparison(records: list[dict], tags: dict[str, str], warmups: dict[str, dict], *, title: str) -> str:
     groups: dict[str, list[dict]] = defaultdict(list)
     for row in records:
         groups[row["model"]].append(row)
 
     lines = [
-        "# Qwen 4 and model baselines performance",
+        f"# {title} performance",
         "",
         "Every model received the same text cases and used its Ollama defaults. "
         "Requests ran sequentially in model order. Each model's first request is shown separately.",
@@ -350,7 +359,8 @@ def score(args: argparse.Namespace) -> int:
         replies = [json.loads(line) for line in capture]
     tags = manifest["tags"]
     cases = _expand_sweep(manifest["cases"], list(tags))
-    performance = manifest.get("preset") == QWEN4_PRESET
+    performance_title = _PERFORMANCE_TITLES.get(manifest.get("preset"))
+    performance = performance_title is not None
     if performance and manifest.get("warmups") is not True:
         raise ValueError("performance capture manifest is missing the warm-up policy")
     measured, warmups = _match_capture(cases, replies, performance=performance)
@@ -371,12 +381,15 @@ def score(args: argparse.Namespace) -> int:
                 field: reply.get(field) for field in ("load_s", "prompt_eval_s", "eval_s", "provider_total_s")
             })
         results.append(result)
-    title = "Audrey Qwen 4 performance benchmark" if performance else "Audrey cloud model bake-off"
+    title = f"Audrey {performance_title} performance benchmark" if performance else "Audrey cloud model bake-off"
     render(results, show_answers=False, verbose=False, title=title)
     save_results(results, args.answers)
     save_json(results, args.results)
     records = json.loads(args.results.read_text())
-    report = performance_comparison(records, tags, warmups) if performance else comparison(records, tags)
+    report = (
+        performance_comparison(records, tags, warmups, title=performance_title)
+        if performance_title is not None else comparison(records, tags)
+    )
     args.compare.write_text(report)
     return 0 if all(result.ok for result in results) else 1
 
@@ -387,11 +400,11 @@ def main() -> int:
     collector = commands.add_parser("collect")
     collector.add_argument("--ollama-url", default="http://ollama:11434")
     collector.add_argument("--capture", type=Path, required=True)
-    collector.add_argument("--preset", choices=("cloud-bakeoff", QWEN4_PRESET), default="cloud-bakeoff")
+    collector.add_argument("--preset", choices=("cloud-bakeoff", *PERFORMANCE_MODELS), default="cloud-bakeoff")
     collector.add_argument("--models", help="comma-separated installed Ollama tags")
-    collector.add_argument("--full", action="store_true", help="use all cases for the Qwen 4 performance preset")
+    collector.add_argument("--full", action="store_true", help="use all cases for performance presets")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, help="passes per model (default: 3 for Qwen 4 performance, 1 for cloud bake-off)")
+    collector.add_argument("--repeat", type=int, help="passes per model (default: 3 for performance, 1 for cloud bake-off)")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")
@@ -402,7 +415,8 @@ def main() -> int:
         try:
             return collect(args)
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            label = "Qwen 4 benchmark" if args.preset == QWEN4_PRESET else "cloud bake-off"
+            performance_title = _PERFORMANCE_TITLES.get(args.preset)
+            label = f"{performance_title} benchmark" if performance_title is not None else "cloud bake-off"
             print(f"error: {label} collection: {exc}", file=sys.stderr)
             return 2
     return score(args)

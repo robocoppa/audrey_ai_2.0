@@ -1,9 +1,9 @@
 # Audrey agent workspace, search, project knowledge and monitoring
 
-**Status:** Core build complete, December 9, 2026. Saved task Agents, Private Agents,
-unified lexical Search, Project Knowledge, public-page Watches with multiple
-sources, and ordinary and Private Project file Watches are implemented.
-Tower receipts and remaining verification limits are recorded below.
+**Build closed December 16, 2026.** Saved Agents, Private Agents, exact and
+related Search, Project Knowledge, public-page Watches with multiple sources,
+and ordinary and Private Project file Watches are implemented. The owner closed
+the remaining acceptance checks and optional follow-up work.
 
 The owner selected unified search, saved background tasks, project working
 memory and scheduled monitoring. Background tasks mean a visible agentic
@@ -15,8 +15,8 @@ The owner closed the recent interactive acceptance document and requested its
 removal on November 13 after confirming the scheduled Watch check at 16:12
 America/Denver. Recorded receipts also cover title generation, saved Knowledge
 answers and input-change blocks, public-page baseline creation and an unchanged
-manual check that stayed paused. Earlier per-slice verification limits below
-remain historical evidence; unrecorded scenarios are not newly asserted passes.
+manual check that stayed paused. The implementation notes below record the
+verification available when each slice shipped.
 Work questions and the local calculator now pass the owner's live checks. The
 saved Work draft retains useful intermediate work when an Agent pauses or asks a
 question. Literal search locates passages in explicitly selected files, and Work
@@ -46,7 +46,7 @@ and Review can reopen an Agent's saved deliverables.
   feedback on the limited value of tracking manually uploaded revisions.
 - [x] **Multiple-source Watches.** Follow up to three public pages on one
   schedule and criterion. Each page has its own baseline, result, and saved
-  evidence. Tower browser acceptance remains open.
+  evidence.
 - [x] **Adaptive Agents.** Work can save bounded checkpoints and revise its
   next action as it learns. Resume from the last saved checkpoint after a
   pause, question or worker restart. On November 28, the owner completed the
@@ -59,8 +59,7 @@ and Review can reopen an Agent's saved deliverables.
   retain their Private status. Local runtime, file, migration and browser checks
   passed. The owner confirmed the Private Agents Tower smoke test on December 2.
 - [x] **New Agent workspace.** Drafts open in the main pane with history in the
-  sidebar. Browser checks passed on laptop and phone widths. Tower UI verification
-  remains open.
+  sidebar. Browser checks passed on laptop and phone widths.
 - [x] **Related matches in Search.** Opt-in concept matching for recent ordinary
   chats, files, Agent reports and Project Knowledge. Results open the ranked text
   passage. The owner confirmed the Tower Project Knowledge related-match and
@@ -84,7 +83,7 @@ and Review can reopen an Agent's saved deliverables.
   December 9 that both live checks were already complete.
 - [x] **Related matches in older indexed files.** Reuse the owner's existing
   ordinary-file embeddings to find passages across the saved file corpus,
-  including paraphrases without shared query words. Tower acceptance is open.
+  including paraphrases without shared query words.
 - [x] **Scanned PDF page navigation.** New OCR results carry physical-page
   ranges. Click a PDF page match once to open the retained scan at that page.
   The owner confirmed the direct-open check on December 10. The local fixture
@@ -92,34 +91,36 @@ and Review can reopen an Agent's saved deliverables.
 - [x] **Related matches in older native chats.** Search reuses the existing
   local archive embeddings for ordinary chats with verifiable saved turns.
   Related results link to the current canonical message and passage. Local
-  checks passed. Tower verification is open.
+  checks passed.
 - [x] **Related matches across a Project’s saved knowledge.** Choose Knowledge
   and one Project to rank passages across its full saved textbox. Results open
   at the matching passage in the current note. This works in ordinary and
-  Private Projects. Tower verification is open.
+  Private Projects.
 - [x] **Related matches within long Agent reports.** Choose Agents to search
   more of each sampled saved report. The local ranking budget is shared across
-  reports. Results open the ranked passage. Tower verification is open.
+  reports. Results open the ranked passage.
 - [x] **Related matches in imported chats.** Search uses existing archive
   embeddings when both messages map to the same current owned imported turn.
-  Results open the saved chat and its matching message. Tower verification is open.
+  Results open the saved chat and its matching message.
 - [x] **Related matches across ordinary Projects.** Select Knowledge and All
   Projects to find passages in older saved notes. A background worker builds a
-  bounded local vector index. Results open the current saved text. Tower
-  verification is open.
+  bounded local vector index. Results open the current saved text.
 - [x] **Related matches across saved Agent reports.** Choose Agents or All to
   find relevant passages in older ordinary reports, including standalone reports.
-  Search opens the matching passage in the current report. Tower verification is open.
+  Search opens the matching passage in the current report.
 
-### Deferred follow-up
+### Closeout
 
-- **Tower Watch alert.** The owner chose to skip the controlled live page-change
-  test on December 9. Local tests cover alert delivery; live delivery for a
-  controlled change remains unverified.
-- **Other Tower checks.** Project file addition, removal and saved text checks,
-  Find text, the Agent/Watch header refresh, and multiple-page coverage.
+- **Tower acceptance closed.** The owner closed outstanding checks for related
+  Search, including saved Agent reports, the new Agent workspace, Agent and
+  Watch header layouts, and Watch coverage for Project attachment changes, saved
+  text, Find text and multiple sources. Tower results remain unverified for those
+  checks. The controlled Watch alert was skipped on December 9. Local tests cover
+  alert delivery.
+- **Optional enhancements closed.** Broader checkpoint-age monitoring and
+  additional Search enhancements were dropped from the build.
 
-## Current implementation slice
+## Implementation notes
 
 The native app has centered Chat, Agents, Projects and text-only Search buttons in the top
 bar. Search toggles a right sidebar with its own
@@ -1478,14 +1479,14 @@ decision; then schedule a weekly check of a selected public release page.
 
 ## Current foundations
 
-| Area | Already present | Deferred follow-up |
-| --- | --- | --- |
-| Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch. Tower recovery confirmed. | |
-| Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release. Tower concurrent Chat confirmed. | Broader checkpoint-age monitoring |
-| Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. | |
-| Search | Local exact and opt-in related matches, including within a selected Private Project. Canonical reader and workspace links, exact message focus, PDF page links, transcript playback timestamps, bounded projection and Project filters. | Broader related search and additional stored locators |
-| Projects | Compact overview with plain-text Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents. | |
-| Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects. Tower baseline and scheduled checks confirmed. | Controlled live alert and other checks listed above |
+| Area | Already present |
+| --- | --- |
+| Native runs | Saved agent objectives, Plans, bounded Work checkpoints, Review, activity, questions, native tools, owned downloads, leases and restart dispatch. Tower recovery confirmed. |
+| Resource admission | Interactive preference, aged background fairness, cooperative queued handoffs and generation-boundary release. Tower concurrent Chat confirmed. |
+| Private tasks | Private Tax reviews and general Private Project Agents with verified local processing, selected text and Private downloads. Owner confirmed the Private Agent smoke test. |
+| Search | Local exact and opt-in related matches, including within a selected Private Project. Canonical reader and workspace links, exact message focus, PDF page links, transcript playback timestamps, bounded projection and Project filters. |
+| Projects | Compact overview with plain-text Knowledge, Agents and Watches. Selected file inputs, fixed context and saved-work lists for ordinary and Private Agents. |
+| Scheduling | Public-page Watches with up to three pages, ordinary Project inventory Watches, and exact-filename text Watches in ordinary and Private Projects. Tower baseline and scheduled checks confirmed. |
 
 Code anchors:
 

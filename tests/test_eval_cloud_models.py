@@ -1,4 +1,4 @@
-"""Transport and scoring coverage for the six-model cloud bake-off preset."""
+"""Transport and scoring coverage for the cloud bake-off and performance presets."""
 import importlib
 import json
 import sys
@@ -6,6 +6,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+
+_CLOUD_REFRESH_MODELS = ("deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "ergo:cloud")
 
 
 @pytest.fixture
@@ -47,15 +49,21 @@ def test_inventory_check_never_generates(monkeypatch, bakeoff, tmp_path, capsys)
     assert not capture.exists()
 
 
-def test_missing_tag_stops_before_inference(monkeypatch, bakeoff, tmp_path, capsys):
+@pytest.mark.parametrize(("preset", "missing"), [
+    ("cloud-bakeoff", "hy4:cloud"),
+    ("cloud-refresh-performance", "ergo:cloud"),
+])
+def test_missing_tag_stops_before_inference(monkeypatch, bakeoff, tmp_path, capsys, preset, missing):
+    models = bakeoff.MODELS if preset == "cloud-bakeoff" else _CLOUD_REFRESH_MODELS
+
     def response(request):
         assert request.method == "GET"
-        return _tags(tag for tag in bakeoff.MODELS if tag != "hy4:cloud")
+        return _tags(tag for tag in models if tag != missing)
 
     _client(monkeypatch, bakeoff, response)
     capture = tmp_path / "capture.jsonl"
-    assert _run(monkeypatch, bakeoff, "collect", "--capture", capture) == 2
-    assert "missing Ollama tags: hy4:cloud" in capsys.readouterr().err
+    assert _run(monkeypatch, bakeoff, "collect", "--preset", preset, "--capture", capture) == 2
+    assert f"missing Ollama tags: {missing}" in capsys.readouterr().err
     assert not capture.exists()
 
 
@@ -82,6 +90,76 @@ def test_qwen4_preflight_lists_local_and_cloud_models_without_inference(
     assert "qwen4:latest (digest-0)" in output
     assert "hy4:cloud" in output
     assert not capture.exists()
+
+
+@pytest.mark.parametrize(("extra", "planned"), [([], 72), (["--full"], 234)])
+def test_cloud_refresh_preflight_lists_three_exact_tags(monkeypatch, bakeoff, tmp_path, capsys, extra, planned):
+    calls = []
+
+    def response(request):
+        calls.append((request.method, request.url.path))
+        return _tags((*_CLOUD_REFRESH_MODELS, "deepseek-v4.1-flash:cloud", "glm-5.3:cloud"))
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(
+        monkeypatch, bakeoff, "collect", "--preset", "cloud-refresh-performance",
+        "--check", "--capture", capture, *extra,
+    ) == 0
+    assert calls == [("GET", "/api/tags")]
+    assert capsys.readouterr().out.splitlines() == [
+        *(f">> {tag} (digest-{index})" for index, tag in enumerate(_CLOUD_REFRESH_MODELS)),
+        f">> inventory OK · {planned} planned requests · 3 additional priming requests · provider defaults",
+    ]
+    assert not capture.exists()
+
+
+def test_cloud_refresh_scores_three_repeats_per_model_and_excludes_priming(monkeypatch, bakeoff, tmp_path):
+    payloads = []
+    prime = "Reply with only the word ready."
+
+    def response(request):
+        assert "authorization" not in request.headers
+        if request.url.path == "/api/tags":
+            return _tags(_CLOUD_REFRESH_MODELS)
+        assert request.method == "POST" and request.url.path == "/api/chat"
+        body = json.loads(request.content)
+        assert set(body) == {"model", "messages", "stream"} and body["stream"] is True
+        prompt = body["messages"][0]["content"]
+        payloads.append((body["model"], prompt))
+        frames = [
+            {"message": {"content": "ready" if prompt == prime else "COLD_START_MS: 2140"}},
+            {"done": True, "done_reason": "stop", "eval_count": 10, "eval_duration": 500_000_000},
+        ]
+        return httpx.Response(200, text="\n".join(map(json.dumps, frames)))
+
+    _client(monkeypatch, bakeoff, response)
+    capture = tmp_path / "capture.jsonl"
+    assert _run(
+        monkeypatch, bakeoff, "collect", "--preset", "cloud-refresh-performance",
+        "--capture", capture, "--only", "ground-fact-present",
+    ) == 0
+    prompt = payloads[1][1]
+    assert prompt != prime
+    assert payloads == [(model, text) for model in _CLOUD_REFRESH_MODELS for text in (prime, prompt, prompt, prompt)]
+    assert json.loads(capture.read_text().splitlines()[0])["preset"] == "cloud-refresh-performance"
+
+    def unexpected_network(**_):
+        pytest.fail("scoring must use the capture offline")
+
+    monkeypatch.setattr(bakeoff.httpx, "Client", unexpected_network)
+    answers, results, report = (tmp_path / name for name in ("answers.md", "results.json", "compare.md"))
+    assert _run(
+        monkeypatch, bakeoff, "score", "--capture", capture, "--answers", answers,
+        "--results", results, "--compare", report,
+    ) == 0
+    records = json.loads(results.read_text())
+    assert [row["model"] for row in records] == [model for model in _CLOUD_REFRESH_MODELS for _ in range(3)]
+    text = report.read_text()
+    assert text.startswith("# DeepSeek 1214, GLM 5.4, and Ergo performance\n")
+    for model in _CLOUD_REFRESH_MODELS:
+        assert f"| `{model}` | Cloud | 3/3 | 3 | 0 | 0 |" in text
+    assert text.count("20.00 / 20.00 (n=3)") == 3
 
 
 @pytest.mark.parametrize(

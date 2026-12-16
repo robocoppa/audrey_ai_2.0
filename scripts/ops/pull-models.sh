@@ -74,14 +74,10 @@ CLOUD_MODELS=(
   "hy4:cloud"
   # User-installed cloud draft/research candidate, 2026-10-20.
   "minimax-m3.1-flash:cloud"
-  "deepseek-v4.1-flash:cloud"
+  "deepseek-v4.1-flash:1214-cloud"
   "nemotron-3-super:cloud"
-  # 2026-08-29: `glm-5.3` REPLACES `glm-5.2` in every role glm held (registries,
-  # tool-capable list, both cloud panels, the research pools, the video
-  # summariser). `glm-5.3-flash` is a bake-off arm reachable through
-  # `passthrough.allowed_models` alone — no pool, no registry slot. ▶ If it
-  # loses its bake-off, delete it from BOTH files.
-  "glm-5.3:cloud"
+  "glm-5.4:cloud"
+  # Separate benchmark candidate exposed through passthrough.
   "glm-5.3-flash:cloud"
 )
 

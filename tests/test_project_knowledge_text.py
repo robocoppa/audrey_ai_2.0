@@ -9,7 +9,7 @@ import pytest
 from test_project_knowledge_store import _create, _key, _proposal
 
 from audrey.app_state import ApplicationStore
-from audrey.app_state.agents import AgentTaskAccessError, AgentTaskContextError
+from audrey.app_state.agents import AgentTaskContextError
 from audrey.app_state.knowledge import KnowledgeAccessError, KnowledgeConflictError, KnowledgeError
 
 
@@ -189,7 +189,7 @@ async def test_plain_text_read_and_write_keep_owner_and_deletion_fences(state, f
             await operation
 
 
-async def test_private_project_text_stays_owned_without_granting_agent_access(state):
+async def test_private_project_text_stays_owned(state):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Private", private_required=True)
     args = owner(state, project_id=project.project_id)
     snapshot = await state.store.knowledge.get_text(**args)
@@ -197,8 +197,6 @@ async def test_private_project_text_stays_owned_without_granting_agent_access(st
     assert (await state.store.knowledge.get_text(**args)) == document
     with pytest.raises(KnowledgeAccessError):
         await state.store.knowledge.get_text(**args | {"user_id": state.other.user_id})
-    with pytest.raises(AgentTaskAccessError):
-        await state.store.agents.create(**args, objective="Read private notes.", request_id="private-agent")
 
 
 async def test_document_edits_fence_existing_agent_versions_and_keep_new_context_body_free(state):

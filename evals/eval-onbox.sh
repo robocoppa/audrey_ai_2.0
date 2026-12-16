@@ -24,6 +24,8 @@
 #   nohup evals/eval-onbox.sh --cloud-bakeoff > testing-out/cloud-bakeoff.log 2>&1 &
 #   evals/eval-onbox.sh --qwen4-performance --check
 #   evals/eval-onbox.sh --qwen4-performance               # self-detaching
+#   evals/eval-onbox.sh --cloud-refresh-performance --check
+#   evals/eval-onbox.sh --cloud-refresh-performance       # self-detaching
 #   MODEL=audrey_fast CASES=eval_prompts_fast.json evals/eval-onbox.sh
 #
 #   # Code / topics protocols (LABEL de-collides the answers file from a plain
@@ -74,24 +76,26 @@ MODEL="${MODEL:-${1:-audrey_research}}"
 CASES="${CASES:-${2:-eval_prompts_protocol.json}}"
 DIRECT_BAKEOFF=0
 DIRECT_FOREGROUND=0
-QWEN_PERFORMANCE=0
+PERFORMANCE_PRESET=""
 DIRECT_ARGS=()
-if [[ "${1:-}" == "--cloud-bakeoff" || "${1:-}" == "--qwen4-performance" ]]; then
-  DIRECT_BAKEOFF=1
-  MODEL="${1#--}"
-  shift
-  DIRECT_ARGS=("$@")
-  if [[ "${MODEL}" == "qwen4-performance" ]]; then
-    QWEN_PERFORMANCE=1
-    DIRECT_ARGS=("$@" --preset qwen4-performance)
-  fi
-  for arg in "$@"; do
-    if [[ "${arg}" == "--check" || "${arg}" == "--help" || "${arg}" == "-h" ]]; then
-      DIRECT_FOREGROUND=1
+case "${1:-}" in
+  --cloud-bakeoff|--qwen4-performance|--cloud-refresh-performance)
+    DIRECT_BAKEOFF=1
+    MODEL="${1#--}"
+    shift
+    DIRECT_ARGS=("$@")
+    if [[ "${MODEL}" != "cloud-bakeoff" ]]; then
+      PERFORMANCE_PRESET="${MODEL}"
+      DIRECT_ARGS+=(--preset "${PERFORMANCE_PRESET}")
     fi
-  done
-  CASES=eval_prompts_cloud_models.json
-fi
+    for arg in "$@"; do
+      if [[ "${arg}" == "--check" || "${arg}" == "--help" || "${arg}" == "-h" ]]; then
+        DIRECT_FOREGROUND=1
+      fi
+    done
+    CASES=eval_prompts_cloud_models.json
+    ;;
+esac
 # LABEL names the output files (default: the model — the historical naming).
 # Set it when the model alone is ambiguous (code/topics both run audrey_deep).
 LABEL="${LABEL:-${MODEL}}"
@@ -189,17 +193,21 @@ send_eval_document() {
 }
 
 die() { echo "ERROR: $*" >&2; notify_setup_failure "$*"; exit 2; }
-if [[ "${QWEN_PERFORMANCE}" == "1" && "${DIRECT_FOREGROUND}" == "0" \
+if [[ -n "${PERFORMANCE_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     && "${FOREGROUND:-0}" != "1" && -z "${_AUDREY_EVAL_LOG:-}" ]]; then
   command -v setsid >/dev/null && command -v nohup >/dev/null \
     || die "setsid and nohup are required for detached runs."
   mkdir -p -m 700 "${OUT_DIR}" || die "cannot create ${OUT_DIR}."
-  launch_log="$(mktemp "${OUT_DIR}/${STAMP}-qwen4-performance-XXXXXXXX.log")" \
+  launch_log="$(mktemp "${OUT_DIR}/${STAMP}-${PERFORMANCE_PRESET}-XXXXXXXX.log")" \
     || die "cannot create the benchmark log in ${OUT_DIR}."
   _AUDREY_EVAL_LOG="${launch_log}" _AUDREY_EVAL_STAMP="${STAMP}" \
-    setsid nohup bash "${BASH_SOURCE[0]}" --qwen4-performance "$@" \
+    setsid nohup bash "${BASH_SOURCE[0]}" "--${PERFORMANCE_PRESET}" "$@" \
     </dev/null >>"${launch_log}" 2>&1 &
-  echo ">> Qwen 4 benchmark running detached. Safe to close this session."
+  if [[ "${PERFORMANCE_PRESET}" == "qwen4-performance" ]]; then
+    echo ">> Qwen 4 benchmark running detached. Safe to close this session."
+  else
+    echo ">> Cloud model benchmark running detached. Safe to close this session."
+  fi
   echo ">> log: ${launch_log}"
   exit 0
 fi
@@ -300,7 +308,7 @@ notify_direct_start() (
     || echo "WARN: Telegram start message failed." >&2
 )
 
-interrupt_qwen_benchmark() {
+interrupt_benchmark() {
   trap - INT TERM
   local score_id="" benchmark_container
   if [[ -f "${RUN_DIR}/score.cid" ]]; then
@@ -349,10 +357,10 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
     "${DIRECT_RUNTIME[@]}" -v "${RUN_DIR}/raw:/raw" "${IMAGE}" \
     /eval/eval_cloud_models.py collect "${DIRECT_ARGS[@]}" --capture /raw/responses.jsonl)" \
     || die "could not start the Ollama collector."
-  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then trap interrupt_qwen_benchmark INT TERM; fi
+  if [[ -n "${PERFORMANCE_PRESET}" ]]; then trap interrupt_benchmark INT TERM; fi
   echo ">> collecting Ollama replies → ${RUN_DIR}/raw/responses.jsonl"
   notify_direct_start
-  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+  if [[ -n "${PERFORMANCE_PRESET}" ]]; then
     docker wait "${collector_id}" > "${RUN_DIR}/collect.status" &
     if wait "$!"; then
       read -r rc < "${RUN_DIR}/collect.status" || rc=3
@@ -371,7 +379,7 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
       /eval/eval_cloud_models.py score --capture /raw/responses.jsonl \
       --answers "/out/${SAVE_FILE}" --results "/out/${RESULTS_FILE}" \
       --compare "/out/${COMPARE_FILE}")
-    if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+    if [[ -n "${PERFORMANCE_PRESET}" ]]; then
       docker run --cidfile "${RUN_DIR}/score.cid" "${SCORE_ARGS[@]}" > "${SCORE_LOG}" 2>&1 &
       wait "$!"
       rc="$?"
@@ -380,7 +388,7 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
       rc="$?"
     fi
   fi
-  if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then trap - INT TERM; fi
+  if [[ -n "${PERFORMANCE_PRESET}" ]]; then trap - INT TERM; fi
 else
   # Remove stopped containers. Docker refuses to remove an active run.
   docker rm "${CONTAINER}" >/dev/null 2>&1 || true
@@ -459,7 +467,7 @@ elif [[ -f "${WATCHDOG_ENV}" ]]; then
 ${summary:-（summary unavailable）}" \
       >/dev/null || echo "WARN: Telegram summary send failed." >&2
 
-    if [[ "${QWEN_PERFORMANCE}" == "1" ]]; then
+    if [[ -n "${PERFORMANCE_PRESET}" ]]; then
       send_eval_document "${OUT_DIR}/${COMPARE_FILE}"
       if [[ ! -f "${OUT_DIR}/${COMPARE_FILE}" && ! -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
         send_eval_document "${_AUDREY_EVAL_LOG:-${SCORE_LOG}}"
