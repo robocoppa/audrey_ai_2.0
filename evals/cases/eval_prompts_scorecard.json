@@ -1,0 +1,22 @@
+[
+  {
+    "name": "scorecard-dispatch",
+    "prompt": "Review this fictional dispatch for a team. Use only the facts here. No browsing or outside actions.\nOperations log: We need 138 working headlamps by Friday and have 23 working units. A crate holds 12. The supplier sells only whole crates for $36 per crate, plus a single $18 delivery charge. The total budget is $370. A draft memo says nine crates will be enough. The supplier has not confirmed the delivery date.\nReturn exactly three labeled sections in this order.\nDecision — Explain the fewest crates, delivered cost, surplus units, budget gap and whether the order can be approved under this budget.\nUpdate — Write a friendly two-sentence update to volunteers in at most 40 words. Correct the draft, state what is still uncertain and give a useful next step.\nFix — A Python helper for nonnegative integer needs and positive crate sizes uses round(need / size). In one Python block replace it with def crates(need, size): using exact integer arithmetic. Add two assert statements that would catch the old bug and a zero-need assert. Keep the entire response under 180 words.",
+    "expect_sources": false,
+    "expect_banners": false,
+    "allow_user_attribution": true,
+    "expect_code": true,
+    "answer_contains": ["378", "crates", "assert"],
+    "answer_max_words": 180
+  },
+  {
+    "name": "scorecard-handoff",
+    "prompt": "Help a colleague check a fictional handoff. Work from the supplied notes alone, without browsing or taking any actions.\nA room seats 24. There are 15 confirmed adults, 7 confirmed children and 6 people on the waiting list. The first 3 on that list must attend as a group. The remaining 3 are individuals. Never skip anyone in line. The venue proposed a second room, but it has not been booked. A draft says 'Two people on the waiting list are now confirmed.'\nGive three labeled sections.\nDecision — State how many seats are open, who can be admitted now, and how many seats would have to be added to fit everyone. Justify each briefly.\nUpdate — Rewrite the draft as a warm, clear message to people on the waiting list. Acknowledge the second room accurately and suggest one next step. Use 35 words or fewer.\nFix — In one standard-library Python block implement admit(seats, groups) for nonnegative integer seats and a list of positive group sizes. Return the number of people admitted, stopping at the first group that cannot fit. Do not mutate the list. Include asserts for an exact fit, a blocked group followed by a smaller one, and an empty list. Keep the whole response under 180 words.",
+    "expect_sources": false,
+    "expect_banners": false,
+    "allow_user_attribution": true,
+    "expect_code": true,
+    "answer_contains": ["admit", "assert"],
+    "answer_max_words": 180
+  }
+]

@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "as_of": "2026-12-17",
+  "results": [
+    {
+      "model": "qwen4:latest",
+      "skill": "agentic",
+      "case": "stock-recovery",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "lookup": true,
+        "stock": true,
+        "recovery": true,
+        "answer": true
+      }
+    },
+    {
+      "model": "qwen4:latest",
+      "skill": "context",
+      "case": "dock-seals",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        3,
+        3
+      ],
+      "checks": {
+        "event_3": true,
+        "event_139": true,
+        "event_273": true
+      }
+    },
+    {
+      "model": "deepseek-v4.1-flash:1214-cloud",
+      "skill": "agentic",
+      "case": "stock-recovery",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "lookup": true,
+        "stock": true,
+        "recovery": true,
+        "answer": true
+      }
+    },
+    {
+      "model": "deepseek-v4.1-flash:1214-cloud",
+      "skill": "context",
+      "case": "dock-seals",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        3,
+        3
+      ],
+      "checks": {
+        "event_3": true,
+        "event_139": true,
+        "event_273": true
+      }
+    },
+    {
+      "model": "glm-5.4:cloud",
+      "skill": "agentic",
+      "case": "stock-recovery",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "lookup": true,
+        "stock": true,
+        "recovery": true,
+        "answer": true
+      }
+    },
+    {
+      "model": "glm-5.4:cloud",
+      "skill": "context",
+      "case": "dock-seals",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        3,
+        3
+      ],
+      "checks": {
+        "event_3": true,
+        "event_139": true,
+        "event_273": true
+      }
+    },
+    {
+      "model": "minimax-m3.1-flash:cloud",
+      "skill": "agentic",
+      "case": "stock-recovery",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "lookup": true,
+        "stock": true,
+        "recovery": true,
+        "answer": true
+      }
+    },
+    {
+      "model": "minimax-m3.1-flash:cloud",
+      "skill": "context",
+      "case": "dock-seals",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        3,
+        3
+      ],
+      "checks": {
+        "event_3": true,
+        "event_139": true,
+        "event_273": true
+      }
+    }
+  ]
+}

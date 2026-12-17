@@ -1068,14 +1068,88 @@ retain model identities, settings, timings and per-question rankings. The
 and [annotation repair](results/2026-10-15-132341-embedding-documents-rescored.json.gz)
 preserve the original evidence and correction provenance.
 
+## Model picker scores
+
+The picker shows **Reasoning, Writing and Coding** out of ten. Its tooltip
+adds Mathematics, Knowledge, Research, Instructions, Agentic, Vision and
+Context where measured. A dash means unrated. A measured zero is shown as
+0.0. For each category, the [reviewed observations](model-scorecards.json)
+record the source, case, sample count, earned and possible points, and a
+short rationale. The score is ten times the mean fraction earned across
+the case rows, rounded to one decimal. Repetitions share a row. Some older
+reports group several tasks in one row. Dates show the latest evidence
+in each category. Samples can overlap across categories.
+
+These are small tests with different task mixes. Compare similar samples
+and look at the sample counts before interpreting a difference. Speed is
+reported separately as a median. The first visible update for a workflow
+can be a banner. A direct model's first text is answer text. Neither
+latency nor model size contributes to quality. Workflows have their own
+observations. Direct observations apply only to the named tag, and
+Audrey suppresses scores and speeds when the saved and installed model
+digests are both available and disagree.
+
+The December 17 [paired tasks](cases/eval_prompts_scorecard.json) require
+a decision, a message for the intended audience and a Python helper with
+tests. Each dimension allows six points. Reasoning checks constraints,
+justification and consistency. Writing checks accuracy, clarity and a useful
+next step. Coding checks the algorithm, boundary behavior and meaningful
+assertions. Mathematics checks the inputs, intermediate quantities and
+result. Instructions checks the requested structure, limits and scope.
+Each criterion receives zero for missing or incorrect work, one for a
+partial result or two for a complete result.
+
+The [saved replies](results/2026-12-17-model-picker-answers.json) show
+why structural checks alone miss quality issues. Auto and Fast identified
+the blocked group but announced two confirmations in the volunteer update.
+Both included assertions that would pass with the old rounding bug.
+Deep and Cloud corrected the draft and provided useful regression tests.
+Both got the delivered cost right despite a failed calculator call.
+Local gave sound advice on funding but announced the order as a certainty.
+Research described supplier contact as underway without evidence. Video
+routed the text-only prompts to Fast. These cases measure no video analysis
+or live web research. Two tasks are a limited sample even with full marks.
+
+Kimi K2.6 wrote “ten” and initially failed a check for “10”. The revised
+structural check accepts both. Review confirmed the decision, the cost and
+the rounding examples. Kimi K2.7 Code gave working tests but directed people
+on a waiting list to reserve the extra room themselves. GLM 5.3 Flash met
+the coding requirements while missing a heading and a word limit. Nemotron
+3 Super supplied only one of the two requested rounding counterexamples.
+
+The remaining accessible text models received just the dispatch task.
+Both Qwen 3.8 MTP builds got the order and Python examples right. Their
+older coding results cover five harder cases over five runs each.
+LLaVA underestimated the risk of a missed deadline and its helper rounded
+down. MedGemma ignored existing stock and gave contradictory totals. These
+are text results on a general task. They say little about image analysis
+or specialist performance. Qwen3-VL timed out on the dispatch task with
+default settings at 120 seconds and again with thinking off at 150 seconds.
+Its text categories remain unrated.
+
+The [skill probes](eval_scorecard_skills.py) use synthetic data. Qwen 4,
+DeepSeek 1214, GLM 5.4 and MiniMax M3.1 Flash all
+[followed a retired inventory ID](results/2026-12-17-picker-skills.json)
+through three simulated tool calls and reported the available stock.
+Each sequence counts as one sample. No actual inventory operation ran.
+They also retrieved all three codes from a 275-entry log. Context measures
+recall at that length. It does not measure maximum context size. The
+[vision test](results/2026-12-17-picker-vision.json) checks four color and
+position answers on one grid. It excludes models that receive a separate
+model's image description. Qwen3-VL and MiniMax answered all four correctly.
+Review of LLaVA's labeled answers showed one correct cell. MedGemma gave
+four color and cell pairs in order, with both requested colors correct and
+both requested cells wrong. The checker now recognizes those two formats
+and leaves ambiguous prose unrated. The retained report includes the
+reviewed replies for those two cases.
+
 ## Model picker summaries
 
-These short notes describe tests of the exact tag or the model's intended
-purpose. The picker gets its feature labels separately from Audrey's native
-model catalog. The descriptions for [Gemma 4 31B](https://ollama.com/library/gemma4:31b-it-q4_K_M),
-[GLM 5.3 Flash](https://ollama.com/library/glm-5.3-flash:cloud) and
-[Nemotron 3 Super](https://ollama.com/library/nemotron-3-super:cloud) describe
-their intended uses according to Ollama.
+The tooltip notes describe tests of the exact tag or the model's intended
+purpose. The short labels remain available to earlier clients. The picker
+gets its feature labels separately from Audrey's native model catalog.
+The description for [Gemma 4 31B](https://ollama.com/library/gemma4:31b-it-q4_K_M)
+covers its intended use according to Ollama.
 
 | Ollama tag | Blurb | Summary |
 | --- | --- | --- |
@@ -1088,7 +1162,7 @@ their intended uses according to Ollama.
 | `gemma4:31b-32k` | Detailed report writing | Wrote the most reports that met the test criteria, but took longer to finish. |
 | `gemma4:31b-it-q4_K_M` | Reasoning and coding | Designed for reasoning and coding. Audrey tested a separate 32K variant for reports. |
 | `glm-5.3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
-| `glm-5.3-flash:cloud` | Multi-step coding | Designed for multi-step coding tasks. Limited test results in Audrey. |
+| `glm-5.3-flash:cloud` | Multi-step coding | Wrote correct Python helpers in two tests. Check formatting and word limits. |
 | `glm-5.4:cloud` | Plain-language rewrites | Used plainer language in the rewrite test and passed all six Python checks. |
 | `hy4:cloud` | Complex reasoning and code | Solved the harder reasoning and code cases. Coding requests took much longer than Kimi's. |
 | `kimi-k2.6:cloud` | Transcript summaries | Completed the short summary from a supplied transcript and visual description. |
@@ -1102,7 +1176,7 @@ their intended uses according to Ollama.
 | `medgemma:27b` | Medical text and images | Local specialist for medical text and images. Limited Audrey measurements. |
 | `minimax-m3.1-flash:cloud` | Quick Python answers | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
 | `muse-glimmer:latest` | General and document questions | Highest combined score on general and document questions in local tests. Slower replies. |
-| `nemotron-3-super:cloud` | Multi-step reasoning | Designed for multi-step reasoning and conversation. Limited test results in Audrey. |
+| `nemotron-3-super:cloud` | Multi-step reasoning | Got the seat and cost decisions right. Missed a requested regression test. |
 | `nemotron-3.5-lightning:latest` | Quick answers on short texts | Fast on short passages with thinking off. Verify numbers and missing facts. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
 | `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
@@ -1116,7 +1190,7 @@ their intended uses according to Ollama.
 | `qwen3.8:latest` | Writing runnable code | Strong on executable code and tool selection in narrow tests. Verify arithmetic and sources. |
 | `qwen3.8:q8-32k` | Structured reports | Higher-precision report-writing variant. Quality was similar to Q4, with longer runtimes. |
 | `qwen3-vl:32b` | Image and frame analysis | Local image and video-frame specialist. Descriptions improved with task-specific prompts. |
-| `qwen4:latest` | Python and arithmetic | Matched Qwen 3.8 on Python and arithmetic. Explained calculations clearly in tests. |
+| `qwen4:latest` | Python and arithmetic | Matched Qwen 3.8 on automated Python and arithmetic checks. Review found differences in code quality. |
 | `tev1:0.8b` | Fast classification | Small, fast decision model. Less accurate than Qwen 3.5 in the routing test. |
 
 ## How to use these results
@@ -1143,13 +1217,14 @@ This revision includes the October 15 router and embedding comparisons,
 retrospective source-label repairs, October 16 personal-retrieval diagnostics,
 the October 17 matched document-layout comparison, the October 22 supplied-
 source worksheet check, the November 27 cloud bake-off and router comparison,
-the December 6 Qwen 4 benchmark, and the December 16 cloud benchmark.
+the December 6 Qwen 4 benchmark, the December 16 cloud benchmark and the
+December 17 picker evaluations.
 The 48-chunk history
 comparison covers one positive exchange and no negative-query gate; its report
 contains no source conversation text or user identities. The document follow-up
 retains the supplied compact JSON with model identities, fixture hashes, paired
-changes and aggregate results; it is not a full per-query trace. No additional
-model calls were made during report writing.
+changes and aggregate results. The December 17 evaluations used fictional
+tasks and the configured Audrey compatibility API.
 Findings come from saved
 answers, machine-readable test results, runtime diagnostics, and attributed
 client observations. Older test evidence without full controlled settings is

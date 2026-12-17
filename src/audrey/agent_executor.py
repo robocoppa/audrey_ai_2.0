@@ -91,12 +91,16 @@ class _IncompleteAgentOutputError(AgentDispatchStoppedError):
     """A model call ended without complete usable text."""
 
 
+class _AgentOutputLimitError(_IncompleteAgentOutputError):
+    """Ollama explicitly stopped this generation at its output limit."""
+
+
 def _require_complete_text(
     step_id: str, result: Any, reason: str, *, thinking: bool = False
 ) -> None:
     label = "Work" if step_id == "research" else step_id.capitalize()
     if reason == "length":
-        raise _IncompleteAgentOutputError(
+        raise _AgentOutputLimitError(
             f"{label} reached the local model's output limit before finishing."
         )
     if not isinstance(result, str):
@@ -506,7 +510,9 @@ def _stage_tools(
     if step_id not in {"research", "review"}:
         return tools
     if agent_files_available(app):
-        tools = with_output_file_read(with_create_file(tools, code_snapshots=True))
+        tools = with_output_file_read(with_create_file(
+            tools, code_snapshots=True, coding_workspace=coding_workspace,
+        ))
         # Fresh task-native specs leave shared discovery and chat identities intact.
         spec = tools.by_name["create_file"]
         spec.description = spec.description.replace("in this reply", "for this task")
@@ -734,6 +740,41 @@ class _LocalOnlyClient:
         return response
 
 
+@dataclass(slots=True)
+class _CodingReviewClient:
+    """Retry one cut-off generation, keeping the completed tool history in ReAct."""
+
+    local: _LocalOnlyClient
+    gate: BackgroundGenerationGate
+    user_id: str
+    retried: bool = False
+
+    async def chat(self, *, model, messages, **kwargs):
+        while True:
+            if self.retried:
+                # The discarded response, including partial tool arguments,
+                # was never added to messages. Stay concise on later rounds.
+                kwargs["think"] = False
+                messages = [{"role": "system", "content": (
+                    "A previous Review reply hit its output limit. Continue from the completed tool results. "
+                    "Keep the next action small. Avoid repeating saved edits or printing the source tree. "
+                    "Finish with a concise result, identifying any missing work and unexecuted tests."
+                )}, *messages]
+            try:
+                # Return the GPU and user slot between attempts. The local client
+                # rechecks authority, charges usage and records a separate event.
+                async with self.gate.acquire(model, location="local", user_id=self.user_id):
+                    return await self.local.chat(model=model, messages=messages, **kwargs)
+            except _AgentOutputLimitError:
+                if self.retried:
+                    raise _AgentOutputLimitError(
+                        "Review reached Audrey's per-reply output limit twice. "
+                        "Plan and Work are saved. Use Run again to retry Review."
+                    ) from None
+                self.retried = True
+                logger.info("Retrying truncated coding Review call task=%s", self.local.task_id)
+
+
 class ResearchAgentExecutor:
     """Execute and check follow-ups with one verified local model."""
 
@@ -935,8 +976,13 @@ class ResearchAgentExecutor:
                 "role": "system",
                 "content": ("Use the Project's Coding workspace for source and tests. List the current revision before "
                             "editing, read existing paths as needed, and apply changes against the revision you inspected. "
-                            "After a pause, restart or new run, resume from the saved tree. Use a source ZIP when the "
-                            "user requests a downloadable milestone. A workspace update records files and has no test verdict."),
+                            "After a pause, restart or new run, resume from the saved tree. Keep changes small. "
+                            "When the user requests a downloadable source ZIP and create_file is available, "
+                            "pass only format=zip, filename and workspace_revision from the latest list or apply. "
+                            "Audrey packages that revision directly. Never copy file bodies into a ZIP call. "
+                            "Finish edits before exporting and use the saved filename again if a correction is needed. "
+                            "Keep the report brief unless the user requests detail. Include remaining limitations. "
+                            "Saving or reading source and tests does not execute them."),
             })
         if project_context is not None:
             messages.insert(1, _project_message(project_context))
@@ -1103,8 +1149,13 @@ class ResearchAgentExecutor:
                 if native_workspace else nullcontext(),
             ):
                 if native_step:
+                    # Coding Review handles admission per transport, including
+                    # the single retry. All other steps keep ReAct admission.
+                    review_client = _CodingReviewClient(
+                        local, generation_gate, principal.storage_namespace,
+                    ) if native_workspace and step_id == "review" else None
                     report = await (self.react_runner or run_react)(
-                        local,
+                        review_client or local,
                         self.app.state.health,
                         tools,
                         model=settings.model,
@@ -1117,7 +1168,7 @@ class ResearchAgentExecutor:
                         max_tool_result_chars=6000,
                         tool_dispatch_timeout_s=30,
                         user_id=principal.storage_namespace,
-                        gate=generation_gate,
+                        gate=None if review_client else generation_gate,
                         location="local",
                         max_web_searches=4,
                     )

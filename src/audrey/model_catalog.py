@@ -50,6 +50,8 @@ class ServedModel:
     num_ctx: int | None = None
     max_tokens: int | None = None
     modified_at: dt.datetime | None = None
+    # Keep the installed version internal so a changed tag can retire old scores.
+    digest: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +233,9 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
             overrides=overrides,
             registry=registry,
             modified_at=modified_at,
+            digest=digest,
         )
-        for concrete, modified_at in tags_with_dates
+        for concrete, modified_at, digest in tags_with_dates
     )
     warning = "" if directs else "Ollama reported no installed models."
     return ModelInventory(workflows + directs, "ollama", warning)
@@ -397,6 +400,7 @@ def _direct_model(
     overrides: dict[str, Any] | Any,
     registry: ModelRegistry,
     modified_at: dt.datetime | None = None,
+    digest: str = "",
 ) -> ServedModel:
     entry = overrides.get(concrete) or {}
     location = registry.location_of(concrete)
@@ -432,6 +436,7 @@ def _direct_model(
             entry.get("max_tokens", direct_defaults.get("max_tokens"))
         ),
         modified_at=modified_at,
+        digest=digest,
     )
 
 
@@ -445,8 +450,8 @@ def _tag_modified_at(value: object) -> dt.datetime | None:
     return modified if modified.tzinfo is not None else None
 
 
-def _installed_tags(items: list[dict[str, Any]]) -> list[tuple[str, dt.datetime | None]]:
-    names: dict[str, dt.datetime | None] = {}
+def _installed_tags(items: list[dict[str, Any]]) -> list[tuple[str, dt.datetime | None, str]]:
+    names: dict[str, tuple[dt.datetime | None, str]] = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -457,10 +462,11 @@ def _installed_tags(items: list[dict[str, Any]]) -> list[tuple[str, dt.datetime 
         if not name:
             continue
         modified = _tag_modified_at(item.get("modified_at"))
-        previous = names.get(name)
+        previous, _ = names.get(name, (None, ""))
         if previous is None or (modified is not None and modified > previous):
-            names[name] = modified
-    by_name = sorted(names.items(), key=lambda item: (item[0].casefold(), item[0]))
+            digest = item.get("digest")
+            names[name] = modified, digest if isinstance(digest, str) else ""
+    by_name = [(name, *names[name]) for name in sorted(names, key=lambda name: (name.casefold(), name))]
     earliest = dt.datetime.min.replace(tzinfo=dt.UTC)
     return sorted(by_name, key=lambda item: item[1] or earliest, reverse=True)
 

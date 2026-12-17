@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import sqlite3
 import stat
 import uuid
+import zipfile
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -23,6 +25,7 @@ from audrey.agent_files import (
     recover_agent_output_staging_for_startup,
 )
 from audrey.app_state import ApplicationStore
+from audrey.app_state.transactions import write_transaction
 from audrey.auth import require_principal
 from audrey.file_rendering import CreateFileRequest
 from audrey.generated_files import _output_ids
@@ -32,6 +35,7 @@ from audrey.kb.uploads_db import UploadsDB
 from audrey.processing_policy import ProcessingPolicy, processing_scope
 from audrey.routes import files as uploads
 from audrey.routes.app import router
+from audrey.tools.native_files import create_file_spec
 
 
 @pytest.fixture
@@ -66,10 +70,12 @@ def lease(task):
     return {"task_id": task["id"], "lease_token": task["lease_token"], "fence": task["fence"]}
 
 
-async def work(state, *, project=False, stage="research"):
-    p = await state.store.projects.create(user_id=state.owner.user_id, name="Working files") if project else None
+async def work(state, *, project=False, stage="research", coding_workspace=False, private=False):
+    p = await state.store.projects.create(
+        user_id=state.owner.user_id, name="Working files", private_required=private,
+    ) if project else None
     await state.store.agents.create(user_id=state.owner.user_id, objective="Create a budget file.", request_id="first",
-                                   project_id=p.project_id if p else None)
+                                   project_id=p.project_id if p else None, coding_workspace=coding_workspace)
     task = await state.store.agents.claim()
     await state.store.agents.reserve_operation(**lease(task), step_id="plan")
     task = await state.store.agents.checkpoint(**lease(task), step_id="plan", result="Make a file.")
@@ -87,6 +93,137 @@ async def create(state, task, **changes):
 
 def receipts(state):
     return [dict(row) for row in state.store._conn.execute("SELECT * FROM app_agent_outputs").fetchall()]
+
+
+def edit_workspace(state, project, revision, changes):
+    with state.store._lock, write_transaction(state.store._conn):
+        return state.store.coding_workspaces.apply_locked(
+            user_id=state.owner.user_id, project_id=project.project_id, expected_revision=revision, changes=changes,
+        )
+
+
+def test_zip_schema_tracks_agent_capabilities():
+    chat = create_file_spec(coding_workspace=True).parameters["properties"]
+    assert "zip" not in chat["format"]["enum"] and "workspace_revision" not in chat and "files" not in chat
+    ordinary = create_file_spec(code_snapshots=True).parameters["properties"]
+    assert "zip" in ordinary["format"]["enum"] and "files" in ordinary and "workspace_revision" not in ordinary
+    coding = create_file_spec(code_snapshots=True, coding_workspace=True).parameters["properties"]
+    assert "zip" in coding["format"]["enum"] and "files" not in coding
+    assert coding["workspace_revision"]["type"] == "integer"
+
+
+@pytest.mark.parametrize("stage", ["research", "review"])
+async def test_workspace_zip_downloads_complete_saved_revision_and_deduplicates(state, stage):
+    task, project = await work(state, project=True, coding_workspace=True, stage=stage)
+    sources = {
+        "lib/main.py": "".join(f"item_{i} = {i}\n" for i in range(3000)),
+        "lib/README.md": "Résumé 🧭\n" * 3000,
+        "lib/__init__.py": "",
+    }
+    edit_workspace(state, project, 0, sources)
+    args = {"format": "zip", "filename": "library.zip", "workspace_revision": 1}
+    files = []
+    with agent_file_scope(app=state.app, principal=state.owner, task=task, files=files):
+        handler = agent_file_handler(user_id=state.owner.storage_namespace)
+        one = await handler(args)
+        two = await handler(args)
+    assert one["created"] and not two["created"] and one["file_id"] == two["file_id"]
+    assert one["workspace_revision"] == two["workspace_revision"] == 1
+    assert one["file_count"] == two["file_count"] == len(sources)
+    assert one["project_id"] == project.project_id and len(files) == len(receipts(state)) == 1
+    assert "item_2999" not in str((one, files, receipts(state)))
+    download = await state.client.get(one["download_url"])
+    assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        assert archive.namelist() == sorted(sources)
+        assert all(archive.read(path) == content.encode() for path, content in sources.items())
+    state.current[0] = state.other
+    assert (await state.client.get(one["download_url"])).status_code == 404
+
+
+async def test_workspace_zip_requires_current_nonempty_tree_and_only_revision(state):
+    task, project = await work(state, project=True, coding_workspace=True)
+    args = {"format": "zip", "filename": "library.zip"}
+
+    async def export(**extra):
+        return await create_agent_file(state.app, state.owner, task, {**args, **extra})
+
+    assert (await export(workspace_revision=0))["error"] == "workspace_empty"
+    edit_workspace(state, project, 0, {"main.py": "# private source"})
+    for fields in ({}, {"workspace_revision": True}, {"workspace_revision": "1"}, {"workspace_revision": -1},
+                   {"workspace_revision": 1, "project_id": project.project_id},
+                   {"workspace_revision": 1, "content": "source"},
+                   {"files": [{"path": "main.py", "content": "injected"}]},
+                   {"workspace_revision": 1, "files": [{"path": "main.py", "content": "injected"}]}):
+        result = await export(**fields)
+        assert result["error"] == "arguments_invalid" and "workspace_revision" in result["detail"]
+        assert "private source" not in str(result)
+    edit_workspace(state, project, 1, {"main.py": "# changed"})
+    assert (await export(workspace_revision=1))["error"] == "workspace_changed"
+    assert receipts(state) == []
+    assert (await create(state, task))["created"]
+
+
+async def test_workspace_zip_uses_authorized_lease_and_preserves_nonworkspace_zip(state):
+    task, project = await work(state, project=True)
+    edit_workspace(state, project, 0, {"main.py": "# private source"})
+    args = {"format": "zip", "filename": "library.zip"}
+    forged = {**task, "coding_workspace": True}
+    result = await create_agent_file(state.app, state.owner, forged, {**args, "workspace_revision": 1})
+    assert result["error"] == "arguments_invalid" and "private source" not in str(result)
+    assert receipts(state) == []
+    inline = await create_agent_file(state.app, state.owner, task, {
+        **args, "files": [{"path": "inline.py", "content": "pass"}],
+    })
+    assert "workspace_revision" not in inline
+    with zipfile.ZipFile(io.BytesIO((await state.client.get(inline["download_url"])).content)) as archive:
+        assert archive.namelist() == ["inline.py"] and archive.read("inline.py") == b"pass"
+
+
+async def test_private_workspace_zip_needs_both_grants_and_ignores_forged_project(state):
+    state.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    state.app.state.cfg.env = SimpleNamespace(ollama_host="http://ollama")
+    task, project = await work(state, project=True, coding_workspace=True, private=True)
+    edit_workspace(state, project, 0, {"main.py": "pass"})
+    other = await state.store.projects.create(user_id=state.owner.user_id, name="Other")
+    edit_workspace(state, other, 0, {"different.py": "pass"})
+    task["project_context"] = {"project_id": other.project_id}
+    args = {"format": "zip", "filename": "library.zip", "workspace_revision": 1}
+
+    def policy(*tools):
+        return ProcessingPolicy(local_models={"qwen4:latest": "a" * 64}, ollama_base_url="http://ollama",
+                                allowed_tools=frozenset(tools), tool_servers=frozenset({"http://native.invalid"}))
+
+    with processing_scope(policy("create_file")), pytest.raises(AgentDispatchStoppedError):
+        await create_agent_file(state.app, state.owner, task, args)
+    assert receipts(state) == []
+    with processing_scope(policy("create_file", "coding_workspace")):
+        result = await create_agent_file(state.app, state.owner, task, args)
+    assert result["project_id"] == project.project_id
+    assert (await state.db.get_upload(result["file_id"]))["private_required"]
+    with zipfile.ZipFile(io.BytesIO((await state.client.get(result["download_url"])).content)) as archive:
+        assert archive.namelist() == ["main.py"]
+
+
+async def test_workspace_zip_rechecks_revision_at_publication_and_cleans_staging(state, monkeypatch):
+    task, project = await work(state, project=True, coding_workspace=True)
+    edit_workspace(state, project, 0, {"main.py": "# initial"})
+    original = asyncio.to_thread
+
+    async def intercepted(function, /, *args, **kwargs):
+        if function.__name__ == "publish":
+            edit_workspace(state, project, 1, {"main.py": "# concurrent edit"})
+        return await original(function, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", intercepted)
+    result = await create_agent_file(state.app, state.owner, task, {
+        "format": "zip", "filename": "library.zip", "workspace_revision": 1,
+    })
+    assert result["error"] == "workspace_changed"
+    assert await state.db.list_user(state.owner.storage_namespace) == []
+    assert (await state.db.quota_usage(state.owner.storage_namespace)).total_bytes == 0
+    assert not list((state.tmp_path / "files").rglob("*.zip"))
+    assert not list((state.tmp_path / "files").rglob("*.ocr.txt"))
 
 
 @pytest.mark.parametrize("stage", ["research", "review"])

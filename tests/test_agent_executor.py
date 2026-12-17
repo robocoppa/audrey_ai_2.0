@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
 
+from audrey.agent_code_snapshots import read_code_snapshot
 from audrey.agent_dispatch import (
     AgentDispatchStoppedError,
     AgentInputRequest,
@@ -245,13 +246,17 @@ def _file_call(**changes):
     }}]})
 
 
-async def _step(state, step_id="plan", *, max_operations=96, generated_title=True, project_id=None, knowledge_entry=None, file_inputs=None, objective="Compare the public release notes."):
+async def _step(
+    state, step_id="plan", *, max_operations=96, generated_title=True, project_id=None, knowledge_entry=None,
+    file_inputs=None, objective="Compare the public release notes.", coding_workspace=False,
+):
     task = await state.store.agents.create(
         user_id=state.owner.user_id,
         objective=objective,
         request_id=f"request-{step_id}",
         limits={"max_operations": max_operations},
         project_id=project_id,
+        coding_workspace=coding_workspace,
         file_inputs=file_inputs,
         **({"knowledge_entry_id": knowledge_entry["id"], "knowledge_entry_revision": knowledge_entry["revision"]} if knowledge_entry else {}),
     )
@@ -745,6 +750,10 @@ async def test_work_creates_owned_download_without_http_and_review_keeps_canonic
     assert repeated["steps"][0] == completed["steps"][0]
 
 
+def _coding_call(name="coding_workspace", **arguments):
+    return _answer("", message={"tool_calls": [{"function": {"name": name, "arguments": arguments}}]})
+
+
 @pytest.mark.parametrize("private", [False, True])
 async def test_coding_agents_share_only_their_explicit_projects_saved_source_tree(file_state, private):
     s = file_state
@@ -752,11 +761,6 @@ async def test_coding_agents_share_only_their_explicit_projects_saved_source_tre
         s.app.state.cfg.raw["private_processing"] = {"enabled": True}
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Time-loop game", private_required=private)
     runtime = AgentRuntime(s.store.agents, s.executor)
-
-    def workspace(**arguments):
-        return _answer("", message={"tool_calls": [{"function": {
-            "name": "coding_workspace", "arguments": arguments,
-        }}]})
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
         payload = {"objective": "Save a game engine and its browser screen.", "request_id": "coding-1",
@@ -772,12 +776,12 @@ async def test_coding_agents_share_only_their_explicit_projects_saved_source_tre
         assert collision.status_code == 409
         s.responses.extend([
             _answer("Save a first source milestone."),
-            workspace(action="apply", expected_revision=0, changes=[
+            _coding_call(action="apply", expected_revision=0, changes=[
                 {"path": "src/engine.py", "content": "LOOP_TURNS = 6\n"},
                 {"path": "web/index.html", "content": "<title>Time-loop station</title>\n"},
             ]),
             _answer("Saved the first milestone."),
-            workspace(action="read", path="src/engine.py", revision=1),
+            _coding_call(action="read", path="src/engine.py", revision=1),
             _answer("Read the engine at revision one."),
         ])
         assert await runtime.run_once()
@@ -793,11 +797,11 @@ async def test_coding_agents_share_only_their_explicit_projects_saved_source_tre
         assert second.status_code == 201, second.text
         s.responses.extend([
             _answer("Continue the existing source tree."),
-            workspace(action="list"),
-            workspace(action="apply", expected_revision=0, changes=[
+            _coding_call(action="list"),
+            _coding_call(action="apply", expected_revision=0, changes=[
                 {"path": "src/engine.py", "content": "STALE REPLACEMENT"},
             ]),
-            workspace(action="apply", expected_revision=1, changes=[
+            _coding_call(action="apply", expected_revision=1, changes=[
                 {"path": "web/game.js", "content": "const loopLength = 6;\n"},
             ]),
             _answer("Saved the second milestone."),
@@ -813,6 +817,131 @@ async def test_coding_agents_share_only_their_explicit_projects_saved_source_tre
     assert saved["files"]["src/engine.py"] == "LOOP_TURNS = 6\n"
     assert saved["files"]["web/game.js"] == "const loopLength = 6;\n"
     assert not s.tool_requests and "coding_workspace" not in s.tools.by_name
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_review_retries_only_the_truncated_call_and_exports_saved_source(file_state, private):
+    s = file_state
+    s.app.state.cfg.raw["agent_tasks"] = {}
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Save the library and export the current revision as demo.zip.",
+        project_id=project.project_id, coding_workspace=True, request_id="export-recovery",
+    )
+    source = [{"path": "src/lib.py", "content": "VERSION = 1\n"}]
+    partial = _coding_call(action="apply", expected_revision=1, changes=[
+        {"path": "src/lib.py", "content": "DISCARDED_EDIT"},
+    ])
+    s.responses.extend([
+        _answer("Save and review the library."),
+        _coding_call(action="apply", expected_revision=0, changes=source),
+        _answer("Saved the source."),
+        _coding_call(action="list"),
+        {**partial, "done_reason": "length", "prompt_eval_count": 11447, "eval_count": 8192},
+        _coding_call("create_file", format="zip", filename="demo.zip", workspace_revision=1),
+        _answer("Exported the saved revision."),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1, saved
+    output, = saved["outputs"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        download = await client.get(output["download_url"])
+        assert download.status_code == 200
+        assert json.loads(read_code_snapshot(download.content))["files"] == source
+
+    interrupted, retry, final = _content_requests(s)[-3:]
+    assert interrupted["options"]["num_predict"] == retry["options"]["num_predict"] == 8192
+    assert "think" not in interrupted and retry["think"] is final["think"] is False
+    assert interrupted["messages"][-1]["role"] == "tool"
+    assert retry["messages"][1:] == interrupted["messages"][1:]
+    assert "DISCARDED_EDIT" not in json.dumps([retry, final])
+    spec = next(t["function"] for t in retry["tools"] if t["function"]["name"] == "create_file")
+    properties = spec["parameters"]["properties"]
+    assert "workspace_revision" in properties and "files" not in properties
+    receipt = json.loads(final["messages"][-1]["content"])
+    assert receipt["workspace_revision"] == 1 and receipt["file_count"] == 1
+    review = [row for row in await _activity(s, task) if row["stage"] == "review"]
+    models = [row for row in review if row["kind"] == "model"]
+    assert [row["state"] for row in models] == ["completed", "failed", "completed", "completed"]
+    assert models[1]["input_tokens"] == 11447 and models[1]["output_tokens"] == 8192
+    assert [row["tool"] for row in review if row["kind"] == "tool"] == ["coding_workspace", "create_file"]
+    for workload, inflight, gpu in s.model_admissions:
+        assert workload == "background" and inflight[s.owner.storage_namespace] == gpu["in_use"] == 1
+    assert not s.app.state.gate.pressure_snapshot()["in_use"]
+    assert not s.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not s.tool_requests and not s.responses
+
+
+async def test_coding_review_retry_is_once_per_review_and_rerun_preserves_saved_work(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, objective="Review the saved source.", request_id="retry-limit",
+        project_id=project.project_id, coding_workspace=True,
+    )
+    state.responses.extend([
+        _answer("Plan ready."), _answer("Work ready."), _answer("Partial review", done_reason="length"),
+        _coding_call(action="list"), _answer("Partial retry", done_reason="length"),
+    ])
+    runtime = AgentRuntime(state.store.agents, state.executor)
+    assert await runtime.run_once()
+    failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert failed["status"] == "failed" and "output limit twice" in failed["error"]
+    assert "Run again to retry Review" in failed["error"]
+    assert [step["result"] for step in failed["steps"]] == ["Plan ready.", "Work ready.", ""]
+    assert not failed["result"] and len(_content_requests(state)) == 5
+    await state.store.agents.control(
+        user_id=state.owner.user_id, task_id=task["id"], expected_revision=failed["revision"], action="rerun",
+    )
+    state.responses.append(_answer("Review finished."))
+    assert await runtime.run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 2
+    assert saved["steps"][:2] == failed["steps"][:2] and saved["result"] == "Review finished."
+    calls = _content_requests(state)
+    assert [_task_context(call)["current_stage"] for call in calls] == ["Plan", "Work"] + ["Review"] * 4
+    assert "think" not in calls[-1] and "Partial" not in json.dumps(calls[-1])
+
+
+async def test_coding_review_retry_requires_another_operation_before_dispatch(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "review", project_id=project.project_id, coding_workspace=True, max_operations=4)
+    state.responses.append(_answer("Partial review", done_reason="length"))
+    with pytest.raises(AgentTaskError, match="operation allowance"):
+        await state.executor(task, "review")
+    assert len(_content_requests(state)) == 1
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+
+
+async def test_coding_review_rechecks_live_access_before_retry(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "review", project_id=project.project_id, coding_workspace=True)
+    state.responses.append(_answer("Partial review", done_reason="length"))
+
+    async def revoke_before_retry():
+        if _content_requests(state):
+            await _revoke(state, task, "model")
+
+    state.on_tags = revoke_before_retry
+    with pytest.raises(AgentDispatchStoppedError, match="Local model access is unavailable"):
+        await state.executor(task, "review")
+    assert len(_content_requests(state)) == 1
+
+
+async def test_coding_review_retry_cannot_reopen_tools_after_last_round(state):
+    state.app.state.cfg.raw["agent_tasks"]["max_tool_rounds"] = 1
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "review", project_id=project.project_id, coding_workspace=True)
+    state.responses.extend([
+        _coding_call(action="list"), _answer("Incomplete report", done_reason="length"), _answer("No files saved."),
+    ])
+    assert await state.executor(task, "review") == "No files saved."
+    first, interrupted, retry = _content_requests(state)
+    assert first["tools"] and not interrupted.get("tools") and not retry.get("tools")
+    assert retry["think"] is False and retry["messages"][1:] == interrupted["messages"][1:]
 
 
 async def test_planning_cannot_create_native_outputs(file_state):

@@ -10,12 +10,27 @@ export interface CurrentUser {
   auth_provider: string;
 }
 
+export type ModelCategory = "reasoning" | "writing" | "coding" | "mathematics" | "knowledge"
+  | "research" | "instructions" | "agentic" | "vision" | "context";
+
+export interface ModelScorecard {
+  scores: Partial<Record<ModelCategory, { score: number; samples: number; as_of: string }>>;
+  location: "local" | "cloud" | "mixed" | "adaptive";
+  speed?: {
+    first_text_seconds: number;
+    total_seconds: number;
+    tokens_per_second?: number | null;
+    as_of: string;
+  } | null;
+}
+
 export interface AudreyModel {
   id: string;
   label: string;
   description: string;
   blurb?: string;
   strengths?: string;
+  scorecard?: ModelScorecard;
   kind: "workflow" | "direct";
   mode: AudreyMode;
   presentation: string;

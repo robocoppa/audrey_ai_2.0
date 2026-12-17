@@ -99,14 +99,26 @@ def _valid_file(item: object) -> bool:
             and item.get("download_url") == f"/api/files/{file_id}/download")
 
 
-def create_file_spec(server_url: str = "http://native.invalid", *, code_snapshots: bool = False) -> ToolSpec:
+def create_file_spec(
+    server_url: str = "http://native.invalid", *, code_snapshots: bool = False, coding_workspace: bool = False,
+) -> ToolSpec:
     from audrey.file_rendering import CreateFileRequest
 
     schema = CreateFileRequest.model_json_schema(ref_template="#/components/schemas/{model}")
     parameters = _resolve_refs(schema, schema.get("$defs", {}))
     parameters.pop("$defs", None)
     snapshot_help = ""
-    if code_snapshots:
+    if code_snapshots and coding_workspace:
+        parameters["properties"]["format"]["enum"].append("zip")
+        parameters["properties"]["workspace_revision"] = {
+            "type": "integer", "minimum": 0, "maximum": 2**63 - 1,
+            "description": "ZIP only. Current revision returned by coding_workspace list or apply.",
+        }
+        snapshot_help = (
+            "To download the entire current Project workspace use exactly format=zip, filename ending in .zip "
+            "and workspace_revision. The server packages every saved file. Omit source text and file lists. "
+        )
+    elif code_snapshots:
         from audrey.agent_code_snapshots import CodeSnapshotRequest
 
         snapshot_schema = CodeSnapshotRequest.model_json_schema(ref_template="#/components/schemas/{model}")
@@ -136,9 +148,11 @@ def create_file_spec(server_url: str = "http://native.invalid", *, code_snapshot
 
 def with_create_file(
     tools: ToolRegistry, *, server_url: str = "http://native.invalid", code_snapshots: bool = False,
+    coding_workspace: bool = False,
 ) -> ToolRegistry:
     """Add a native side capability without mutating shared discovery."""
-    return ToolRegistry({**tools.by_name, "create_file": create_file_spec(server_url, code_snapshots=code_snapshots)})
+    spec = create_file_spec(server_url, code_snapshots=code_snapshots, coding_workspace=coding_workspace)
+    return ToolRegistry({**tools.by_name, "create_file": spec})
 
 
 def append_generated_file_links(content: str, files: list[dict], *, max_chars: int = 64000) -> str:

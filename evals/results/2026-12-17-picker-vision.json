@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "as_of": "2026-12-17",
+  "results": [
+    {
+      "model": "qwen3-vl:32b",
+      "skill": "vision",
+      "case": "shape-grid",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "circle": true,
+        "blue": true,
+        "diamond": true,
+        "yellow": true
+      }
+    },
+    {
+      "model": "llava:34b",
+      "skill": "vision",
+      "case": "shape-grid",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        1,
+        4
+      ],
+      "checks": {
+        "circle": false,
+        "blue": true,
+        "diamond": false,
+        "yellow": false
+      },
+      "reviewed_answer": "circle color: A1\ncell of the blue shape: C2\ndiamond color: B3\ncell of the yellow shape: A3"
+    },
+    {
+      "model": "medgemma:27b",
+      "skill": "vision",
+      "case": "shape-grid",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        2,
+        4
+      ],
+      "checks": {
+        "circle": true,
+        "blue": false,
+        "diamond": true,
+        "yellow": false
+      },
+      "reviewed_answer": "red A2 blue A3 green B1 yellow B2"
+    },
+    {
+      "model": "minimax-m3.1-flash:cloud",
+      "skill": "vision",
+      "case": "shape-grid",
+      "status": "scored",
+      "samples": 1,
+      "points": [
+        4,
+        4
+      ],
+      "checks": {
+        "circle": true,
+        "blue": true,
+        "diamond": true,
+        "yellow": true
+      }
+    }
+  ]
+}

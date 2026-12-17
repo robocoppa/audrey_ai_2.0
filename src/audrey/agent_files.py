@@ -153,6 +153,25 @@ def _authority(app, principal, task, scope_guard=None):
     )
 
 
+def _workspace_files_locked(store, record, revision):
+    """Only export the current tree of the Project on the authorized lease."""
+    project = record["project_context"]
+    policy = current_processing_policy()
+    if (not record["coding_workspace"] or not project
+            or (policy is not None and not {"create_file", "coding_workspace"} <= policy.allowed_tools)):
+        raise AgentDispatchStoppedError("The coding workspace is unavailable.")
+    snapshot = store.coding_workspaces.snapshot_locked(
+        user_id=record["user_id"], project_id=project["project_id"],
+    )
+    if snapshot["revision"] != revision:
+        raise GeneratedFileError(
+            "workspace_changed", "List and inspect the latest workspace revision before exporting it.",
+        )
+    if not snapshot["files"]:
+        raise GeneratedFileError("workspace_empty", "Save files with coding_workspace apply before exporting a ZIP.")
+    return snapshot["files"]
+
+
 def _project_link(store, record, file_id, now):
     """Use the caller's application transaction rather than nest BEGIN writes."""
     context = record["project_context"]
@@ -186,15 +205,39 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
         with store._lock:
             return _authority(app, principal, task, scope_guard)
 
-    private_required = bool(guard()["private_required"])
+    record = guard()
+    private_required = bool(record["private_required"])
+    workspace_revision = None
     try:
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode()) > 262144:
             raise ValueError
         if isinstance(arguments, dict) and arguments.get("format") == "zip":
-            body = CodeSnapshotRequest.model_validate(arguments)
+            if record["coding_workspace"]:
+                workspace_revision = arguments.get("workspace_revision")
+                if (set(arguments) != {"filename", "format", "workspace_revision"}
+                        or type(workspace_revision) is not int or not 0 <= workspace_revision < 2**63):
+                    raise ValueError
+                with store._lock:
+                    files = _workspace_files_locked(store, _authority(app, principal, task, scope_guard), workspace_revision)
+                body = CodeSnapshotRequest.model_validate({
+                    "format": "zip", "filename": arguments["filename"],
+                    "files": [{"path": path, "content": content} for path, content in files.items()],
+                })
+            else:
+                body = CodeSnapshotRequest.model_validate(arguments)
         else:
             body = CreateFileRequest.model_validate(arguments)
+    except AgentTaskError:
+        raise AgentDispatchStoppedError("The coding workspace is unavailable.") from None
+    except GeneratedFileError as exc:
+        return {"error": exc.code, "detail": exc.detail}
     except (ValidationError, TypeError, ValueError, RecursionError):
+        if record["coding_workspace"]:
+            return {"error": "arguments_invalid", "detail": (
+                "For a ZIP use only format=zip, a .zip filename and the integer workspace_revision from "
+                "coding_workspace list or apply. Omit files and content. For other formats use the matching "
+                "filename and content, data, rows or sheets. Keep total input under 256 KiB."
+            )}
         return {"error": "arguments_invalid", "detail": (
             "Use a safe filename matching format (txt, md, csv, json, docx, xlsx or zip) "
             "and only its content, data, rows, sheets or files field. ZIP snapshots require unique "
@@ -262,6 +305,9 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                 with (store._lock, db._lock, write_transaction(store._conn), db._transaction_locked(),
                       inputs.catalog_lock_already_held() if inputs else nullcontext()):
                     record = _authority(app, principal, task, scope_guard)
+                    if workspace_revision is not None:
+                        # A different Agent can edit this Project while the archive is staged.
+                        _workspace_files_locked(store, record, workspace_revision)
                     receipt = store._conn.execute(
                         "SELECT * FROM app_agent_outputs WHERE file_id=? AND task_id=? AND user_id=?",
                         (file_id, task["id"], principal.user_id),
@@ -300,6 +346,8 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
 
             result = await uploads._settle_private_persistence(asyncio.to_thread(publish))
             guard()
+            if workspace_revision is not None:
+                result.update(workspace_revision=workspace_revision, file_count=len(body.files))
             return result
     except AgentOutputLimitError as exc:
         return {"error": "generated_file_limit", "detail": str(exc)}

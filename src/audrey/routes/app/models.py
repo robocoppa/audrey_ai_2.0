@@ -12,6 +12,7 @@ from audrey.auth import require_principal
 from audrey.identity import Principal
 from audrey.model_advice import picker_summary
 from audrey.model_catalog import ServedModel, catalog_for_principal, resolve_model
+from audrey.model_scores import ModelScorecard, model_scorecard
 
 router = APIRouter(tags=["application-models"])
 
@@ -22,6 +23,7 @@ class ModelResponse(BaseModel):
     description: str
     blurb: str
     strengths: str = ""
+    scorecard: ModelScorecard
     kind: Literal["workflow", "direct"]
     mode: str
     presentation: str
@@ -45,6 +47,7 @@ def model_response(model: ServedModel) -> ModelResponse:
         description=model.description,
         blurb=blurb,
         strengths=strengths,
+        scorecard=model_scorecard(model),
         kind=model.kind,
         mode=model.mode,
         presentation=model.presentation,

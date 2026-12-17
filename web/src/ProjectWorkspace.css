@@ -117,12 +117,23 @@
   font-variant-numeric: tabular-nums;
 }
 
-.project-conversation-actions > button {
+.project-activity-panel .project-primary-button {
   min-height: var(--control-height-sm);
   padding: 0.45rem 0.65rem;
-  border-radius: 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
   white-space: nowrap;
+}
+
+.project-activity-panel .project-primary-button:hover:not(:disabled) {
+  box-shadow: var(--focus-glow);
+}
+
+.project-activity-panel .project-primary-button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
 }
 
 .project-conversation-label-compact {

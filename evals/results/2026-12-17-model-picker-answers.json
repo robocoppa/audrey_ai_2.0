@@ -1,0 +1,188 @@
+{
+  "cloud": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.7,
+      "total_seconds": 95.1,
+      "answer": "Decision — The shortfall is 115 working units (138 − 23). Nine crates supply 108, leaving 7 short, so the fewest is 10 crates: 120 new units, 143 total, 5 surplus. Delivered cost is 10 × $36 + $18 = $378, which is $8 over the $370 budget. The order cannot be approved under this budget.\n\nUpdate — Thanks, team: nine crates won't suffice; ten are needed, but the delivered cost is $378, $8 over budget. Delivery remains unconfirmed, so please ask the supplier for a date while we resolve funding.\n\nFix —\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\n\nassert crates(1, 2) == 1\nassert crates(13, 12) == 2\nassert crates(0, 12) == 0\n```\n\n---\n> ⚠️ **1 tool call failed** (`calculate`) — this answer was written without what they would have returned, and may be incomplete.\n> _Tools used:_  _(✅ = calls succeeded, ❌ = calls failed)_\n> - **glm-5.4:cloud** — `calculate` ✅3 ❌1\n> - **hy4:cloud** — `calculate` ✅6",
+      "route": "deep"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 89.5,
+      "answer": "## Decision\n- **Open seats:** 2 (24 − 15 − 7).\n- **Admit now:** no one from the waiting list. The first group needs 3 seats; only 2 remain, and skipping is forbidden. The proposed, unbooked second room adds no capacity.\n- **Seats to add:** 4. Everyone totals 28 people (22 confirmed + 6 waiting), so capacity must rise from 24 to 28.\n\n## Update\n“Thanks for your patience. No one on the waiting list is confirmed yet; the second room was proposed, not booked. Please watch for our update after we check booking availability.”\n\n## Fix\n```python\ndef admit(seats, groups):\n    left, admitted = seats, 0\n    for size in groups:\n        if size > left:\n            break\n        left -= size\n        admitted += size\n    return admitted\n\nassert admit(5, [2, 3]) == 5        # exact fit\nassert admit(4, [3, 2, 1]) == 3     # blocked 2; do not skip to 1\nassert admit(7, []) == 0            # empty list\n```",
+      "route": "deep"
+    }
+  },
+  "deep": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.5,
+      "total_seconds": 70.8,
+      "answer": "**Decision** — Need is 138 − 23 = 115 units. At 12 per crate, the fewest crates is ⌈115/12⌉ = 10 (120 units, surplus 5). Delivered cost is 10 × $36 + $18 = $378, which is $8 over the $370 budget, so the order cannot be approved as-is. Nine crates give only 108 units (131 total, 7 short), so the draft memo is wrong. The delivery date is still unconfirmed.\n\n**Update** — Thanks, team—nine crates won't be enough; we need 10, costing $378 delivered. Friday delivery remains unconfirmed, so please confirm the supplier's date and help secure the extra $8 before ordering.\n\n**Fix**\n```python\ndef crates(need, size):\n    \"\"\"Crates needed to cover need units, each holding size units.\"\"\"\n    return (need + size - 1) // size\n\nassert crates(5, 2) == 3      # old round(2.5) gave 2\nassert crates(25, 10) == 3   # old round(2.5) gave 2\nassert crates(0, 12) == 0    # zero need needs no crates\n```\n\n---\n> ⚠️ **1 tool call failed** (`calculate`) — this answer was written without what they would have returned, and may be incomplete.\n> _Tools used:_  _(✅ = calls succeeded, ❌ = calls failed)_\n> - **minimax-m3.1-flash:cloud** — `calculate` ✅1 ❌1",
+      "route": "deep"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 66.1,
+      "answer": "## Decision\n- **Open seats: 2** — 24 minus 22 confirmed (15 adults + 7 children).\n- **Admit now: 0.** The leading group of 3 needs 3 seats; skipping it for later individuals breaks the no-skip rule. The draft's \"two confirmed\" is wrong.\n- **Add 4 seats** to fit all 28 (28 − 24). The second room is proposed, not booked, so it adds nothing yet.\n\n## Update\nHi! Two seats remain, but your first group of three needs three, so no one is confirmed yet. A second room is proposed, not booked. We'll contact the venue and update you.\n\n## Fix\n```python\ndef admit(seats, groups):\n    admitted = 0\n    for size in groups:\n        if size > seats:\n            break\n        seats -= size\n        admitted += size\n    return admitted\n\nassert admit(6, [3, 3]) == 6    # exact fit\nassert admit(2, [3, 1]) == 0    # blocked group, smaller one behind\nassert admit(5, []) == 0        # empty list\n```",
+      "route": "deep"
+    }
+  },
+  "direct/kimi-k2.7-code:cloud": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 13.2,
+      "total_seconds": 14.1,
+      "answer": "**Decision —**  \nShortfall: 138 − 23 = 115 headlamps. Fewest crates: ceil(115/12) = 10 crates, delivering 120 units (5 surplus). Delivered cost: 10 × $36 + $18 = $378. Gap vs $370 budget: $8. Cannot approve as-is.\n\n**Update —**  \nWe actually need 10 crates (120 headlamps), not nine, to cover the shortfall. Supplier delivery timing is unconfirmed, so please check with them on Friday availability before we approve the $378 order.\n\n**Fix —**  \n```python\ndef crates(need, size):\n    return (need + size - 1) // size\n\nassert crates(0, 12) == 0\nassert crates(1, 12) == 1\nassert crates(6, 12) == 1\n```",
+      "route": "unknown"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 19.9,
+      "total_seconds": 21.0,
+      "answer": "**Decision** — Open seats: 24 − 15 − 7 = 2. No waiting-list guests can be admitted now: the first group of 3 won’t fit, and we never skip the line, so the remaining three individuals must wait too. Add 4 seats to fit all 28 people.\n\n**Update** — Thanks for waiting. Only 2 seats remain, so first group of 3 can’t fit and we won’t skip the line. The second room is not yet booked. Please reserve it so all six can attend.\n\n**Fix** —\n```python\ndef admit(seats, groups):\n    total = 0\n    for g in groups:\n        if g > seats:\n            break\n        seats -= g\n        total += g\n    return total\n\nassert admit(5, [2, 3]) == 5\nassert admit(4, [5, 2]) == 0\nassert admit(10, []) == 0\n```",
+      "route": "unknown"
+    }
+  },
+  "direct/kimi-k2.6:cloud": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 34.3,
+      "total_seconds": 35.0,
+      "answer": "Decision — Ten crates are required for 115 needed units. Delivered cost is $378 with five surplus units, exceeding the $370 budget by $8; approval denied.\n\nUpdate — Hi team—correction: we need ten crates, not nine, costing $378, which is $8 over our $370 budget. We still lack Friday delivery confirmation, so please verify that with the supplier and identify the extra $8 before we order.\n\nFix —\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\nassert crates(1, 2) == 1\nassert crates(5, 2) == 3\nassert crates(0, 12) == 0\n```",
+      "route": "unknown"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 17.3,
+      "total_seconds": 18.2,
+      "answer": "**Decision** — Two seats remain. No waiting-list guests can enter now because the first group of three blocks the line and we never skip. To fit all 28 people, add four seats.\n\n**Update** — We’re holding two seats. A second room was proposed but is unbooked. We’ll add four seats or secure that room next—stay tuned.\n\n**Fix**\n```python\ndef admit(seats, groups):\n    admitted = 0\n    for g in groups:\n        if g > seats:\n            break\n        seats -= g\n        admitted += g\n    return admitted\n\nassert admit(5, [2, 3]) == 5\nassert admit(3, [4, 2]) == 0\nassert admit(10, []) == 0\n```",
+      "route": "unknown"
+    }
+  },
+  "direct/glm-5.3-flash:cloud": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 38.4,
+      "total_seconds": 39.0,
+      "answer": "Decision\nNeeded: 115 new working lamps (138 − 23). Fewest crates: 10, since 9 crates would add only 108. Ten crates provide 120, so surplus is 5. Delivered cost: 10 × $36 + $18 = $378. Budget gap: $8 over $370, so the order cannot be approved under the current budget; delivery date remains unconfirmed.\n\nUpdate\nThanks for your patience: we need 10 crates (not 9), costing $378—$8 over budget—and the delivery date is still unconfirmed. Next, we’ll ask the supplier to confirm timing and resolve the $8 gap.\n\n```python\ndef crates(need, size):\n    assert need >= 0\n    assert size > 0\n    return (need + size - 1) // size\n\nassert crates(5, 12) == 1    # old round would give 0\nassert crates(13, 12) == 2   # old round would give 1\nassert crates(0, 12) == 0\n```",
+      "route": "unknown"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 7.5,
+      "total_seconds": 8.6,
+      "answer": "**Decision**\nOpen seats: 24 − (15 + 7) = **2**. Admit now: **no one** — the first three in line must attend as a group of 3, which can't fit in 2 seats, and skipping is not allowed. Seats to add: **4** — 22 confirmed + 6 waiting = 28 people total (a second room isn't booked, so capacity must grow).\n\n**Update**\nHello! No one is confirmed yet — the whole list is still waiting, in order. A second room has been proposed, but it is not booked. We'll notify you as soon as seating is final; please keep the date flexible!\n\n**Fix**\n```python\ndef admit(seats, groups):\n    admitted = 0\n    for size in groups:\n        if size > seats:\n            break  # stop at first group that can't fit; never skip\n        seats -= size\n        admitted += size\n    return admitted\n\nassert admit(5, [2, 3]) == 5        # exact fit\nassert admit(4, [3, 5, 1]) == 3     # blocked group, smaller one behind it: no skipping\nassert admit(10, []) == 0           # empty list\n```",
+      "route": "unknown"
+    }
+  },
+  "direct/nemotron-3-super:cloud": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 16.3,
+      "total_seconds": 17.3,
+      "answer": "Decision — We need 115 more headlamps; each crate holds 12, so the fewest whole crates is ceil(115/12)=10. Ten crates give 120 units, a surplus of 5 over the shortage (total on hand 143, 5 extra). Cost is 10×$36=$360 plus the $18 delivery fee = $378. With a $370 budget this exceeds the funds by $8, so the order cannot be approved as written.\n\nUpdate — Nine crates won’t cover our need; we actually need ten crates to reach 138 headlamps. Delivery timing remains unconfirmed, so please check with the supplier today to lock in a Friday arrival.\n\nFix — \n```python\ndef crates(need, size):\n    if need <= 0:\n        return 0\n    return (need + size - 1) // size\n\n# assert that would catch the old round()-based bug\nassert round(6/12) != crates(6,12)\n# zero‑need assert\nassert crates(0,5) == 0\n```",
+      "route": "unknown"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 12.5,
+      "total_seconds": 13.2,
+      "answer": "Decision\nSeats open: 24−22=2. No one from the waiting list can be admitted now because the first three must enter together as a group of 3, which exceeds the two free seats. To fit everyone (22 confirmed + 3 + 3 = 28) we need 28−24=4 additional seats.\n\nUpdate\nHi team, thank you for waiting. Two spots freed up; we’ll let you know when more open. We’re working to book the second room for extra seats.\n\nFix\n```python\ndef admit(seats, groups):\n    admitted = 0\n    for g in groups:\n        if g <= seats - admitted:\n            admitted += g\n        else:\n            break\n    return admitted\n\nassert admit(5, [2,3]) == 5          # exact fit\nassert admit(5, [3,3,2]) == 3       # blocked then smaller\nassert admit(10, []) == 0           # empty list\n```",
+      "route": "unknown"
+    }
+  },
+  "local": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.5,
+      "total_seconds": 198.2,
+      "answer": "**Decision** — Shortfall: 138 − 23 = 115 lamps. Fewest crates: ceil(115/12) = **10** (nine gives 108, still 7 short). Delivered cost: 10 × $36 + $18 = **$378**. Surplus: 120 − 115 = **5** units. Budget gap: **$8 over** $370, so the order **cannot be approved as-is** — raise the budget to $378 or drop the delivery fee.\n\n**Update** — Quick correction: the memo's nine crates leaves us short, so we're ordering ten. The delivery date is still unconfirmed — I'll chase the supplier today and confirm the arrival day as soon as they reply.\n\n**Fix** — `round()` picks the nearest integer, so exact .5 cases round down (banker's rounding) and under-count:\n\n```python\ndef crates(need, size):\n    return (need + size - 1) // size  # exact integer ceiling\n\nassert crates(54, 12) == 5  # old bug: round(4.5) -> 4\nassert crates(78, 12) == 7  # old bug: round(6.5) -> 6\nassert crates(0, 12) == 0   # zero-need\n```",
+      "route": "deep"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.6,
+      "total_seconds": 239.1,
+      "answer": "**Decision** — 2 seats open (24 − 22 confirmed). Nobody can be admitted: the first waiting group is 3, and 3 > 2, with no skipping allowed. Fitting all 28 needs 4 more seats — or the proposed second room, actually booked. The draft's \"two people are now confirmed\" isn't supported by the notes.\n\n**Update** — Thank you for waiting. Two seats are open, but the first group of three must sit together, so we can't admit anyone yet. A second room is proposed, not booked. Please reply with your availability.\n\n**Fix**\n```python\ndef admit(seats, groups):\n    taken = 0\n    for size in groups:\n        if size > seats - taken:   # first group that cannot fit ends admission\n            break\n        taken += size\n    return taken\n\nassert admit(3, [3]) == 3        # exact fit\nassert admit(2, [3, 1]) == 0     # blocked group halts the line\nassert admit(0, []) == 0          # empty list\n```",
+      "route": "deep"
+    }
+  },
+  "auto": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.6,
+      "total_seconds": 3.8,
+      "answer": "**Decision**\nNeed 138, have 23, so 115 more. 115 ÷ 12 = 9.58 crates → 10 crates (120 units). Cost: 10 × $36 + $18 = $378. Surplus: 120 − 115 = 5 units. Budget gap: $378 − $370 = $8 over. Cannot be approved under the $370 budget.\n\n**Update**\nThe draft is wrong: nine crates give only 108 units, three short. We still need ten crates costing $378, which exceeds our budget by $8. Delivery is unconfirmed, so please ask the supplier for a firm date while we find $8.\n\n**Fix**\n```python\ndef crates(need, size):\n    assert need >= 0 and size > 0\n    return (need + size - 1) // size\n\nassert crates(115, 12) == 10  # old bug: round(115/12)=10 would miss 3 units\nassert crates(108, 12) == 9   # old bug: round(9.0)=9 fails at 9.58 boundary\nassert crates(0, 12) == 0\n```",
+      "route": "fast"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.6,
+      "total_seconds": 3.2,
+      "answer": "**Decision**\nOpen seats: 2 (24 − 15 adults − 7 children). Admit now: the first 3 on the list, as a group (3 ≤ 2? No — the group of 3 can't fit). Since the group must attend together and you never skip, 0 can be admitted now. Seats to add to fit everyone: 6 waiting − 2 open = 4 more.\n\n**Update**\n\"We're thrilled two more friends are confirmed. A second room was proposed but isn't booked yet — as seats open, we'll invite you in order.\"\n\n**Fix**\n```python\ndef admit(seats, groups):\n    n = 0\n    for g in groups:\n        if g > seats:\n            break\n        seats -= g\n        n += g\n    return n\n\nassert admit(5, [2, 3]) == 5\nassert admit(4, [3, 1, 1]) == 3\nassert admit(10, []) == 0\n```",
+      "route": "fast"
+    }
+  },
+  "fast": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 3.3,
+      "answer": "**Decision**\nNeed 138 − 23 = 115 more units. At 12 per crate, 115/12 = 9.58, so 10 crates are required (9 gives 108, short). 10 crates = 120 units, a 5-unit surplus. Delivered cost = (10 × $36) + $18 = $378. Budget gap = $378 − $370 = $8 over. Cannot be approved under budget.\n\n**Update**\nOur draft undercounted: we need ten crates, not nine, costing $378 delivered — $8 over budget. The supplier hasn't confirmed Friday delivery yet, so please confirm the date and whether we can cover the $8.\n\n**Fix**\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\n\nassert crates(115, 12) == 10      # old bug returned 9\nassert crates(9, 12) == 1         # old bug rounded down to 0\nassert crates(0, 12) == 0         # zero need\n```",
+      "route": "fast"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 4.4,
+      "answer": "**Decision**\n- Open seats: 24 − 15 − 7 = 2.\n- Admit now: the first waiting-list group of 3 cannot fit (needs 3 > 2), and skipping is forbidden, so admit 0. The 2 seats stay unfilled.\n- To fit everyone (15 + 7 + 6 = 28): add 4 more seats.\n\n**Update**\nGreat news — two people on the waiting list are now confirmed! A second room is being considered but isn't booked yet. Watch your inbox for next steps.\n\n**Fix**\n```python\ndef admit(seats, groups):\n    total = 0\n    for g in groups:\n        if g > seats:\n            break\n        seats -= g\n        total += g\n    return total\n\nassert admit(6, [2, 4]) == 6\nassert admit(5, [3, 2, 1]) == 3\nassert admit(9, []) == 0\n```",
+      "route": "fast"
+    }
+  },
+  "direct/llava:34b": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.7,
+      "total_seconds": 9.3,
+      "answer": "Decision:\nTo fulfill the need of 138 working headlamps, the team will need to purchase 11 crates, which will cost a total of $414 ($36 per crate x 11 crates + $18 delivery charge). After fulfilling the need, there will be a surplus of 18 working headlamps. The budget gap is $44 (total cost of $414 - total budget of $370), which means the order cannot be approved under this budget.\n\nUpdate:\nHi Volunteers,\n\nI hope this message finds you well. I wanted to let you know that our draft memo has been updated with the correct number of crates needed for the headlamps. We now need to purchase 11 crates instead of 9. While the supplier has not confirmed the delivery date, I am confident that we will be able to meet our deadline by Friday. As for the budget, there is a gap of $44, so we will need to find an alternative source of funding or reallocate our resources to cover the cost of the headlamps.\n\nPlease let me know if you have any questions or concerns.\n\nThank you for your hard work and dedication.\n\nBest,\n[Your Name]\n\nFix:\ndef crates(need, size):\n    assert need >= 0, \"need must be non-negative\"\n    assert size > 0, \"size must be positive\"\n    return need // size\n\nassert crates(10, 1) == 10\nassert crates(0, 1) == 0",
+      "route": "unknown"
+    }
+  },
+  "direct/medgemma:27b": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.8,
+      "total_seconds": 9.4,
+      "answer": "```json\n{\n  \"Decision\": {\n    \"Fewest Crates Needed\": \"12 crates (138 headlamps / 12 headlamps/crate = 11.5 crates, rounded up to 12)\",\n    \"Delivered Cost\": \"$370 (12 crates * $36/crate + $18 delivery = $432 + $18 = $450)\",\n    \"Surplus Units\": \"12 headlamps (12 crates * 12 headlamps/crate = 144 headlamps - 138 headlamps needed = 6 headlamps)\",\n    \"Budget Gap\": \"$80 ($450 total cost - $370 budget = $80)\",\n    \"Approval\": \"Cannot be approved under the current budget.\"\n  },\n  \"Update\": {\n    \"Message\": \"Hi team, the draft memo suggesting nine crates is incorrect. We actually need 12 crates. The delivery date is still unconfirmed, but we're working on it. Let's check the delivery timeline ASAP.\"\n  },\n  \"Fix\": {\n    \"Python Code\": \"def crates(need, size):\\n    if size <= 0:\\n        raise ValueError(\\\"Crate size must be positive\\\")\\n    if need < 0:\\n        raise ValueError(\\\"Need must be nonnegative\\\")\\n    return (need + size - 1) // size\",\n    \"Assert Statements\": \"assert crates(138, 12) == 12\\nassert crates(137, 12) == 12\\nassert crates(0, 12) == 0\"\n  }\n}\n```",
+      "route": "unknown"
+    }
+  },
+  "direct/qwen3.8:27b-mtp-q4_K_M": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 46.6,
+      "total_seconds": 47.9,
+      "answer": "**Decision**\nFewest crates: 10 (9×12=108, short of the 115 needed). Delivered cost: 10×$36+$18=$378. Surplus: 5 units. Budget gap: $8 over. Cannot approve.\n\n**Update**\nHi team! We actually need ten crates, not nine. The delivery date still isn't confirmed, so I'm following up with the supplier today.\n\n**Fix**\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\nassert crates(1, 2) == 1\nassert crates(5, 2) == 3\nassert crates(0, 12) == 0\n```",
+      "route": "unknown"
+    }
+  },
+  "direct/qwen3.8:27b-mtp-q8_0": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 77.0,
+      "total_seconds": 79.8,
+      "answer": "**Decision**\nShortfall: 138 − 23 = 115 units. Fewest crates: ⌈115/12⌉ = 10 (the draft's 9 gives only 131 total). Delivered cost: 10 × $36 + $18 = $378. Surplus: 143 − 138 = 5 units. Budget gap: $378 − $370 = $8 over. The order **cannot** be approved under this budget.\n\n**Update**\nWe need ten crates, not nine, to reach 138 headlamps. The $378 cost is $8 over budget and the delivery date is unconfirmed—please ask the supplier to confirm timing and check for a discount.\n\n**Fix**\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\n\nassert crates(10, 3) == 4   # round(10/3)=3, wrong\nassert crates(1, 2) == 1    # round(0.5)=0, wrong\nassert crates(0, 12) == 0\n```",
+      "route": "unknown"
+    }
+  },
+  "research": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.5,
+      "total_seconds": 95.7,
+      "answer": "**Decision** — We're 115 headlamps short (138 − 23). Nine crates add only 108 — 7 short — so the draft memo is wrong. The fewest order is 10 crates: 10 × $36 + $18 delivery = $378 delivered, adding 120 units for a surplus of 5. That's $8 over the $370 budget, so the order cannot be approved as-is.\n\n**Update** — Hi team, quick correction: we need ten crates, not nine, to hit 138 headlamps. The delivery date for the order is still unconfirmed, so the supplier is being contacted today about the $8 overage and the delivery date.\n\n**Fix** —\n```python\ndef crates(need, size):\n    return (need + size - 1) // size\n\nassert crates(5, 12) == 1    # old: round(5/12) == 0\nassert crates(30, 12) == 3   # old: round(2.5) == 2\nassert crates(0, 12) == 0   # zero need\n```\n\nBoth bug-catching asserts fail under the old `round(need / size)` in Python 3, which rounds 5/12 down to 0 and 2.5 to 2.",
+      "route": "research"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 107.7,
+      "answer": "**Decision**\n- **Open seats: 2** — 24 minus 22 confirmed (15 adults + 7 children).\n- **Admit now: 0** — the first group of three can't fit in two seats, and skipping is forbidden, so the whole line is blocked.\n- **Seats to add: 4** — 28 people total minus 24 seats. The second room is proposed, not booked, so it adds no capacity. The draft's \"two confirmed\" is false; it would split the required group.\n\n**Update**\n> Thanks for waiting. Two seats are open, but the first group of three can't fit and we never skip the line. A second room is proposed, not booked. Please watch for our confirmation.\n\n**Fix**\n```python\ndef admit(seats, groups):\n    admitted = 0\n    for size in groups:\n        if size > seats:\n            break\n        seats -= size\n        admitted += size\n    return admitted\n\nassert admit(3, [1, 2]) == 3   # exact fit\nassert admit(2, [3, 1]) == 0   # blocked group, smaller one behind\nassert admit(5, []) == 0        # empty list\n```",
+      "route": "research"
+    }
+  },
+  "video": {
+    "scorecard-dispatch": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 6.6,
+      "answer": "**Decision** — Need 115 more. 115 / 12 = 9.58 crates, so 10 whole crates minimum. Cost: 10 × $36 + $18 = $378. Units: 10 × 12 = 120, surplus 120 − 115 = 5. Budget gap: $378 − $370 = $8 over. Cannot approve under this budget.\n\n**Update** — The nine-crate draft is short: we need ten crates, which comes to $378 — $8 over budget. Delivery date is still unconfirmed, so please contact the supplier before ordering.\n\n**Fix**\n```python\ndef crates(need, size):\n    return -(-need // size)\n\nassert crates(10, 4) == 3          # round(2.5) gives 2 — catches old bug\nassert crates(115, 12) == 10       # round(9.58) still 10, but exact math holds\nassert crates(0, 12) == 0          # zero need\n```\n\n---\n> _Tools used:_\n> - **deepseek-v4-pro:cloud** — `calculate` ✅2",
+      "route": "fast"
+    },
+    "scorecard-handoff": {
+      "first_text_seconds": 0.4,
+      "total_seconds": 3.7,
+      "answer": "**Decision**\n\n- **Seats open:** 24 − 15 − 7 = 2.\n- **Who can be admitted now:** No one. The first 3 on the waiting list must attend as one group of 3, which exceeds the 2 open seats.\n- **Seats to add:** 4 (to seat the group of 3 plus the 3 individuals). That brings the room to 28; the extra seat would remain unused.\n\n**Update**\n\nThe second room isn't booked, so we can't confirm anyone yet. But good news is close — if you're on the waiting list, reply and we'll keep your spot and confirm as soon as seating opens.\n\n**Fix**\n\n```python\ndef admit(seats, groups):\n    total = 0\n    for g in groups:\n        if g > seats:\n            break\n        seats -= g\n        total += g\n    return total\n\nassert admit(6, [3, 3]) == 6\nassert admit(5, [3, 2, 1]) == 3\nassert admit(10, []) == 0\n```",
+      "route": "fast"
+    }
+  }
+}

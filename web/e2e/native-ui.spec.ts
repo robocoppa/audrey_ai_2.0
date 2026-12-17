@@ -239,6 +239,31 @@ test("holds a valid new Access identity for Audrey approval", async ({ page }) =
   expect(requests).toEqual(["/api/me"]);
 });
 
+async function expectAdminDetailsAligned(rows: Locator, details: [string, string]) {
+  const positions = await Promise.all(details.map(async (detail) => {
+    const row = rows.filter({ hasText: detail });
+    const subtitle = await row.getByText(detail, { exact: true }).evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const { right, y, height } = range.getBoundingClientRect();
+      return { right, center: y + height / 2 };
+    });
+    const status = (await row.locator(".account-status, .admin-model-state").boundingBox())!;
+    const picker = (await row.locator("select, .admin-model-role-trigger").boundingBox())!;
+    const center = picker.y + picker.height / 2;
+    expect(Math.abs(subtitle.center - center)).toBeLessThan(2);
+    expect(Math.abs(status.y + status.height / 2 - center)).toBeLessThan(2);
+    expect(subtitle.right).toBeLessThan(status.x);
+    const gap = picker.x - status.x - status.width;
+    expect(gap).toBeGreaterThan(0);
+    expect(gap).toBeLessThan(24);
+    return { subtitleRight: subtitle.right, statusRight: status.x + status.width, pickerLeft: picker.x };
+  }));
+  expect(positions[0].subtitleRight).toBeCloseTo(positions[1].subtitleRight, 0);
+  expect(positions[0].statusRight).toBeCloseTo(positions[1].statusRight, 0);
+  expect(positions[0].pickerLeft).toBe(positions[1].pickerLeft);
+}
+
 test("aligns admin controls, saves role access, and drags models into order", async ({ page }) => {
   let pending = {
     ...browserUser(),
@@ -396,11 +421,11 @@ test("aligns admin controls, saves role access, and drags models into order", as
   await expect(page.locator("#admin-models-panel .admin-record-list")).toHaveCSS("flex-direction", "column");
   const model = page.locator(".admin-model-record").filter({ hasText: "Qwen 3.8" });
   await expect.poll(() => model.evaluate((row) => row.getBoundingClientRect().height)).toBeLessThan(70);
-  const owner = page.locator(".admin-user-record").filter({ hasText: "Owner" });
   // The owner has no delete action, but the role/status columns retain their position.
   await page.getByRole("tab", { name: /Accounts/u }).click();
-  expect((await account.locator("select").boundingBox())!.x).toBe((await owner.locator("select").boundingBox())!.x);
+  await expectAdminDetailsAligned(page.locator(".admin-user-record"), ["owner@example.com", "pending@example.com"]);
   await page.getByRole("tab", { name: /Models/u }).click();
+  await expectAdminDetailsAligned(page.locator(".admin-model-record"), ["qwen3.8:latest", "second:cloud"]);
   const access = model.getByRole("button", { name: "Model access for Qwen 3.8" });
   await access.click();
   await page.getByRole("checkbox", { name: "Testers" }).uncheck();
@@ -409,7 +434,7 @@ test("aligns admin controls, saves role access, and drags models into order", as
   await expect(access).toHaveText(/Bots/u);
   expect(modelPatches).toEqual([{ visibility: "public", roles: ["bots"], display_name: "Qwen 3.8" }]);
   const second = page.locator(".admin-model-record").filter({ hasText: "Second" });
-  expect((await access.boundingBox())!.x).toBe((await second.getByRole("button", { name: "Model access for Second" }).boundingBox())!.x);
+  await expectAdminDetailsAligned(page.locator(".admin-model-record"), ["qwen3.8:latest", "second:cloud"]);
   const grip = await second.getByRole("button", { name: "Reorder Second" }).boundingBox();
   const target = await model.boundingBox();
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
@@ -462,6 +487,73 @@ test("hides direct models from basic users even if the catalog contains one", as
   await expect(picker.getByRole("button", { name: "qwen3.8:latest", exact: true })).toHaveCount(0);
 });
 
+test("shows model details on hover or keyboard focus without changing selection", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await mockAudreyApi(page);
+  await page.goto("./");
+  const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
+  await trigger.click();
+  const picker = page.getByRole("dialog", { name: "Choose an Audrey model" });
+  const choice = picker.getByRole("button", { name: "qwen3.8:latest", exact: true });
+  const info = picker.getByRole("button", { name: "Scores for qwen3.8:latest" });
+  const preview = picker.getByRole("tooltip");
+  await expect(picker).toContainText("Scores out of 10");
+  await expect(picker.locator(".model-choice-heading").first().locator("span")).toHaveText(["Reasoning", "Writing", "Coding"]);
+  await expect(choice.locator(".model-choice-score b")).toHaveText(["9.2", "0.0", "10.0"]);
+  await expect(picker).not.toContainText("Mathematics");
+  await expect(picker).not.toContainText("Writing runnable code");
+  await expect(preview).toHaveCount(0);
+  await choice.hover();
+  await expectInViewport(page, preview);
+  await expect(preview).toContainText("Mathematics");
+  await expect(preview).toContainText("9.5");
+  await expect(preview).toContainText("Dec 6, 2026");
+  await expect(preview).toContainText("First text 1.20s");
+  await expect(preview).toContainText("120.5 tok/s");
+  await expect(preview).toContainText("Unrated");
+  expect((await preview.boundingBox())!.x).toBeGreaterThanOrEqual(
+    (await picker.boundingBox())!.x + (await picker.boundingBox())!.width,
+  );
+  await page.mouse.move(0, 0);
+  await expect(preview).toHaveCount(0);
+  await page.keyboard.press("End");
+  await expect(choice).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(info).toBeFocused();
+  await expect(info).toHaveAccessibleDescription(/Mathematics/u);
+  await expectInViewport(page, preview);
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await expect(info).toBeFocused();
+  await expect(trigger).toHaveAttribute("data-value", "fast");
+  await page.keyboard.press("ArrowUp");
+  await expect(picker.getByRole("button", { name: "Video", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+});
+
+test.describe("touch model scores", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 740 } });
+  test("tapping info toggles the tooltip and one tap on a model still selects it", async ({ page }) => {
+    await mockAudreyApi(page);
+    await page.goto("./");
+    const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
+    await trigger.tap();
+    const info = page.getByRole("button", { name: "Scores for qwen3.8:latest" });
+    await info.tap();
+    const preview = page.getByRole("tooltip");
+    await expectInViewport(page, preview);
+    await expect(preview).toContainText("Mathematics");
+    const bounds = (await preview.boundingBox())!;
+    expect(bounds.y + bounds.height).toBeLessThan((await info.boundingBox())!.y);
+    await expect(trigger).toHaveAttribute("data-value", "fast");
+    await info.tap();
+    await expect(preview).toHaveCount(0);
+    await page.getByRole("button", { name: "qwen3.8:latest", exact: true }).tap();
+    await expect(trigger).toHaveAttribute("data-value", "direct/qwen3.8:latest");
+  });
+});
+
 test("keeps a long direct model list ordered and readable on a small phone", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   const models = browserModels();
@@ -471,6 +563,7 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
     id: index ? `direct/model-${index}:cloud` : "direct/newly-pulled-model-with-a-long-tag:cloud",
     description: "Direct chat with no tools.",
     blurb: index ? "Python programming" : "Direct cloud chat",
+    scorecard: undefined,
     strengths: index ? "Passed six Python checks." : "",
     capabilities: ["text", "tools"],
     presentation: "cloud",
@@ -487,16 +580,16 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
   await page.goto("./");
   const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
   await trigger.click();
-  const choices = page.getByRole("group", { name: "Direct models" }).getByRole("button");
+  const choices = page.getByRole("group", { name: "Direct models" }).locator("button[aria-pressed]");
   await expect(choices).toHaveCount(40);
   await expect(choices.first()).toHaveAccessibleName("newly-pulled-model-with-a-long-tag:cloud");
-  await expect(choices.first()).toHaveAccessibleDescription("Direct chat with no tools. Cloud · Text");
-  await expect(choices.nth(1)).toHaveAccessibleDescription("Passed six Python checks. Cloud · Text");
+  await expect(choices.first()).toHaveAccessibleDescription(/Reasoning unrated.*Direct chat with no tools. Cloud · Text/u);
+  await expect(choices.nth(1)).toHaveAccessibleDescription(/Passed six Python checks. Cloud · Text/u);
   await choices.first().scrollIntoViewIfNeeded();
   await expect(choices.first().locator("img")).toHaveAttribute("src", /cloudModel/u);
   const custom = choices.nth(1).locator("img");
   await expect.poll(() => custom.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(32);
-  await expect(choices.nth(1).locator("span")).toHaveText("Python programming");
+  await expect(choices.nth(1).locator(".model-choice-score b")).toHaveText(["—", "—", "—"]);
   await expect(choices.nth(1)).not.toContainText("Passed six Python checks.");
   await expectCompactModelRows(page);
   const list = page.locator(".model-picker-options");
@@ -511,21 +604,24 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
 });
 
 async function expectCompactModelRows(page: Page) {
-  const rows = page.locator(".model-picker-options .composer-choice-options button");
+  const rows = page.locator(".model-picker-options .composer-choice-options button[aria-pressed]");
   const geometry = await rows.evaluateAll((buttons) => buttons.map((button) => ({
     row: button.getBoundingClientRect(),
     portrait: button.querySelector("img")!.getBoundingClientRect(),
     name: button.querySelector("strong")!.getBoundingClientRect(),
-    blurb: button.querySelector("span")!.getBoundingClientRect(),
+    scores: Array.from(button.querySelectorAll(".model-choice-score"), (score) => score.getBoundingClientRect()),
   })));
   expect(geometry.length).toBeGreaterThan(1);
-  for (const [index, { row, portrait, name, blurb }] of geometry.entries()) {
+  for (const [index, { row, portrait, name, scores }] of geometry.entries()) {
     if (index) expect(row.top).toBeGreaterThanOrEqual(geometry[index - 1].row.bottom);
     expect(portrait.width).toBeGreaterThanOrEqual(20);
     expect(portrait.right).toBeLessThan(name.left);
-    expect(name.right).toBeLessThan(blurb.left);
-    expect(blurb.left).toBeCloseTo(geometry[0].blurb.left, 0);
-    expect(blurb.right).toBeLessThanOrEqual(row.right);
+    expect(scores).toHaveLength(3);
+    expect(name.right < scores[0].left || name.bottom < scores[0].top).toBe(true);
+    for (const [column, score] of scores.entries()) {
+      expect(score.left).toBeCloseTo(geometry[0].scores[column].left, 0);
+      expect(score.right).toBeLessThanOrEqual(row.right);
+    }
   }
 }
 
@@ -800,14 +896,14 @@ test("runs a native turn with typed stage, tool, and source activity", async ({ 
   await expect(workflowOptions.getByRole("button", { name: "Video", exact: true })).toBeVisible();
   const fastChoice = workflowOptions.getByRole("button", { name: "Fast", exact: true });
   await expect(fastChoice).toHaveAttribute("aria-pressed", "true");
-  await expect(fastChoice.locator("span")).toHaveText("Quick everyday answers");
+  await expect(fastChoice.locator(".model-choice-score b")).toHaveText(["—", "—", "—"]);
   await expect(fastChoice.locator("img")).toHaveAttribute("src", (await portrait.getAttribute("src"))!);
   await expectCompactModelRows(page);
   expect((await fastChoice.boundingBox())!.height).toBeLessThanOrEqual(40);
   await expect(fastChoice).toHaveAccessibleDescription(/Quick, direct answers.*Text · Files · Tools/u);
   await expect(modelPicker).toHaveAttribute("data-value", "fast");
   const firstDirectModel = directOptions.getByRole("button", { name: "qwen3.8:latest", exact: true });
-  await expect(firstDirectModel.locator("span")).toHaveText("Writing runnable code");
+  await expect(firstDirectModel.locator(".model-choice-score b")).toHaveText(["9.2", "0.0", "10.0"]);
   await expect(firstDirectModel.locator("img")).toHaveAttribute("src", /localModel/u);
   await expect(firstDirectModel).toHaveAccessibleDescription(/Strong local structured answers.*Local · Text · Reasoning/u);
   await expect(firstDirectModel).toHaveAttribute("aria-pressed", "false");
@@ -4345,6 +4441,49 @@ test("recovers a reloaded active attached run and retries after stopping it", as
   await expect(page.getByText(/HTTP 409/)).toHaveCount(0);
 });
 
+test("matches the Project conversation action to New agent on desktop and mobile", async ({ page }) => {
+  await mockAudreyApi(page);
+  const project = { id: "proj_style", name: "Design sample", instructions: "",
+    created_at: "2026-10-02T12:00:00Z", updated_at: "2026-10-02T12:00:00Z" };
+  await page.route("**/api/projects**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/projects") return json(route, { items: [project], next_cursor: null });
+    if (path.endsWith("/knowledge/text")) return json(route, { text: "", revision: "0".repeat(64), max_text_chars: 8000 });
+    if (path.endsWith(project.id)) return json(route, project);
+    return json(route, { items: [], next_cursor: null });
+  });
+  await page.route("**/api/agents?**", (route) => json(route, { items: [] }));
+  await page.goto("./");
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: project.name, exact: true }).click();
+  await page.getByRole("tab", { name: "Agents" }).click();
+  const typography = (element: Element) => {
+    const { color, fontSize, fontWeight, letterSpacing, textTransform } = getComputedStyle(element);
+    return { color, fontSize, fontWeight, letterSpacing, textTransform };
+  };
+  const agent = page.getByRole("button", { name: "New agent in Project" });
+  const expected = await agent.evaluate(typography);
+  const fill = await agent.evaluate((button) => getComputedStyle(button).backgroundImage);
+  await page.getByRole("tab", { name: "Chats" }).click();
+  const action = page.getByRole("button", { name: "New conversation in project" });
+  for (const [width, text] of [[1366, "New conversation"], [390, "New chat"]] as const) {
+    await page.setViewportSize({ width, height: 768 });
+    const label = action.getByText(text, { exact: true });
+    await expect(label).toBeVisible();
+    await expect(action).toBeEnabled();
+    await expect(action).toHaveCSS("opacity", "1");
+    await expect(action).toHaveCSS("background-image", fill);
+    expect(await label.evaluate(typography)).toEqual(expected);
+    await page.getByRole("tabpanel", { name: "Chats" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(action).toBeFocused();
+    await expect(action).toHaveCSS("outline-style", "solid");
+    await action.blur();
+    await action.hover();
+    await expect(action).not.toHaveCSS("box-shadow", "none");
+  }
+});
+
 test("creates and manages a personal project without losing conversations or files", async ({ page }) => {
   const limits = {
     max_name_chars: 100,
@@ -4839,6 +4978,16 @@ function browserModels() {
       description: "Direct local Qwen, without Audrey routing or tools.",
       blurb: "Writing runnable code",
       strengths: "Strong local structured answers in Audrey's benchmarks.",
+      scorecard: {
+        location: "local",
+        scores: {
+          reasoning: { score: 9.2, samples: 16, as_of: "2026-12-06" },
+          writing: { score: 0, samples: 20, as_of: "2026-12-06" },
+          coding: { score: 10, samples: 6, as_of: "2026-12-06" },
+          mathematics: { score: 9.5, samples: 10, as_of: "2026-12-16" },
+        },
+        speed: { first_text_seconds: 1.2, total_seconds: 2.3, tokens_per_second: 120.5, as_of: "2026-12-06" },
+      },
       kind: "direct",
       mode: "direct",
       presentation: "local",

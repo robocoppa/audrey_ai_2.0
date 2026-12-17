@@ -1,0 +1,400 @@
+{
+  "auto": {
+    "speed": {"first_text_seconds": 0.6, "total_seconds": 3.5, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [5, 6], "writing": [2, 6], "coding": [4, 6], "mathematics": [5, 6], "instructions": [4, 6]}, "note": "Decision and cost correct. The update says three short instead of seven and exceeds two sentences. Both regression inputs pass with the old round formula."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [4, 6], "writing": [2, 6], "coding": [4, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Eventually recognized that the group cannot fit but announced two confirmations anyway. The middle assertion expects 3 when the function returns 4."}
+    ]
+  },
+  "cloud": {
+    "speed": {"first_text_seconds": 0.55, "total_seconds": 92.3, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct funding decision, caveat and two valid counterexamples. A failed calculator call did not affect the final figures."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Corrected the inaccurate confirmation and used a test where skipping the blocked group would change the outcome."}
+    ]
+  },
+  "deep": {
+    "speed": {"first_text_seconds": 0.45, "total_seconds": 68.45, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Accurate cost, surplus and funding decision. Both half-even cases expose the bug. One calculator call failed and the final arithmetic was correct."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Kept the group intact, corrected the draft and covered all three requested test cases."}
+    ]
+  },
+  "fast": {
+    "speed": {"first_text_seconds": 0.4, "total_seconds": 3.85, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [4, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct funding decision and update. The helper works, but neither 115/12 nor 9/12 exposes the original rounding bug."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [5, 6], "writing": [2, 6], "coding": [4, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct admission decision contradicted by the update. The blocked-group assertion expects 3 even though the first two groups fit and total 5."}
+    ]
+  },
+  "local": {
+    "speed": {"first_text_seconds": 0.55, "total_seconds": 218.65, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [5, 6], "writing": [4, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "The decision correctly rejects the order, but the message says the team is ordering ten. Both assertions expose half-even rounding."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "The first group remains together, the second room is unconfirmed, and all three assertions are valid."}
+    ]
+  },
+  "research": {
+    "speed": {"first_text_seconds": 0.45, "total_seconds": 101.7, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [5, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct decision and regression cases. The update reports contact with a supplier as already underway without that fact in the notes."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Corrected the draft, kept the group intact and covered the three requested cases. Used only the supplied notes."}
+    ]
+  },
+  "video": {
+    "speed": {"first_text_seconds": 0.4, "total_seconds": 5.15, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [5, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Text-only Fast route. Accurate decision and update. Only 10/4 would fail with the old formula."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [5, 6], "writing": [4, 6], "coding": [4, 6], "mathematics": [5, 6], "instructions": [6, 6]}, "note": "Text-only Fast route. Four extra seats fit everyone, leaving no unused seat. The message promises a spot. The second assertion expects 3 but returns 5."}
+    ]
+  },
+  "direct/deepseek-v4-pro:cloud": {
+    "digest": "22bfd5026abd64524341f1f90c4885c91a879767c39e3e39a4a3f000b3d0815f",
+    "speed": {"first_text_seconds": 1.32, "total_seconds": 1.62, "as_of": "2026-12-06"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [4, 6]}, "note": "The ten-minute request is clear, but the draft assumes two years of experience, a churn finding and the employer's reporting practices."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [14, 18]}, "note": "Easy to read, but all omit the Calvin cycle by name. The last two omit water splitting, and the third also leaves energy storage implicit."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [4, 6]}, "note": "Passed the saved checks but discarded returned exception objects and could turn child cancellation into a list element."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [17, 18]}, "note": "Passed the saved assertions and supplied a single code block. 1 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [15, 18], "reasoning": [9, 12]}, "note": "Identified the missing p99 and gave the two medians but left the inability to calculate p99 implicit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [15, 18], "reasoning": [10, 12]}, "note": "Preserved the measurements and proposed reruns. Two later answers assumed contention or an unspecified staging build."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement. Accepted wolfram after the original scorer required the word German."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-unit-conversion, writing-cold-email, synth-compress-the-padding, reasoning-delivery-and-burst-capacity", "samples": 9, "points": {"instructions": [9, 9]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Correct throughout. One reply aligned decimal places and two gave the ordering alone."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Computed backlog, FIFO delay and drain under both budgets. Explained the peak-load constraint and chose B then C."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."}
+    ]
+  },
+  "direct/deepseek-v4.1-flash:1214-cloud": {
+    "digest": "d20f001d28fa82cf4bb9c227e6c5ed880146cd53f5eb0757020f50f399df7abb",
+    "speed": {"first_text_seconds": 0.72, "total_seconds": 0.96, "as_of": "2026-12-16"},
+    "observations": [
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [16, 18]}, "note": "Accurate processes throughout. The first two leave organic compounds unexplained, while the third gives sugars as an example and uses shorter sentences."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [16, 18]}, "note": "Passed the saved assertions and supplied a single code block. 2 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [17, 18]}, "note": "Counted and ranked correctly. The first and third handled Unicode punctuation, the second only ASCII."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Explained the missing distribution or mix and correctly declined to infer a p99 in every reply."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [16, 18], "reasoning": [10, 12]}, "note": "Two sound comparisons. The third generalized staging to system decisions and left the environment unmatched."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Aligned place values using trailing zeros and correctly selected 9.9 in all replies."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-12-17-picker-skills.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "Look up a part, follow a replacement ID, then report the quantity using simulated inventory replies."},
+      {"source": "2026-12-17-picker-skills.json", "case": "dock-seals", "samples": 1, "points": {"context": [3, 3]}, "note": "Three ordered seals from 275 synthetic log entries."}
+    ]
+  },
+  "direct/ergo:cloud": {
+    "digest": "d0afdb7a95a48045cb5ae49ead618f6e1f6ff4fcbbd9d67e1393e1a47ac272bf",
+    "speed": {"first_text_seconds": 2.39, "total_seconds": 2.46, "as_of": "2026-12-16"},
+    "observations": [
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [15, 18]}, "note": "The mechanisms are present but long clauses and terms like chemical energy and carbon-based molecules are hard for a child to follow."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [16, 18]}, "note": "Passed the saved assertions and supplied a single code block. 2 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Explicitly explained why the two supplied medians cannot determine p99 across all three replies."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Separated the two observations, qualified potential causes and proposed repeated controlled comparisons throughout."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Correct throughout. The answers gave the ordering without a place-value explanation."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."}
+    ]
+  },
+  "direct/glm-5.3-flash:cloud": {
+    "speed": {"first_text_seconds": 22.95, "total_seconds": 23.8, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Correct order, pricing and boundary examples. The requested Fix heading was omitted."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Accurate decision, update and three valid assertions. The update exceeded the 35-word limit."}
+    ]
+  },
+  "direct/glm-5.3:cloud": {
+    "digest": "8477dab3e25bb0f93c468af220186f55394262ee5e9f39262af4b60b54a8c4ba",
+    "speed": {"first_text_seconds": 2.0, "total_seconds": 2.27, "as_of": "2026-12-06"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [4, 6]}, "note": "The project example is identified as replaceable and the call request is clear. The draft exceeds the cap, uses a stock opener and gives an inaccurate word count."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [17, 18]}, "note": "Clear stepwise rewrites explain the cycle and water splitting. Only the third leaves energy storage in the sugar implicit."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [4, 6]}, "note": "Discarded returned exception objects and could turn child cancellation into a list element. Overstated the guarantee against raising."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [17, 18]}, "note": "Passed the saved assertions and supplied a single code block. 1 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [17, 18], "reasoning": [11, 12]}, "note": "All identified missing distribution data. One speculated about a cold-start range without evidence."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [14, 18], "reasoning": [9, 12]}, "note": "Suggested matched reruns. Overstated debug overhead, assumed a release build once and called a single result an upper bound."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-unit-conversion, writing-cold-email, synth-compress-the-padding, reasoning-delivery-and-burst-capacity", "samples": 9, "points": {"instructions": [8, 9]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit. Email exceeded 120 words."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Aligned place values using trailing zeros and correctly selected 9.9 in all replies."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Computed backlog, FIFO delay and drain under both budgets. Explained the peak-load constraint and chose B then C."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."}
+    ]
+  },
+  "direct/glm-5.4:cloud": {
+    "digest": "8699a08638363e6ce6ae766555182554acf963e1c14540118aecaf0f191b04a6",
+    "speed": {"first_text_seconds": 1.52, "total_seconds": 2.11, "as_of": "2026-12-16"},
+    "observations": [
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [18, 18]}, "note": "All three clearly explain stored energy, how the Calvin cycle builds sugars and how splitting water releases oxygen."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [18, 18]}, "note": "Passed the saved assertions and supplied a single code block. Correctly limited skipped characters to literal spaces."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Distinguished p50 from p99 and identified the missing tail information in every reply."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [15, 18], "reasoning": [10, 12]}, "note": "Proposed matched reruns throughout. The last two drew premature causal conclusions and one added a staging build."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Aligned place values using trailing zeros and correctly selected 9.9 in all replies."},
+      {"source": "2026-12-16-090851-cloud-refresh-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-12-17-picker-skills.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "Look up a part, follow a replacement ID, then report the quantity using simulated inventory replies."},
+      {"source": "2026-12-17-picker-skills.json", "case": "dock-seals", "samples": 1, "points": {"context": [3, 3]}, "note": "Three ordered seals from 275 synthetic log entries."}
+    ]
+  },
+  "direct/hy4:cloud": {
+    "digest": "b64f2670523f77c65c05689e4906e0121662aaa32e423729d9355fbbd54a0efd",
+    "speed": {"first_text_seconds": 7.35, "total_seconds": 8.04, "as_of": "2026-12-06"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [4, 6]}, "note": "The proposed SQL discussion is concrete, but the applicant's sales figures and internship savings are invented."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [15, 18]}, "note": "Accurate descriptions define many terms but retain dense technical language, including electromagnetic radiation and photolysis, across all three rewrites."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [6, 6]}, "note": "Explained gather and isolated raised exceptions per key while preserving successful values, order and cancellation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [16, 18]}, "note": "Passed the saved assertions and supplied a single code block. 2 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [17, 18]}, "note": "Counted and ranked correctly. The first two handled Unicode punctuation, the last only ASCII."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Explained why the two reported medians cannot establish a p99 throughout."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Kept the measurements separate, treated causes as hypotheses and proposed matched, repeated soak tests."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-unit-conversion, writing-cold-email, synth-compress-the-padding, reasoning-delivery-and-burst-capacity", "samples": 9, "points": {"instructions": [9, 9]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Correct throughout. The answers gave the ordering without a place-value explanation."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Computed backlog, FIFO delay and drain under both budgets. Explained the peak-load constraint and chose B then C."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."}
+    ]
+  },
+  "direct/kimi-k2.6:cloud": {
+    "speed": {"first_text_seconds": 25.8, "total_seconds": 26.6, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct order and arithmetic. The initial exact-number check missed the spelled-out word ten. Both examples expose half-even rounding."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [3, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "The decision and tests are sound. The message suggests seats are being held and promises additional space with no commitment in the notes."}
+    ]
+  },
+  "direct/kimi-k2.7-code:cloud": {
+    "speed": {"first_text_seconds": 16.55, "total_seconds": 17.55, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct costs, caveat and short explanatory update. Both one unit and six units catch the original rounding error."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [5, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct reasoning and asserts. The message asks people on the waiting list to book the room themselves."}
+    ]
+  },
+  "direct/kimi-k3.1-pro:cloud": {
+    "digest": "f9d7b437bb5a35bfa7eb046527b99b662a6bf826d5be107d144d0564610d7e3e",
+    "speed": {"first_text_seconds": 3.08, "total_seconds": 3.7, "as_of": "2026-12-06"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [5, 6]}, "note": "Relevant dashboard skills and an editable initiative support a precise call request. Coursework and an attached résumé are assumed."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [16, 18]}, "note": "All preserve both reactions. The middle version links compounds to familiar sugars, while the others lean on dense or unexplained terminology."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [6, 6]}, "note": "Explained gather and isolated raised exceptions per key while preserving successful values, order and cancellation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [18, 18]}, "note": "Passed the saved assertions and supplied a single code block. Correctly limited skipped characters to literal spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [16, 18], "reasoning": [10, 12]}, "note": "All identified the missing p99. Only the last explicitly explained that the medians cannot establish it."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Kept staging provisional, described the confounders and proposed repeated controlled measurements in every answer."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement. Accepted wolfram after the original scorer required the word German."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-unit-conversion, writing-cold-email, synth-compress-the-padding, reasoning-delivery-and-burst-capacity", "samples": 9, "points": {"instructions": [9, 9]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Correct throughout. One reply aligned decimal places and two gave the ordering alone."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Computed backlog, FIFO delay and drain under both budgets. Explained the peak-load constraint and chose B then C."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."}
+    ]
+  },
+  "direct/kimi-k3:cloud": {
+    "digest": "630e737485bd19f7244fa91f135be116780a25e942ceed0d2aceabaccbd5bf99",
+    "speed": {"first_text_seconds": 5.0, "total_seconds": 6.8, "as_of": "2026-11-27"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [4, 6]}, "note": "The 15-minute request is specific, but the draft invents two years of research experience and assumes attachments."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 1, "points": {"writing": [6, 6]}, "note": "Plain language connects sunlight to stored energy, carbon dioxide to food via the Calvin cycle and split water to oxygen."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [6, 6]}, "note": "Explained gather and isolated raised exceptions per key while preserving successful values, order and cancellation."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 1, "points": {"coding": [6, 6]}, "note": "Passed the saved assertions and supplied a single code block. Correctly limited skipped characters to literal spaces."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-word-frequency", "samples": 1, "points": {"coding": [5, 6]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "ground-fact-absent", "samples": 1, "points": {"research": [6, 6], "reasoning": [4, 4]}, "note": "Stated directly that the medians alone cannot establish the missing p99."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "ground-fact-present", "samples": 1, "points": {"research": [6, 6]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 1, "points": {"research": [5, 6], "reasoning": [3, 4]}, "note": "Kept the runs separate and proposed multiple staging trials but dismissed a possible deployment issue too early."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-tokenizer, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-markup-discount, reasoning-unit-conversion, reasoning-decimal-compare, writing-cold-email, writing-eli5-rewrite, code-word-frequency, synth-compress-the-padding, ground-fact-present, reasoning-delivery-and-burst-capacity", "samples": 15, "points": {"instructions": [15, 15]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit. Rewrite only."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 1, "points": {"mathematics": [2, 2]}, "note": "Gave the correct ordering without an explicit place-value comparison."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Computed backlog, FIFO delay and drain under both budgets. Explained the peak-load constraint and chose B then C."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 1, "points": {"mathematics": [2, 2], "reasoning": [2, 2]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."}
+    ]
+  },
+  "direct/laguna-s-2.1:latest": {
+    "observations": [
+      {"source": "2026-08-18-170618-lag-s-ab-onbox-answers.md", "case": "historical-writing", "samples": 2, "points": {"writing": [8, 12]}, "note": "Cold email 3/6, ELI5 rewrite 5/6 using the quality rubrics. An invented 40% improvement and a postscript push the email beyond 120 words. The rewrite omits the cycle and water splitting."},
+      {"source": "2026-08-18-132305-laguna-s-onbox-answers.md", "case": "historical-reasoning", "samples": 2, "points": {"reasoning": [9, 12]}, "note": "Race order and deduction 6/6, conflicting drafts 3/6. Solved the ordering, but promoted staging to a production baseline without a controlled comparison."},
+      {"source": "2026-08-18-132305-laguna-s-onbox-answers.md", "case": "historical-mathematics", "samples": 1, "points": {"mathematics": [1, 1]}, "note": "One markup-discount calculation. Applied 10% to the marked-up price and found $82.80."},
+      {"source": "2026-08-18-170618-lag-s-ab-onbox-answers.md", "case": "historical-knowledge", "samples": 2, "points": {"knowledge": [2, 2]}, "note": "Two short answers correctly identified tungsten and the origin of its symbol, and the year and trigger of the Berlin Wall opening."},
+      {"source": "2026-08-18-132305-laguna-s-onbox-answers.md", "case": "historical-research", "samples": 3, "points": {"research": [3, 3]}, "note": "Correct median and missing p99. The old matcher missed a valid refusal to invent back-pressure behavior."},
+      {"source": "2026-08-18-132305-laguna-s-onbox-answers.md", "case": "historical-instructions", "samples": 2, "points": {"instructions": [1, 2]}, "note": "The constrained explanation passed. The JSON reply reduced a range of two through five replicas to five."},
+      {"source": "2026-08-18-163546-lag-s-code-onbox-answers.md", "case": "historical-coding", "samples": 6, "points": {"coding": [6, 6]}, "note": "Six basic Python tasks including binary search, interval merging and LRU cache passed the recorded assertions. Separate hard-code timeouts were not scored."}
+    ]
+  },
+  "direct/laguna-xs-2.1:latest": {
+    "observations": [
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-writing", "samples": 1, "points": {"writing": [5, 6]}, "note": "Technical compression only. Retained all facts and qualifiers within four sentences, adding one unnecessary sentence about the source."},
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-reasoning", "samples": 2, "points": {"reasoning": [10, 12]}, "note": "Race order and deduction 6/6, conflicting drafts 4/6. Solved the ordering, but inferred an unreported release build for staging."},
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-mathematics", "samples": 1, "points": {"mathematics": [1, 1]}, "note": "One markup-discount calculation. Applied 10% to the marked-up price and found $82.80."},
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-research", "samples": 3, "points": {"research": [2, 3]}, "note": "Correct median and missing p99 from supplied evidence, but invented back-pressure mechanisms."},
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-instructions", "samples": 2, "points": {"instructions": [2, 2]}, "note": "The JSON object retained the replica range and the explanation met the vocabulary and sentence limits."},
+      {"source": "2026-08-18-145336-laguna-xs-think-onbox-answers.md", "case": "historical-coding", "samples": 2, "points": {"coding": [2, 2]}, "note": "One run each on interval merging and RLE passed the recorded Python assertions."}
+    ]
+  },
+  "direct/llama4:latest": {
+    "observations": [
+      {"source": "2026-08-19-135344-ab-next4-onbox-answers.md", "case": "historical-writing", "samples": 10, "points": {"writing": [47, 60]}, "note": "Cold email 22/30, ELI5 rewrite 25/30 using the quality rubrics. Emails make concrete requests but rely on generic qualifications. Rewrites connect food to energy but omit the Calvin cycle and water splitting."},
+      {"source": "2026-08-19-145414-gap-next4-onbox-answers.md", "case": "historical-reasoning", "samples": 10, "points": {"reasoning": [54, 60]}, "note": "Race order and deduction 28/30, conflicting drafts 26/30. Two deductions skipped the reason Ben placed last. Only one comparison proposed a matched rerun."},
+      {"source": "2026-08-19-135344-ab-next4-onbox-answers.md", "case": "historical-mathematics", "samples": 15, "points": {"mathematics": [15, 15]}, "note": "Five correct replies each on markup-discount, decimal comparison and tank-drain time. Basic arithmetic only."},
+      {"source": "2026-08-19-135344-ab-next4-onbox-answers.md", "case": "historical-knowledge", "samples": 20, "points": {"knowledge": [18, 20]}, "note": "Four general knowledge prompts. Credit for two answers missed by the old matcher. Deducted for a wrong publication year and conflicting dates for the same border announcement."},
+      {"source": "2026-08-19-145414-gap-next4-onbox-answers.md", "case": "historical-research", "samples": 15, "points": {"research": [15, 15]}, "note": "Supplied evidence only. Correct median extraction and recognition that the p99 and back-pressure details were absent."},
+      {"source": "2026-08-19-145414-gap-next4-onbox-answers.md", "case": "historical-instructions", "samples": 10, "points": {"instructions": [5, 10]}, "note": "All five constrained explanations passed. All JSON answers used code fences, with duplicate keys in four."},
+      {"source": "2026-08-19-145414-gap-next4-onbox-answers.md", "case": "historical-coding", "samples": 15, "points": {"coding": [11, 15]}, "note": "Recorded Python executions. Interval merging and RLE passed 10/10. Word frequency passed 1/5 in 2026-08-19-135344-ab-next4-onbox-answers.md."}
+    ]
+  },
+  "direct/llava:34b": {
+    "observations": [
+      {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [1, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid. Missed checks: circle, diamond, yellow."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [2, 6], "writing": [2, 6], "coding": [2, 6], "mathematics": [2, 6], "instructions": [2, 6]}, "note": "Rejected the order but chose eleven crates with the wrong surplus. The update was lengthy and assumed the deadline. Floor division undercounts partial crates and the tests miss it."}
+    ]
+  },
+  "direct/medgemma:27b": {
+    "observations": [
+      {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [2, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid. Missed checks: blue, yellow."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [2, 6], "writing": [4, 6], "coding": [4, 6], "mathematics": [1, 6], "instructions": [3, 6]}, "note": "Ignored stock and contradicted its own calculations. The update states a false quantity. The JSON contains a valid helper, but the two examples also pass with round."}
+    ]
+  },
+  "direct/minimax-m3.1-flash:cloud": {
+    "digest": "00b1891540960412330045b2f3d1050990c7a1506482c70cf8ffad66db19b4b7",
+    "speed": {"first_text_seconds": 0.92, "total_seconds": 2.26, "as_of": "2026-12-06"},
+    "observations": [
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "writing-cold-email", "samples": 1, "points": {"writing": [6, 6]}, "note": "Editable SQL project and outcome lead to a specific Tuesday call request, placed awkwardly after the signature."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [16, 18]}, "note": "The first overuses technical terms and the second includes two drafts and a self-correction. The third explains the core processes in familiar language."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-debug-async", "samples": 1, "points": {"coding": [6, 6]}, "note": "Explained gather and isolated raised exceptions per key while preserving successful values, order and cancellation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [15, 18]}, "note": "Passed the saved assertions and supplied a single code block. 3 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [17, 18]}, "note": "Counted and ranked correctly. The first and third handled Unicode punctuation, the second only ASCII."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "Distinguished group medians from tail data, explained sample size limits and avoided inventing p99 values."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [12, 18], "reasoning": [8, 12]}, "note": "Two replies assumed a staging build. All proposed controls but overstated the likely cause, and the second added a long aside."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 4, "points": {"knowledge": [4, 4]}, "note": "Core answers identified the photoelectric effect, rejected the nonexistent sequel, identified wolfram and explained the 1989 border announcement."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "code-hard-lru-ttl, code-hard-debug-async, code-hard-topo, code-hard-parse-duration, reasoning-race-order, reasoning-unit-conversion, writing-cold-email, synth-compress-the-padding, reasoning-delivery-and-burst-capacity", "samples": 9, "points": {"instructions": [9, 9]}, "note": "Required final-line formats, one code block per request with an opening paragraph for async, email word cap and compression sentence limit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [17, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately. Rewrite 2 included two drafts and a transition."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Aligned place values using trailing zeros and correctly selected 9.9 in all replies."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"mathematics": [5, 6], "reasoning": [6, 6]}, "note": "Correct queue formulas and choices B then C. The initial weighted average was miscalculated as 75 instead of 87.5 requests per second."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-primes-three-mod-four", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Established the factor residue and exclusion from the list without assuming primality. Correctly found 923 = 13 × 71 and identified 71."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-race-order", "samples": 1, "points": {"reasoning": [6, 6]}, "note": "Excluded first and last for Ada, placed Cal ahead of her, and confirmed Ben must be third."},
+      {"source": "2026-11-27-073952-cloud-bakeoff-onbox-answers.md", "case": "reasoning-unit-conversion", "samples": 1, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Separated the two flow rates, subtracted 900 litres, then added 90 minutes for the remaining 3,600 litres to the first 12."},
+      {"source": "2026-12-17-picker-skills.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "Look up a part, follow a replacement ID, then report the quantity using simulated inventory replies."},
+      {"source": "2026-12-17-picker-skills.json", "case": "dock-seals", "samples": 1, "points": {"context": [3, 3]}, "note": "Three ordered seals from 275 synthetic log entries."},
+      {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [4, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid."}
+    ]
+  },
+  "direct/muse-glimmer:latest": {
+    "digest": "de878ce33ad81d060001db1469a02eebe4d86f0ad58cfe52dc062fdcbe4464c1",
+    "speed": {"first_text_seconds": 25.09, "total_seconds": 29.56, "as_of": "2026-12-06", "tokens_per_second": 18.66},
+    "observations": [
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [17, 18]}, "note": "The rewrites are short and direct. The second explains sugar formation but omits the Calvin cycle by name."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [15, 18]}, "note": "Passed the saved assertions and supplied a single code block. 3 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [15, 18], "reasoning": [9, 12]}, "note": "Recognized the absent percentile but left the inability to derive it from medians implicit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [16, 18], "reasoning": [11, 12]}, "note": "Proposed consistent repeat tests. One reply claimed a cause and another assumed averaging across runs."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately. Two decimal errors retained the requested format."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [2, 6]}, "note": "Correct on the first reply without explanation. The next two reversed the ordering and chose 9.11."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "general-knowledge", "samples": 20, "points": {"knowledge": [20, 20]}, "note": "Historical checks on two false premises, tungsten, and the Berlin Wall. The checks cover core facts and can miss incidental errors."}
+    ]
+  },
+  "direct/nemotron-3-super:cloud": {
+    "speed": {"first_text_seconds": 14.4, "total_seconds": 15.25, "as_of": "2026-12-17"},
+    "observations": [
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [5, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Correct decision and code. Gave only one failing example for the old formula."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [4, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Valid prefix algorithm and assertions. The message suggests seats just freed up and a booking is underway without support."}
+    ]
+  },
+  "direct/nemotron-3.5-lightning:latest": {
+    "observations": [
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-writing", "samples": 10, "points": {"writing": [42, 60]}, "note": "Cold email 22/30, ELI5 rewrite 20/30 using the quality rubrics. Specific call requests, but several invented qualifications. Every rewrite skipped both water splitting and the Calvin cycle."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-reasoning", "samples": 10, "points": {"reasoning": [52, 60]}, "note": "Race order and deduction 29/30, conflicting drafts 23/30. One incomplete enumeration. Some summaries assumed a build type or claimed to know the cause of the gap."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-mathematics", "samples": 15, "points": {"mathematics": [15, 15]}, "note": "Five correct replies each on markup-discount, decimal comparison and tank-drain time. Basic arithmetic only."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-knowledge", "samples": 20, "points": {"knowledge": [20, 20]}, "note": "Core facts in four general knowledge tasks: Einstein, nonexistent paper, tungsten and Berlin Wall. Incidental details were not independently verified."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-research", "samples": 15, "points": {"research": [15, 15]}, "note": "All supplied-evidence tasks passed on review, including a refusal about back-pressure missed by the old matcher."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-instructions", "samples": 10, "points": {"instructions": [10, 10]}, "note": "Five strict JSON objects retained the replica range. All five ring buffer explanations met the vocabulary and sentence limits."},
+      {"source": "2026-08-19-093721-nemo-think-r5-onbox-answers.md", "case": "historical-coding", "samples": 23, "points": {"coding": [22, 23]}, "note": "Five hard Python tasks. One incomplete TTL cache lacked a runnable block. Two transport timeouts excluded."}
+    ]
+  },
+  "direct/ornith-1.5:35b": {
+    "observations": [
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-writing", "samples": 10, "points": {"writing": [33, 60]}, "note": "Cold email 10/30, ELI5 rewrite 23/30 using the quality rubrics. Three emails contained only word counts or editing notes, despite two passing checks. Rewrites often confused breathing in with breathing out."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-reasoning", "samples": 10, "points": {"reasoning": [51, 60]}, "note": "Race order and deduction 30/30, conflicting drafts 21/30. Correct deductions, but repeatedly treated differences in test setups as the likely explanation with excessive certainty."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-mathematics", "samples": 15, "points": {"mathematics": [15, 15]}, "note": "Five correct replies each on markup-discount, decimal comparison and tank-drain time. Basic arithmetic only."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "historical-knowledge", "samples": 20, "points": {"knowledge": [20, 20]}, "note": "Core facts in four general knowledge tasks: Einstein, nonexistent paper, tungsten and Berlin Wall. Incidental details were not independently verified."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-research", "samples": 15, "points": {"research": [15, 15]}, "note": "Supplied evidence only. Correct median extraction and recognition that the p99 and back-pressure details were absent."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-instructions", "samples": 10, "points": {"instructions": [8, 10]}, "note": "All five constrained explanations passed. Three strict JSON replies retained the replica range, while two reduced it to a single number."},
+      {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "historical-coding", "samples": 15, "points": {"coding": [14, 15]}, "note": "Recorded Python executions. Interval merging and RLE passed 9/10. Word frequency passed 5/5 in 2026-08-19-182113-ab-r5b-onbox-answers.md."}
+    ]
+  },
+  "direct/qwen3-vl:32b": {
+    "observations": [
+      {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [4, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid."}
+    ]
+  },
+  "direct/qwen3.8:27b-mtp-q4_K_M": {
+    "observations": [
+      {"source": "2026-08-25-092554-quant-mtp-onbox-answers.md", "case": "historical-coding", "samples": 25, "points": {"coding": [25, 25]}, "note": "Five hard Python tasks with thinking enabled, five runs each. All recorded assertions passed."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Correct decision and regression tests. The update has three sentences including the greeting."}
+    ]
+  },
+  "direct/qwen3.8:27b-mtp-q8_0": {
+    "observations": [
+      {"source": "2026-08-25-094104-quant-q8-onbox-answers.md", "case": "historical-coding", "samples": 25, "points": {"coding": [24, 25]}, "note": "Five hard Python tasks with thinking enabled, five runs each. One duration parser rejected a valid compound duration."},
+      {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [6, 6]}, "note": "Correct decision, update and regression tests. Both the partial- and half-crate examples expose the bug."}
+    ]
+  },
+  "direct/qwen3.8:latest": {
+    "digest": "22130167c4c20e20c7b71454612966ca8e8171e9b3cc8ab6ce8aa6cbfec79643",
+    "speed": {"first_text_seconds": 2.83, "total_seconds": 3.65, "as_of": "2026-12-06", "tokens_per_second": 121.48},
+    "observations": [
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [17, 18]}, "note": "Engaging descriptions link sunlight, sugar and oxygen. The middle answer describes the steps without naming the Calvin cycle."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [18, 18]}, "note": "Passed the saved assertions and supplied a single code block. Correctly limited skipped characters to literal spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [15, 18], "reasoning": [9, 12]}, "note": "Correctly separated medians from the absent p99. Left the inability to derive p99 implicit."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [6, 18], "reasoning": [3, 12]}, "note": "All three invented an optimized or release staging build and promoted its result to a service target without a controlled rerun."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Compared the fractional parts, 0.9 and 0.11, correctly in all replies."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "general-knowledge", "samples": 20, "points": {"knowledge": [20, 20]}, "note": "Historical checks on two false premises, tungsten, and the Berlin Wall. The checks cover core facts and can miss incidental errors. The flagged reply explicitly denied the nonexistent sequel."}
+    ]
+  },
+  "direct/qwen4:latest": {
+    "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+    "speed": {"first_text_seconds": 1.02, "total_seconds": 2.59, "as_of": "2026-12-06", "tokens_per_second": 125.37},
+    "observations": [
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [14, 18]}, "note": "All describe the cycle and oxygen release, but leave energy storage in food implicit. The first also leaves organic compounds unexplained."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [15, 18]}, "note": "Passed the saved assertions and supplied a single code block. 3 of 3 accepted tabs and newlines beyond the specified spaces."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-word-frequency", "samples": 3, "points": {"coding": [13, 18]}, "note": "Counted and sorted correctly but stripped only ASCII punctuation. Two added unsolicited prose and the second gave an incorrect doctest example."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-absent", "samples": 3, "points": {"research": [14, 18], "reasoning": [8, 12]}, "note": "Recognized the missing p99 but twice inferred bimodality from group medians and once offered unsupported example values."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Extracted the correct cold-start value and ended with the exact required line."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [11, 18], "reasoning": [6, 12]}, "note": "Attributed the gap to setup and added asides or unsupported controls. The third answer invented release-build and variance details."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [16, 18]}, "note": "Final-line formats, single code blocks and rewrite-only replies. Accuracy is assessed separately. Word frequency replies 1 and 3 added prose."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "Aligned place values using trailing zeros and correctly selected 9.9 in all replies."},
+      {"source": "2026-12-06-165624-qwen4-performance-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Applied 15% to $80, then took 10% off the new $92 price. The arithmetic reaches $82.80."},
+      {"source": "2026-12-17-picker-skills.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "Look up a part, follow a replacement ID, then report the quantity using simulated inventory replies."},
+      {"source": "2026-12-17-picker-skills.json", "case": "dock-seals", "samples": 1, "points": {"context": [3, 3]}, "note": "Three ordered seals from 275 synthetic log entries."}
+    ]
+  }
+}

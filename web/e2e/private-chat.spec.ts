@@ -75,6 +75,7 @@ async function mockPrivateApi(page: Page, options: {
       staleReads.push(url.pathname);
       return json(route, { detail: "Conversation not found." }, 404);
     }
+    if (url.pathname.endsWith("/tax-review") && request.method() === "GET") return json(route, { case: null });
     if (url.pathname.endsWith("/messages")) return json(route, { items: agents.length && id === conversation.id ? [
       { id: "msg_recency_user", run_id: null, sequence: 1, role: "user", status: "completed", content: "Continue privately.", created_at: DATE, updated_at: DATE, attachments: [] },
       { id: "msg_recency_answer", run_id: null, sequence: 2, role: "assistant", status: "completed", content: "Private document answer.", created_at: DATE, updated_at: DATE, attachments: [] },
@@ -164,7 +165,9 @@ test(`Private keeps local controls, protected documents and upload routing throu
   await expect(page.getByRole("button", { name: "Move conversation to project" })).toBeEnabled();
   await page.getByRole("button", { name: "Audrey model", exact: true }).click();
   const models = page.getByRole("dialog", { name: "Choose an Audrey model" });
-  await expect(models.getByRole("button", { name: "Private", exact: true })).toBeVisible();
+  const privateOption = models.getByRole("button", { name: "Private", exact: true });
+  await expect(privateOption).toBeVisible();
+  await expect(privateOption.locator(".model-choice-score b")).toHaveText(["—", "—", "—"]);
   await expect(models.getByRole("button", { name: "Cloud", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Tools and skills: Automatic" }).click();

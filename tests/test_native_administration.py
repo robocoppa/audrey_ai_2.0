@@ -867,6 +867,7 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
             "description": "A direct test model.",
             "blurb": "Direct local chat",
             "strengths": "",
+            "scorecard": {"location": "local", "scores": {}, "speed": None},
             "kind": "direct",
             "mode": "direct",
             "presentation": "local",
@@ -892,6 +893,12 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
         assert admin_models["direct/qwen4:other"]["blurb"] == "Direct local chat"
         assert admin_models["direct/qwen4:other"]["strengths"] == ""
         assert admin_models["direct/new:cloud"]["blurb"] == "Direct cloud chat"
+        assert admin_models["direct/new:cloud"]["scorecard"] == {"location": "cloud", "scores": {}, "speed": None}
+        assert admin_models["direct/qwen4:other"]["scorecard"]["scores"] == {}
+        qwen = admin_models["direct/qwen4:latest"]["scorecard"]
+        assert {"writing", "reasoning", "coding"} <= qwen["scores"].keys()
+        assert qwen["location"] == "local" and qwen["speed"]["tokens_per_second"] > 0
+        assert "digest" not in qwen and "observations" not in qwen
     finally:
         store.close()
 

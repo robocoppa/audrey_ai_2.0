@@ -32,15 +32,7 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import autoPortrait from "./assets/models/audrey2.png";
-import deepPortrait from "./assets/models/audrey7.png";
-import fastPortrait from "./assets/models/audrey3.png";
-import researchPortrait from "./assets/models/audrey8.png";
-import videoPortrait from "./assets/models/audrey9.png";
-import cloudPortrait from "./assets/models/cloudModel.png";
-import localPortrait from "./assets/models/localModel.png";
-import privatePortrait from "./assets/models/audrey5.png";
-
+import { ModelChoices, ModelPortrait } from "./ModelChoices";
 import { AudreyLoader } from "./AudreyLoader";
 import { ScrollToLatest } from "./ScrollToLatest";
 import { SwipeConversationRow } from "./SwipeConversationRow";
@@ -111,17 +103,6 @@ const PRIVATE_MODEL: AudreyModel = {
 const LEGACY_LOCAL_MODEL: AudreyModel = {
   ...PRIVATE_MODEL, id: "local", label: "Local", description: "Local model workflow.",
 };
-
-const MODEL_PORTRAITS: Readonly<Record<string, string>> = {
-  auto: autoPortrait,
-  fast: fastPortrait,
-  deep: deepPortrait,
-  research: researchPortrait,
-  video: videoPortrait,
-  cloud: cloudPortrait,
-  local: localPortrait,
-};
-
 
 function ProjectIcon({ className }: { className?: string }) {
   return (
@@ -3554,7 +3535,7 @@ function ComposerPickerPanel({
     const firstChoice = panel.querySelector<HTMLButtonElement>(
       '.composer-choice-options button[aria-pressed="true"]:not(:disabled), .skill-options button[aria-pressed="true"]:not(:disabled)',
     ) ?? panel.querySelector<HTMLButtonElement>(
-      '.composer-choice-options button:not(:disabled), .skill-options button:not(:disabled)',
+      '.composer-choice-options button[aria-pressed]:not(:disabled), .skill-options button:not(:disabled)',
     ) ?? panel.querySelector<HTMLButtonElement>('button:not(:disabled)');
     firstChoice?.focus({ preventScroll: true });
     if (firstChoice) {
@@ -3608,11 +3589,12 @@ function ComposerPickerPanel({
         if (!(event.target instanceof HTMLButtonElement)) return;
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const choices = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(
-          '.composer-choice-options button:not(:disabled), .skill-options button:not(:disabled)',
+          '.composer-choice-options button[aria-pressed]:not(:disabled), .skill-options button:not(:disabled)',
         ));
         if (!choices.length) return;
         event.preventDefault();
-        const current = choices.indexOf(event.target);
+        const choice = event.target.closest(".model-choice")?.querySelector<HTMLButtonElement>("button[aria-pressed]");
+        const current = choices.indexOf(choice ?? event.target);
         const index = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
           : current < 0 ? (event.key === "ArrowUp" ? choices.length - 1 : 0)
           : (current + (event.key === "ArrowUp" ? -1 : 1) + choices.length) % choices.length;
@@ -3717,33 +3699,6 @@ function ComposerProjectPicker({
   );
 }
 
-const MODEL_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
-  text: "Text",
-  files: "Files",
-  tools: "Tools",
-  thinking: "Reasoning",
-  web: "Web search",
-  video: "Video",
-  private: "Private processing",
-};
-
-function ModelPortrait({ model, thumbnail = false }: { model: AudreyModel; thumbnail?: boolean }) {
-  const fallback = model.id === "private" ? privatePortrait : MODEL_PORTRAITS[model.presentation] || autoPortrait;
-  const custom = model.id !== "private" && model.portrait_url;
-  return (
-    <img
-      src={custom || fallback}
-      alt=""
-      aria-hidden="true"
-      loading={thumbnail ? "lazy" : "eager"}
-      decoding="async"
-      onError={({ currentTarget }) => {
-        if (currentTarget.getAttribute("src") !== fallback) currentTarget.src = fallback;
-      }}
-    />
-  );
-}
-
 function ComposerModelPicker({
   compact = false,
   models,
@@ -3809,43 +3764,10 @@ function ComposerModelPicker({
         >
           <header>
             <strong>Choose a model</strong>
+            <span>Scores out of 10</span>
             <ComposerPickerClose label="Hide model picker" triggerRef={triggerRef} />
           </header>
-          <div className="model-picker-options">
-            {groups.map(({ label, items }) => (
-              <div key={label} className="model-choice-group" role="group" aria-label={label}>
-                {groups.length > 1 ? <p className="model-choice-heading" aria-hidden="true">{label}</p> : null}
-                <div className="composer-choice-options">
-                  {items.map((item) => {
-                    const direct = item.kind === "direct";
-                    const name = direct ? item.id.slice("direct/".length) : item.label;
-                    const detail = item.strengths?.trim() || item.description;
-                    const location = direct && item.presentation === "local" ? "Local"
-                      : direct && item.presentation === "cloud" ? "Cloud" : "";
-                    const supported = item.capabilities
-                      .filter((capability) => !direct || capability === "text" || capability === "thinking")
-                      .map((capability) => MODEL_CAPABILITY_LABELS[capability]);
-                    const capabilities = [location, ...supported].filter(Boolean).join(" · ");
-                    const blurb = item.blurb?.trim() || (direct ? capabilities : item.description);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-label={name}
-                        aria-pressed={item.id === modelId}
-                        title={[detail, capabilities].filter(Boolean).join(" ")}
-                        onClick={() => choose(item.id)}
-                      >
-                        <ModelPortrait model={item} thumbnail />
-                        <strong>{name}</strong>
-                        <span>{blurb}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+          <ModelChoices groups={groups} selectedId={modelId} onChoose={choose} />
         </ComposerPickerPanel>
       ) : null}
     </>
