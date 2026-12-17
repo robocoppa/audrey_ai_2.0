@@ -14,6 +14,7 @@ export interface AudreyModel {
   id: string;
   label: string;
   description: string;
+  strengths?: string;
   kind: "workflow" | "direct";
   mode: AudreyMode;
   presentation: string;

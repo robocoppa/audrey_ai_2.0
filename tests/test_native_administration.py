@@ -844,7 +844,7 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
     app = FastAPI()
     app.state.application_store = store
     app.state.cfg = _cfg()
-    app.state.ollama = _OllamaInventory(_DIRECT_MODEL, "admin-only:latest")
+    app.state.ollama = _OllamaInventory(_DIRECT_MODEL, "admin-only:latest", "qwen4:latest", "qwen4:other")
     app.include_router(router)
     try:
         app.dependency_overrides[require_principal] = lambda: ordinary
@@ -862,6 +862,7 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
             "id": f"direct/{_DIRECT_MODEL}",
             "label": "Qwen Test",
             "description": "A direct test model.",
+            "strengths": "",
             "kind": "direct",
             "mode": "direct",
             "presentation": "local",
@@ -877,9 +878,11 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
         app.dependency_overrides[require_principal] = lambda: admin
         admin_response = TestClient(app).get("/api/models")
         assert admin_response.status_code == 200
-        admin_ids = {item["id"] for item in admin_response.json()["items"]}
-        assert f"direct/{_DIRECT_MODEL}" in admin_ids
-        assert "direct/admin-only:latest" in admin_ids
+        admin_models = {item["id"]: item for item in admin_response.json()["items"]}
+        assert f"direct/{_DIRECT_MODEL}" in admin_models
+        assert "direct/admin-only:latest" in admin_models
+        assert "Matched Qwen 3.8" in admin_models["direct/qwen4:latest"]["strengths"]
+        assert admin_models["direct/qwen4:other"]["strengths"] == ""
     finally:
         store.close()
 

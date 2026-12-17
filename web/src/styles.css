@@ -1538,23 +1538,52 @@ a:focus-visible {
   line-height: 1.35;
 }
 
-.composer-picker-browse {
-  width: 100%;
-  min-height: 2.6rem;
-  margin-top: 0.55rem;
-  padding: var(--space-2) 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: 0.62rem;
-  background: var(--surface-raised);
-  color: var(--accent);
-  font-size: var(--font-size-label);
-  font-weight: 650;
-  text-align: left;
+.model-picker {
+  overflow: hidden;
 }
 
-.composer-picker-browse:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-active);
+.model-picker > header {
+  align-items: center;
+}
+
+.model-picker-options {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.model-choice-group + .model-choice-group {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.model-choice-heading {
+  margin: 0 0 var(--space-2);
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.model-choice-group .composer-choice-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  overflow: visible;
+}
+
+.model-choice-group .composer-choice-options button {
+  align-content: start;
+}
+
+.model-choice-detail {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.model-choice-detail .model-choice-capabilities {
+  color: var(--accent);
+  font-weight: var(--font-weight-medium);
 }
 
 .composer-rail-control {

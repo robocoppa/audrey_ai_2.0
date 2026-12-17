@@ -9,6 +9,7 @@ registry.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import time
 from dataclasses import dataclass, field, replace
@@ -48,6 +49,7 @@ class ServedModel:
     portrait_url: str = ""
     num_ctx: int | None = None
     max_tokens: int | None = None
+    modified_at: dt.datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +222,7 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
     direct_defaults = native.get("direct_defaults") or {}
     overrides = native.get("entries") or {}
     registry = ModelRegistry(cfg)
-    names = _installed_model_names(installed)
+    tags_with_dates = _installed_tags(installed)
     workflows = tuple(model for model in configured if model.kind == "workflow")
     directs = tuple(
         _direct_model(
@@ -228,10 +230,11 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
             direct_defaults=direct_defaults,
             overrides=overrides,
             registry=registry,
+            modified_at=modified_at,
         )
-        for concrete in names
+        for concrete, modified_at in tags_with_dates
     )
-    warning = "" if names else "Ollama reported no installed models."
+    warning = "" if directs else "Ollama reported no installed models."
     return ModelInventory(workflows + directs, "ollama", warning)
 
 
@@ -309,21 +312,22 @@ async def _ordered_models(
     )
     policies_by_id = {policy.model_id: policy for policy in policies}
     profiles_by_id = {profile.model_id: profile for profile in profiles}
-    ordered = sorted(
-        enumerate(available),
-        key=lambda pair: (
-            0 if pair[1].kind == "workflow" else 1,
-            0 if pair[1].id in order and order[pair[1].id][0] == pair[1].kind else 1,
-            order[pair[1].id][1]
-            if pair[1].id in order and order[pair[1].id][0] == pair[1].kind
-            else 0,
-            pair[0],
-        ),
-    )
+
+    def display_order(model: ServedModel) -> tuple[int, int, int]:
+        kind, position = order.get(model.id, ("", 0))
+        ranked = kind == model.kind
+        if model.kind == "workflow":
+            return (0, 0 if ranked else 1, position if ranked else 0)
+        if ranked:
+            return (1, 1, position)
+        # Discovery already orders dated tags newest first. Put unranked pulls
+        # above the saved order and keep undated entries after it.
+        return (1, 0 if model.modified_at is not None else 2, 0)
+
     return tuple(
         _apply_profile(_apply_policy(model, policies_by_id.get(model.id)),
                        profiles_by_id.get(model.id))
-        for _, model in ordered
+        for model in sorted(available, key=display_order)
     )
 
 async def resolve_model(
@@ -392,6 +396,7 @@ def _direct_model(
     direct_defaults: dict[str, Any] | Any,
     overrides: dict[str, Any] | Any,
     registry: ModelRegistry,
+    modified_at: dt.datetime | None = None,
 ) -> ServedModel:
     entry = overrides.get(concrete) or {}
     location = registry.location_of(concrete)
@@ -426,11 +431,22 @@ def _direct_model(
         max_tokens=_optional_positive_int(
             entry.get("max_tokens", direct_defaults.get("max_tokens"))
         ),
+        modified_at=modified_at,
     )
 
 
-def _installed_model_names(items: list[dict[str, Any]]) -> tuple[str, ...]:
-    names: set[str] = set()
+def _tag_modified_at(value: object) -> dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        modified = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return modified if modified.tzinfo is not None else None
+
+
+def _installed_tags(items: list[dict[str, Any]]) -> list[tuple[str, dt.datetime | None]]:
+    names: dict[str, dt.datetime | None] = {}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -438,9 +454,15 @@ def _installed_model_names(items: list[dict[str, Any]]) -> tuple[str, ...]:
         if not isinstance(raw, str):
             continue
         name = raw.strip()
-        if name:
-            names.add(name)
-    return tuple(sorted(names, key=str.casefold))
+        if not name:
+            continue
+        modified = _tag_modified_at(item.get("modified_at"))
+        previous = names.get(name)
+        if previous is None or (modified is not None and modified > previous):
+            names[name] = modified
+    by_name = sorted(names.items(), key=lambda item: (item[0].casefold(), item[0]))
+    earliest = dt.datetime.min.replace(tzinfo=dt.UTC)
+    return sorted(by_name, key=lambda item: item[1] or earliest, reverse=True)
 
 
 def _model_allows(model: ServedModel, principal: Principal) -> bool:

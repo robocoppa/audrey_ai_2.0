@@ -120,6 +120,43 @@ async def test_catalog_inventory_expires_and_app_instances_are_isolated(tmp_path
         second.close()
 
 
+async def test_new_pulls_appear_first_below_workflows_and_keep_saved_direct_order(tmp_path, monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr("audrey.model_catalog.time.monotonic", lambda: clock[0])
+    store = ApplicationStore(tmp_path / "app.sqlite")
+    try:
+        cfg = _cfg()
+        admin = await _principal(store, "admin", "admin")
+        ollama = SimpleNamespace(tags=AsyncMock(return_value=[
+            {"name": "alpha:latest", "modified_at": "2026-12-17T10:00:00+02:00"},
+            {"model": "zulu:latest", "modified_at": "2026-12-17T09:00:00.123456789Z"},
+            {"name": "older:latest", "modified_at": "unknown"},
+            {"name": "zulu:latest"},
+        ]))
+
+        async def direct_ids():
+            models = await catalog_for_principal(cfg, store, admin, ollama=ollama)
+            first_direct = next(index for index, model in enumerate(models) if model.kind == "direct")
+            assert first_direct > 0
+            assert all(model.kind == "direct" for model in models[first_direct:])
+            return [model.id for model in models[first_direct:]]
+
+        assert await direct_ids() == ["direct/zulu:latest", "direct/alpha:latest", "direct/older:latest"]
+        saved = ["direct/older:latest", "direct/alpha:latest", "direct/zulu:latest"]
+        await store.set_model_display_order(actor_user_id=admin.user_id, kind="direct", model_ids=saved)
+        assert await direct_ids() == saved
+
+        ollama.tags.return_value.extend([
+            {"name": "fresh:latest", "modified_at": "2026-12-18T08:00:00Z"},
+            {"name": "alpha:latest", "modified_at": "2026-12-18T09:00:00Z"},
+            {"name": "undated:latest", "modified_at": "2026-12-18T10:00:00"},
+        ])
+        clock[0] += 31
+        assert await direct_ids() == ["direct/fresh:latest", *saved, "direct/undated:latest"]
+    finally:
+        store.close()
+
+
 async def test_admin_save_during_inventory_refresh_cannot_publish_stale_grants(tmp_path):
     store = ApplicationStore(tmp_path / "app.sqlite")
     try:

@@ -18,6 +18,7 @@ _REPORT_NAME = "MODEL-FACTS.md"
 _REPORT_MAX_BYTES = 256 * 1024
 _EXCERPT_MAX_CHARS = 7_000
 _SUMMARY_HEADING = "The useful findings"
+_PICKER_HEADING = "Model picker summaries"
 _MODEL_TERM = re.compile(
     r"\b(?:models?|llms?|llama|ollama|qwen|deepseek|glm|hy4|ergo|kimi|minimax|"
     r"gemma|nemotron|muse|autotrust|clef|nimble|laguna|ornith|llava|nomic|"
@@ -34,6 +35,7 @@ _FOLLOW_UP = re.compile(
     r"how (?:fast|reliable|well)\b|is (?:it|that)\b)", re.IGNORECASE,
 )
 _SECTION = re.compile(r"^#{2,3} (.+)$", re.MULTILINE)
+_PICKER_ROW = re.compile(r"^\| `([^`|\n]+)` \| ([^|\n]+) \|$", re.MULTILINE)
 _WORD = re.compile(r"[a-z0-9]+(?:\.[0-9]+)*")
 _CODE_WORD = re.compile(r"\b(?:coding|coded)\b")
 _IGNORED = frozenset({
@@ -76,6 +78,18 @@ def _model_report() -> str:
     return ""
 
 
+@lru_cache(maxsize=1)
+def _picker_summaries() -> dict[str, str]:
+    _, _, section = _model_report().partition(f"\n## {_PICKER_HEADING}\n")
+    table = section.split("\n## ", 1)[0]
+    return {tag: summary for tag, summary in _PICKER_ROW.findall(table)}
+
+
+def picker_strengths(concrete_model: str) -> str:
+    """Return the curated note for this exact installed tag, if present."""
+    return _picker_summaries().get(concrete_model, "") if concrete_model else ""
+
+
 def _terms(text: str) -> list[str]:
     normalized = re.sub(r"(?<=[a-z])(?=\d)", " ", text.casefold())
     normalized = _CODE_WORD.sub("code", normalized)
@@ -106,7 +120,7 @@ def _report_excerpt(report: str, query_terms: set[str]) -> str:
         if title == _SUMMARY_HEADING:
             summary = _bounded_paragraphs(body, 2_600)
             continue
-        if title in {"Test setup and terms", "Sources and traceability"} or not body:
+        if title in {"Test setup and terms", "Sources and traceability", _PICKER_HEADING} or not body:
             continue
         counts = Counter(_terms(body))
         score = 4 * len(query_terms.intersection(_terms(title)))

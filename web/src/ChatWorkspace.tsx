@@ -23,6 +23,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3479,7 +3480,7 @@ function skillModeForModel(model: AudreyModel): "auto" | "fast" | "deep" | null 
   return "auto";
 }
 
-type ComposerPickerName = "files" | "skills" | "model" | "other-models" | "project";
+type ComposerPickerName = "files" | "skills" | "model" | "project";
 
 const ComposerPickerContext = createContext<{
   activePicker: ComposerPickerName | null;
@@ -3497,7 +3498,7 @@ function ComposerPickerPanel({
 }: {
   className: string;
   label: string;
-  role?: "dialog" | "region" | "menu";
+  role?: "dialog" | "region";
   triggerRef: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
@@ -3530,7 +3531,7 @@ function ComposerPickerPanel({
       const leftLimit = Math.max(viewLeft + 8, (thread?.left ?? viewLeft) + 8);
       const rightLimit = Math.min(viewLeft + viewWidth - 8, (thread?.right ?? viewLeft + viewWidth) - 8);
       const width = Math.max(0, Math.min(576, box.width, rightLimit - leftLimit));
-      const alignedLeft = activePicker === "model" || activePicker === "other-models"
+      const alignedLeft = activePicker === "model"
         ? control.left
         : activePicker === "skills" ? control.right - width
         : control.left + (control.width - width) / 2;
@@ -3538,7 +3539,7 @@ function ComposerPickerPanel({
       panel.style.left = `${left}px`;
       panel.style.bottom = `${window.innerHeight - bottom}px`;
       panel.style.width = `${width}px`;
-      panel.style.maxHeight = `${Math.max(0, Math.min(352, bottom - topLimit))}px`;
+      panel.style.maxHeight = `${Math.max(0, Math.min(activePicker === "model" ? 480 : 352, bottom - topLimit))}px`;
       panel.style.visibility = "visible";
     };
     place();
@@ -3552,15 +3553,16 @@ function ComposerPickerPanel({
     visualViewport?.addEventListener("resize", place);
     visualViewport?.addEventListener("scroll", place);
     const firstChoice = panel.querySelector<HTMLButtonElement>(
-      '.composer-choice-options button[aria-pressed="true"]:not(:disabled), .composer-choice-options button[aria-checked="true"]:not(:disabled), .skill-options button[aria-pressed="true"]:not(:disabled)',
+      '.composer-choice-options button[aria-pressed="true"]:not(:disabled), .skill-options button[aria-pressed="true"]:not(:disabled)',
     ) ?? panel.querySelector<HTMLButtonElement>(
       '.composer-choice-options button:not(:disabled), .skill-options button:not(:disabled)',
     ) ?? panel.querySelector<HTMLButtonElement>('button:not(:disabled)');
     firstChoice?.focus({ preventScroll: true });
     if (firstChoice) {
+      const scroller = panel.querySelector<HTMLElement>(".model-picker-options") ?? panel;
       const choiceBox = firstChoice.getBoundingClientRect();
-      const panelBox = panel.getBoundingClientRect();
-      if (choiceBox.bottom > panelBox.bottom) panel.scrollTop += choiceBox.bottom - panelBox.bottom + 12;
+      const scrollBox = scroller.getBoundingClientRect();
+      if (choiceBox.bottom > scrollBox.bottom) scroller.scrollTop += choiceBox.bottom - scrollBox.bottom + 12;
     }
     return () => {
       observer.disconnect();
@@ -3716,6 +3718,16 @@ function ComposerProjectPicker({
   );
 }
 
+const MODEL_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  text: "Text",
+  files: "Files",
+  tools: "Tools",
+  thinking: "Reasoning",
+  web: "Web search",
+  video: "Video",
+  private: "Private processing",
+};
+
 function ComposerModelPicker({
   compact = false,
   models,
@@ -3734,12 +3746,12 @@ function ComposerModelPicker({
   const selected = modelDetails(models, modelId);
   const { activePicker, setActivePicker } = useContext(ComposerPickerContext);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const pickerId = useId();
   const hasPrivate = models.some(({ id }) => id === "private");
   const workflowModels = models.filter(({ kind, id }) => kind === "workflow"
     && (id !== "local" || !hasPrivate || modelId === "local"));
   const directModels = canBrowseDirectModels ? models.filter(({ kind }) => kind === "direct") : [];
-  const open = !disabled && ["model", "other-models"].includes(activePicker ?? "");
-  const direct = activePicker === "other-models";
+  const open = !disabled && activePicker === "model";
   if (!compact) {
     return (
       <div className="composer-model-picker">
@@ -3753,6 +3765,10 @@ function ComposerModelPicker({
     triggerRef.current?.focus({ preventScroll: true });
     void onChange(id);
   };
+  const groups = [
+    { label: "Audrey models", items: workflowModels },
+    { label: "Direct models", items: directModels },
+  ].filter(({ items }) => items.length > 0);
   return (
     <>
       <button
@@ -3772,41 +3788,51 @@ function ComposerModelPicker({
       </button>
       {open ? (
         <ComposerPickerPanel
-          className={direct ? "direct-model-menu" : "model-picker"}
-          label={direct ? "Other models" : "Choose an Audrey model"}
-          role={direct ? "menu" : "dialog"}
+          className="model-picker"
+          label="Choose an Audrey model"
           triggerRef={triggerRef}
         >
           <header>
-            <div>
-              <strong>{direct ? "Other models" : "Choose an Audrey model"}</strong>
-              <span>{direct ? "Use an available model directly." : "Choose how Audrey approaches your question."}</span>
-            </div>
-            <ComposerPickerClose label={direct ? "Close other models" : "Hide model picker"} triggerRef={triggerRef} />
+            <strong>Choose a model</strong>
+            <ComposerPickerClose label="Hide model picker" triggerRef={triggerRef} />
           </header>
-          <div className="composer-choice-options">
-            {(direct ? directModels : workflowModels).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role={direct ? "menuitemradio" : undefined}
-                aria-label={direct ? item.id.slice("direct/".length) : item.label}
-                aria-pressed={direct ? undefined : item.id === modelId}
-                aria-checked={direct ? item.id === modelId : undefined}
-                onClick={() => choose(item.id)}
-              >
-                <strong>{direct ? item.id.slice("direct/".length) : item.label}</strong>
-                {!direct ? <span>{item.description}</span> : null}
-              </button>
+          <div className="model-picker-options">
+            {groups.map(({ label, items }) => (
+              <div key={label} className="model-choice-group" role="group" aria-label={label}>
+                {groups.length > 1 ? <p className="model-choice-heading" aria-hidden="true">{label}</p> : null}
+                <div className="composer-choice-options">
+                  {items.map((item) => {
+                    const direct = item.kind === "direct";
+                    const name = direct ? item.id.slice("direct/".length) : item.label;
+                    const detail = item.strengths?.trim() || item.description;
+                    const location = direct && item.presentation === "local" ? "Local"
+                      : direct && item.presentation === "cloud" ? "Cloud" : "";
+                    const supported = item.capabilities
+                      .filter((capability) => !direct || capability === "text" || capability === "thinking")
+                      .map((capability) => MODEL_CAPABILITY_LABELS[capability]);
+                    const capabilities = [location, ...supported].filter(Boolean).join(" · ");
+                    const id = `${pickerId}-${item.id}`;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-label={name}
+                        aria-pressed={item.id === modelId}
+                        aria-describedby={detail || capabilities ? id : undefined}
+                        onClick={() => choose(item.id)}
+                      >
+                        <strong>{name}</strong>
+                        {detail || capabilities ? <span className="model-choice-detail" id={id}>
+                          {detail ? <span>{detail}</span> : null}
+                          {capabilities ? <span className="model-choice-capabilities">{capabilities}</span> : null}
+                        </span> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
           </div>
-          {direct || directModels.length > 0 ? (
-            <button
-              type="button"
-              className="composer-picker-browse"
-              onClick={() => setActivePicker(direct ? "model" : "other-models")}
-            >{direct ? "Back to Audrey models" : "Other models..."}</button>
-          ) : null}
         </ComposerPickerPanel>
       ) : null}
     </>

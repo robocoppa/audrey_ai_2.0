@@ -210,7 +210,7 @@ describe("deliberate mobile pull to refresh", () => {
 
   it("does not refresh while the current chat is uploading a file", () => {
     const { content, viewport, refresh } = workspace();
-    for (const className of ["attachment-status", "attachment-picker", "skill-picker", "direct-model-menu"]) {
+    for (const className of ["attachment-status", "attachment-picker", "skill-picker", "model-picker"]) {
       const blocked = document.createElement("div");
       blocked.className = className;
       blocked.textContent = "Upload or open chat picker";

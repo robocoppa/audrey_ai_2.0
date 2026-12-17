@@ -458,8 +458,42 @@ test("hides direct models from basic users even if the catalog contains one", as
   await page.getByRole("button", { name: "Audrey model", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Choose an Audrey model" });
   await expect(picker).toBeVisible();
-  await expect(picker.getByRole("button", { name: "Qwen 3.8", exact: true })).toHaveCount(0);
-  await expect(picker.getByRole("button", { name: "Other models...", exact: true })).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Direct models" })).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "qwen3.8:latest", exact: true })).toHaveCount(0);
+});
+
+test("keeps a long direct model list ordered and readable on a small phone", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const models = browserModels();
+  const direct = models.find((item) => item.kind === "direct")!;
+  const recent = Array.from({ length: 39 }, (_, index) => ({
+    ...direct,
+    id: index ? `direct/model-${index}:cloud` : "direct/newly-pulled-model-with-a-long-tag:cloud",
+    description: "Direct chat with no tools.",
+    strengths: index ? "Passed six Python checks." : "",
+    capabilities: ["text", "tools"],
+    presentation: "cloud",
+  }));
+  await mockAudreyApi(page, undefined, [], browserPreferences(), browserTester(), [
+    ...models.filter((item) => item.kind === "workflow"), ...recent, direct,
+  ]);
+  await page.goto("./");
+  const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
+  await trigger.click();
+  const choices = page.getByRole("group", { name: "Direct models" }).getByRole("button");
+  await expect(choices).toHaveCount(40);
+  await expect(choices.first()).toHaveAccessibleName("newly-pulled-model-with-a-long-tag:cloud");
+  await expect(choices.first()).toHaveAccessibleDescription("Direct chat with no tools. Cloud · Text");
+  await expect(choices.nth(1)).toHaveAccessibleDescription("Passed six Python checks. Cloud · Text");
+  const list = page.locator(".model-picker-options");
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press("End");
+  await expect(choices.last()).toBeInViewport();
+  await choices.last().click();
+  await expect(trigger).toHaveAttribute("data-value", direct.id);
+  await trigger.click();
+  await expect(choices.last()).toBeFocused();
+  await expect(choices.last()).toBeInViewport();
 });
 
 test("restores a saved conversation on hard refresh without showing a landing page", async ({ page }) => {
@@ -681,14 +715,17 @@ test("runs a native turn with typed stage, tool, and source activity", async ({ 
   await expect(filesButton).toBeVisible();
   await expect(sidebar.getByRole("button", { name: "My Files", exact: true })).toHaveCount(0);
   const newConversationBox = await newConversation.boundingBox();
-  const primaryActionBox = await sidebar.locator(".sidebar-primary-action").boundingBox();
+  const primaryActionWidth = await sidebar.locator(".workspace-sidebar-header").evaluate((header) => {
+    const style = getComputedStyle(header);
+    return header.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+  });
   const filesBox = await filesButton.boundingBox();
   const accountBox = await page.getByLabel("Signed in user").boundingBox();
   expect(newConversationBox).not.toBeNull();
-  expect(primaryActionBox).not.toBeNull();
+  expect(primaryActionWidth).toBeGreaterThan(0);
   expect(filesBox).not.toBeNull();
   expect(accountBox).not.toBeNull();
-  expect((newConversationBox?.width ?? 0) / (primaryActionBox?.width ?? 1)).toBeGreaterThan(0.9);
+  expect((newConversationBox?.width ?? 0) / primaryActionWidth).toBeGreaterThan(0.9);
   expect((accountBox?.x ?? 0) - ((filesBox?.x ?? 0) + (filesBox?.width ?? 0))).toBeGreaterThan(15);
   await expect(page.getByRole("group", { name: "File actions" }))
     .toHaveCSS("border-right-style", "solid");
@@ -724,19 +761,22 @@ test("runs a native turn with typed stage, tool, and source activity", async ({ 
   await expect(modelPicker).toHaveAttribute("data-value", "fast");
   await modelPicker.click();
   const modelPanel = page.getByRole("dialog", { name: "Choose an Audrey model" });
-  await expect(modelPanel.getByRole("button", { name: "Video", exact: true })).toBeVisible();
-  await expect(modelPanel.getByRole("button", { name: "Fast", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await modelPanel.getByRole("button", { name: "Other models...", exact: true }).click();
+  const workflowOptions = modelPanel.getByRole("group", { name: "Audrey models" });
+  const directOptions = modelPanel.getByRole("group", { name: "Direct models" });
+  await expect(modelPanel.getByRole("group").first()).toHaveAttribute("aria-label", "Audrey models");
+  await expect(workflowOptions.getByRole("button", { name: "Video", exact: true })).toBeVisible();
+  const fastChoice = workflowOptions.getByRole("button", { name: "Fast", exact: true });
+  await expect(fastChoice).toHaveAttribute("aria-pressed", "true");
+  await expect(fastChoice).toHaveAccessibleDescription(/Quick, direct answers.*Text · Files · Tools/u);
   await expect(modelPicker).toHaveAttribute("data-value", "fast");
-  const directMenu = page.getByRole("menu", { name: "Other models" });
-  await expect(directMenu).toBeVisible();
-  const firstDirectModel = directMenu.getByRole("menuitemradio", { name: "qwen3.8:latest", exact: true });
-  await expect(firstDirectModel).toHaveText("qwen3.8:latest");
-  await expect(firstDirectModel).toHaveAttribute("aria-checked", "false");
-  await expect(directMenu).not.toContainText("Direct local Qwen");
+  const firstDirectModel = directOptions.getByRole("button", { name: "qwen3.8:latest", exact: true });
+  await expect(firstDirectModel).toHaveAccessibleDescription(/Strong local structured answers.*Local · Text · Reasoning/u);
+  await expect(firstDirectModel).toHaveAttribute("aria-pressed", "false");
+  await fastChoice.press("End");
   await expect(firstDirectModel).toBeFocused();
+  await expect(firstDirectModel).toBeInViewport();
   await firstDirectModel.press("Escape");
-  await expect(directMenu).toHaveCount(0);
+  await expect(modelPanel).toHaveCount(0);
   await chooseAudreyModel(page, "Research");
   await expect(portrait).toHaveAttribute("src", /audrey8/u);
   await chooseAudreyModel(page, "Video");
@@ -2220,20 +2260,17 @@ test("keeps canonical messages when changing model", async ({ page }) => {
   await expect(page.getByText("A reasoning panel for complex problems and careful analysis.")).toHaveCount(0);
   await expect(page.getByText("Canonical mode answer.")).toBeVisible();
   await page.getByRole("button", { name: "Audrey model", exact: true }).click();
-  await page.getByRole("dialog", { name: "Choose an Audrey model" })
-    .getByRole("button", { name: "Other models...", exact: true }).click();
-  const directMenu = page.getByRole("menu", { name: "Other models" });
-  await expect(directMenu).toBeVisible();
-  await directMenu.getByRole("menuitemradio", { name: "qwen3.8:latest", exact: true }).click();
+  const directOptions = page.getByRole("dialog", { name: "Choose an Audrey model" })
+    .getByRole("group", { name: "Direct models" });
+  const directModel = directOptions.getByRole("button", { name: "qwen3.8:latest", exact: true });
+  await directModel.click();
   await expect(page.getByRole("button", { name: "Audrey model", exact: true })).toHaveAttribute(
     "data-value", "direct/qwen3.8:latest",
   );
-  await expect(page.getByRole("button", { name: "Add files" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add files", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Audrey model", exact: true }).click();
-  await page.getByRole("dialog", { name: "Choose an Audrey model" })
-    .getByRole("button", { name: "Other models...", exact: true }).click();
-  await expect(directMenu.getByRole("menuitemradio", { name: "qwen3.8:latest", exact: true }))
-    .toHaveAttribute("aria-checked", "true");
+  await expect(directModel).toHaveAttribute("aria-pressed", "true");
+  await expect(directModel).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Audrey model", exact: true })).toBeFocused();
   await page.getByRole("textbox", { name: "Ask Audrey" }).fill("Use direct Qwen");
@@ -4754,6 +4791,7 @@ function browserModels() {
       id: "direct/qwen3.8:latest",
       label: "Qwen 3.8",
       description: "Direct local Qwen, without Audrey routing or tools.",
+      strengths: "Strong local structured answers in Audrey's benchmarks.",
       kind: "direct",
       mode: "direct",
       presentation: "local",
