@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 
 import pytest
@@ -18,6 +19,7 @@ from audrey.app_state.coding_workspaces import (
 )
 from audrey.app_state.migrations import MIGRATIONS
 from audrey.app_state.transactions import write_transaction
+from audrey.tools.agent_coding_workspace import AGENT_TOOL_RESULT_CHARS, _read_file
 
 
 def _snapshot(store, *, user_id, project_id, revision=None):
@@ -30,6 +32,31 @@ def _edit(store, *, user_id, project_id, expected_revision, changes):
         return store.coding_workspaces.apply_locked(
             user_id=user_id, project_id=project_id, expected_revision=expected_revision, changes=changes,
         )
+
+
+def test_workspace_read_returns_typical_source_in_one_call():
+    path = "src/calculations.py"
+    text = "value = calculate(100, 48)\n" * 200
+    snapshot = {"revision": 3, "files": {path: text}}
+    assert _read_file(snapshot, path, 0) == {"revision": 3, "path": path, "text": text, "next_offset": None}
+
+
+def test_workspace_read_fits_escaped_source_and_continues_at_unicode_offsets():
+    path = "src/" + "nested/" * 27 + "data.py"
+    text = '\tdata = "🔍\\\\raw"\r\n' * 1800
+    snapshot = {"revision": 2**63 - 1, "files": {path: text}}
+    offset = 0
+    while offset < len(text):
+        serialized = json.dumps(_read_file(snapshot, path, offset), ensure_ascii=False)
+        assert len(serialized) <= AGENT_TOOL_RESULT_CHARS
+        page = json.loads(serialized)
+        assert page["revision"] == snapshot["revision"] and page["path"] == path
+        end = offset + len(page["text"])
+        assert end > offset and page["text"] == text[offset:end]
+        assert page["next_offset"] == (end if end < len(text) else None)
+        offset = end
+    assert _read_file(snapshot, path, offset)["text"] == ""
+    assert _read_file(snapshot, path, offset + 1)["error"] == "offset_invalid"
 
 
 async def test_owned_workspace_survives_agent_and_database_reopening(state):

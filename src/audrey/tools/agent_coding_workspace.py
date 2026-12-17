@@ -26,7 +26,7 @@ _REVISION = Annotated[int, Field(ge=0, le=2**63 - 1)]
 _PATH = Annotated[str, Field(min_length=1, max_length=200)]
 _UNAVAILABLE = "This Agent's Coding workspace is unavailable."
 _LIST_PAGE = 12
-_READ_PAGE = 1600
+AGENT_TOOL_RESULT_CHARS = 6000
 
 
 class _Change(BaseModel):
@@ -69,6 +69,7 @@ class _Binding:
     task: dict
     policy: ProcessingPolicy | None
     active: bool = True
+    edited_revision: int | None = None
 
 
 _BINDING: ContextVar[_Binding | None] = ContextVar("audrey_coding_workspace", default=None)
@@ -92,7 +93,7 @@ def _project(binding: _Binding, user_id: str | None) -> str:
 
 
 @contextmanager
-def coding_workspace_scope(*, app: Any, principal: Principal, task: dict) -> Iterator[None]:
+def coding_workspace_scope(*, app: Any, principal: Principal, task: dict) -> Iterator[_Binding]:
     if (_BINDING.get() is not None or task.get("user_id") != principal.user_id
             or not task.get("coding_workspace") or task.get("current_step") not in _STAGES):
         raise AgentDispatchStoppedError(_UNAVAILABLE)
@@ -100,7 +101,7 @@ def coding_workspace_scope(*, app: Any, principal: Principal, task: dict) -> Ite
     token = _BINDING.set(binding)
     try:
         _project(binding, principal.storage_namespace)
-        yield
+        yield binding
     finally:
         binding.active = False
         _BINDING.reset(token)
@@ -125,9 +126,25 @@ def _read_file(snapshot: dict, path: str, offset: int) -> dict:
         return {"error": "path_unavailable", "detail": "That path does not exist in this revision."}
     if offset > len(content):
         return {"error": "offset_invalid", "detail": "The offset is past the end of the file."}
-    end = min(offset + _READ_PAGE, len(content))
-    return {"revision": snapshot["revision"], "path": path, "text": content[offset:end],
-            "next_offset": end if end < len(content) else None}
+
+    def page(end: int) -> dict:
+        return {"revision": snapshot["revision"], "path": path, "text": content[offset:end],
+                "next_offset": end if end < len(content) else None}
+
+    # Match native dispatch serialization so escaped source never loses its
+    # continuation offset to the generic character cutoff.
+    low, high = offset, min(offset + AGENT_TOOL_RESULT_CHARS, len(content))
+    candidate = page(high)
+    if len(json.dumps(candidate, ensure_ascii=False)) <= AGENT_TOOL_RESULT_CHARS:
+        return candidate
+    high -= 1
+    while low < high:
+        end = (low + high + 1) // 2
+        if len(json.dumps(page(end), ensure_ascii=False)) <= AGENT_TOOL_RESULT_CHARS:
+            low = end
+        else:
+            high = end - 1
+    return page(low)
 
 
 def coding_workspace_handler(*, user_id: str | None):
@@ -158,6 +175,8 @@ def coding_workspace_handler(*, user_id: str | None):
                             changes={entry.path: entry.content for entry in request.changes},
                         )
                         _project(binding, user_id)
+                    if snapshot["revision"] != request.expected_revision:
+                        binding.edited_revision = snapshot["revision"]
                     return {"revision": snapshot["revision"], "file_count": len(snapshot["files"])}
                 snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
                 if request.action == "list":

@@ -487,6 +487,20 @@ test("hides direct models from basic users even if the catalog contains one", as
   await expect(picker.getByRole("button", { name: "qwen3.8:latest", exact: true })).toHaveCount(0);
 });
 
+async function expectCompactModelTooltip(preview: Locator) {
+  await expect(preview).toContainText("Local");
+  await expect(preview).toContainText("Writing runnable code");
+  await expect(preview).toContainText("Mathematics");
+  await expect(preview).toContainText("9.5");
+  await expect(preview).not.toContainText(/9\.2|0\.0|10\.0|Strong local structured answers/u);
+  await expect(preview).not.toContainText(/2026|Samples|Tested|First text|tok\/s|Unrated|Knowledge|Tasks vary/u);
+  const bounds = (await preview.boundingBox())!;
+  expect(bounds.width).toBeLessThanOrEqual(280);
+  expect(bounds.height).toBeLessThanOrEqual(120);
+  expect(await preview.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+  return bounds;
+}
+
 test("shows model details on hover or keyboard focus without changing selection", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await mockAudreyApi(page);
@@ -505,13 +519,8 @@ test("shows model details on hover or keyboard focus without changing selection"
   await expect(preview).toHaveCount(0);
   await choice.hover();
   await expectInViewport(page, preview);
-  await expect(preview).toContainText("Mathematics");
-  await expect(preview).toContainText("9.5");
-  await expect(preview).toContainText("Dec 6, 2026");
-  await expect(preview).toContainText("First text 1.20s");
-  await expect(preview).toContainText("120.5 tok/s");
-  await expect(preview).toContainText("Unrated");
-  expect((await preview.boundingBox())!.x).toBeGreaterThanOrEqual(
+  const bounds = await expectCompactModelTooltip(preview);
+  expect(bounds.x).toBeGreaterThanOrEqual(
     (await picker.boundingBox())!.x + (await picker.boundingBox())!.width,
   );
   await page.mouse.move(0, 0);
@@ -543,8 +552,7 @@ test.describe("touch model scores", () => {
     await info.tap();
     const preview = page.getByRole("tooltip");
     await expectInViewport(page, preview);
-    await expect(preview).toContainText("Mathematics");
-    const bounds = (await preview.boundingBox())!;
+    const bounds = await expectCompactModelTooltip(preview);
     expect(bounds.y + bounds.height).toBeLessThan((await info.boundingBox())!.y);
     await expect(trigger).toHaveAttribute("data-value", "fast");
     await info.tap();

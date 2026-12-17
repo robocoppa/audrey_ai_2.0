@@ -103,6 +103,9 @@ agent_tasks:
   # A saved Plan is concise and reused when the same agent runs again.
   plan_max_tokens_per_call: 2048
   max_tool_rounds: 6
+  # Coding needs separate rounds for discovery, edits, verification and export.
+  # Each call still consumes the task's operation and active-time allowances.
+  max_coding_tool_rounds: 12
   # Saved boundaries inside Work. Set to 0 for a single Work pass.
   max_work_checkpoints: 3
 

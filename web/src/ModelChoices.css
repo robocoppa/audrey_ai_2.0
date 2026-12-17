@@ -211,7 +211,8 @@
 .model-score-tooltip {
   position: fixed;
   z-index: var(--z-tooltip);
-  padding: var(--space-3);
+  width: max-content;
+  padding: var(--space-2) var(--space-3);
   overflow-y: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
@@ -225,59 +226,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-.model-score-tooltip strong {
+.model-score-summary {
+  font-weight: var(--font-weight-semibold);
   color: var(--text);
-  font-size: var(--font-size-body);
 }
 
-.model-score-tooltip .model-score-capabilities {
+.model-score-summary span {
   color: var(--accent);
 }
 
-.model-score-tooltip p {
+.model-score-tooltip dl {
+  display: grid;
+  column-gap: var(--space-4);
   margin: var(--space-1) 0 0;
-}
-
-.model-score-tooltip table {
-  width: 100%;
-  margin-top: var(--space-2);
-  border-collapse: collapse;
-  text-align: right;
-}
-
-.model-score-tooltip th {
-  font-weight: var(--font-weight-medium);
-}
-
-.model-score-tooltip th:first-child {
-  text-align: left;
-}
-
-.model-score-tooltip td:first-of-type {
-  color: var(--accent-text);
-  font-weight: var(--font-weight-bold);
-}
-
-.model-score-tooltip thead,
-.model-score-tooltip .model-score-note,
-.model-score-speed > div {
-  color: var(--muted);
-  font-size: var(--font-size-xs);
-}
-
-.model-score-tooltip thead {
-  border-bottom: 1px solid var(--border);
-}
-
-.model-score-speed {
-  display: flex;
-  gap: var(--space-1) var(--space-3);
-  flex-wrap: wrap;
-  margin-top: var(--space-2);
-  padding-top: var(--space-2);
+  padding-top: var(--space-1);
   border-top: 1px solid var(--border);
 }
 
-.model-score-speed > div {
-  width: 100%;
+.model-score-tooltip dl:has(> :nth-child(4)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.model-score-tooltip dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.model-score-tooltip dd {
+  margin: 0;
+  color: var(--accent-text);
+  font-weight: var(--font-weight-semibold);
 }

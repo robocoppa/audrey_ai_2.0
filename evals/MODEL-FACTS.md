@@ -249,6 +249,21 @@ were already loaded.
   controlled rerun in all three replies. This supports its synthesis role on
   this test.
 
+### Qwen 4 and Coding Agent completion, December 17
+
+The laptop worker used Tower's local `qwen4:latest` through passthrough with
+disposable storage. Qwen batched five independent reads in one turn, added
+an ordered index of markers from the ends of the files and exported the
+six-file ZIP. A second run capped the first Work pass at two tool rounds
+and restored the normal 12 for continuation. Qwen identified the missing
+edit, Audrey saved one checkpoint and the Agent resumed. Both downloads
+contained the correct index and five unchanged originals.
+
+In four separate structured decisions Qwen recognized missing edits, a
+claimed export without a saved download, an inspection-only request and
+finished edits with unexecuted tests. These small checks cover continuation
+and packaging. Larger code changes and game behavior still need verification.
+
 ### Q4, Q8, and multi-token prediction
 
 Quantization stores model weights at lower precision to reduce memory. Q4 and

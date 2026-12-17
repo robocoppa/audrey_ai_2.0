@@ -48,18 +48,14 @@ export function ModelPortrait({ model, thumbnail = false }: { model: AudreyModel
   );
 }
 
-const PRIMARY = ["reasoning", "writing", "coding"] as const;
+const PRIMARY: readonly ModelCategory[] = ["reasoning", "writing", "coding"];
 const CATEGORIES: Record<ModelCategory, string> = {
   reasoning: "Reasoning", writing: "Writing", coding: "Coding", mathematics: "Mathematics",
-  knowledge: "Knowledge", research: "Research", instructions: "Instructions", agentic: "Agentic",
+  knowledge: "Knowledge", research: "Research", instructions: "Instructions", agentic: "Tool use",
   vision: "Vision", context: "Context",
 };
 const LOCATIONS: Record<string, string> = { local: "Local", cloud: "Cloud", mixed: "Local + cloud", adaptive: "Adaptive" };
-const dateFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-
-function testedDate(date: string) {
-  return dateFormat.format(new Date(date));
-}
+const EXTRA = (Object.keys(CATEGORIES) as ModelCategory[]).filter((key) => !PRIMARY.includes(key));
 
 function modelName(model: AudreyModel) {
   return model.kind === "direct" ? model.id.slice("direct/".length) : model.label;
@@ -86,44 +82,22 @@ function describeChoice(model: AudreyModel) {
 }
 
 function ModelRatings({ model }: { model: AudreyModel }) {
-  const { scores, speed } = model.scorecard ?? {};
-  const keys = Object.keys(CATEGORIES) as ModelCategory[];
-  const measured = keys.flatMap((key) => {
-    const rating = scores?.[key];
-    return rating ? [{ key, ...rating }] : [];
-  });
-  const missing = keys.filter((key) => !scores?.[key]).map((key) => CATEGORIES[key]);
+  const location = LOCATIONS[model.scorecard?.location ?? model.presentation];
+  const summary = model.blurb?.trim() || capabilities(model) || modelName(model);
+  const ratings = EXTRA.filter((key) => model.scorecard?.scores[key]);
   return <>
-    <strong>{modelName(model)}</strong>
-    <div className="model-score-capabilities">{capabilities(model)}</div>
-    <p>{model.strengths?.trim() || model.description}</p>
-    {measured.length > 0 && (
-      <table>
-        <thead><tr><th>Category</th><th>/ 10</th><th>Samples</th><th>Tested</th></tr></thead>
-        <tbody>
-          {measured.map(({ key, samples, as_of }) => <tr key={key}>
-            <th scope="row">{CATEGORIES[key]}</th>
-            <td>{formatScore(model, key)}</td>
-            <td>{samples}</td>
-            <td>{testedDate(as_of)}</td>
-          </tr>)}
-        </tbody>
-      </table>
+    <div className="model-score-summary">
+      {location && !summary.toLowerCase().includes(location.toLowerCase()) && <span>{location} · </span>}
+      {summary}
+    </div>
+    {ratings.length > 0 && (
+      <dl>
+        {ratings.map((key) => <div key={key}>
+          <dt>{CATEGORIES[key]}</dt>
+          <dd>{formatScore(model, key)}</dd>
+        </div>)}
+      </dl>
     )}
-    {measured.length > 0 && <p className="model-score-note">
-      Tasks vary by model. Some prompts were repeated.
-      {model.kind === "workflow" && " These scores cover text prompts."}
-      {scores?.agentic && " Agentic measures tool use."}
-      {scores?.context && " Context measures recall from a long input."}
-    </p>}
-    {missing.length > 0 && <p className="model-score-note">— Unrated · {measured.length
-      ? missing.join(", ") : "No category scores yet"}</p>}
-    {speed && <div className="model-score-speed">
-      <div>Median speed · {testedDate(speed.as_of)}</div>
-      <span>{model.kind === "workflow" ? "First update" : "First text"} {speed.first_text_seconds.toFixed(2)}s</span>
-      <span>Total {speed.total_seconds.toFixed(2)}s</span>
-      {speed.tokens_per_second != null && <span>{speed.tokens_per_second.toFixed(1)} tok/s</span>}
-    </div>}
   </>;
 }
 
@@ -150,7 +124,8 @@ function ScoreTooltip({ id, anchor, model, onEnter, onLeave }: {
       const top = (viewport?.offsetTop ?? 0) + 8;
       const right = left + (viewport?.width ?? window.innerWidth) - 16;
       const bottom = top + (viewport?.height ?? window.innerHeight) - 16;
-      const width = Math.min(316, right - left);
+      tip.style.maxWidth = `min(16.5rem, ${right - left}px)`;
+      const width = tip.getBoundingClientRect().width;
       const fitsRight = right - box.right >= width + 4;
       const beside = fitsRight || box.left - left >= width + 4;
       const above = row.top - top > bottom - row.bottom;
@@ -158,7 +133,7 @@ function ScoreTooltip({ id, anchor, model, onEnter, onLeave }: {
       const x = beside ? (fitsRight ? box.right + 4 : box.left - width - 4)
         : Math.max(left, Math.min(row.right - width, right - width));
       Object.assign(tip.style, {
-        width: `${width}px`, maxHeight: `${maxHeight}px`, left: `${x}px`,
+        maxHeight: `${maxHeight}px`, left: `${x}px`,
       });
       const height = tip.offsetHeight;
       const y = beside ? Math.max(top, Math.min(row.top - height / 2, bottom - height))
@@ -193,6 +168,7 @@ function ScoreTooltip({ id, anchor, model, onEnter, onLeave }: {
 }
 
 type Preview = { modelId: string; anchor: HTMLElement; pinned?: boolean };
+const HOVER_DELAY_MS = 600;
 
 export function ModelChoices({ groups, selectedId, onChoose }: {
   groups: { label: string; items: AudreyModel[] }[];
@@ -200,6 +176,7 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
   onChoose: (modelId: string) => void;
 }) {
   const tooltipId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const cancel = () => window.clearTimeout(timer.current);
@@ -207,12 +184,20 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
 
   function show(next: Preview | null, delay = 0) {
     cancel();
-    if (delay) timer.current = window.setTimeout(() => setPreview(next), delay);
-    else setPreview(next);
+    if (!delay) {
+      setPreview(next);
+      return;
+    }
+    // A scroll event for bringing the row into view can arrive after pointer entry.
+    const top = listRef.current?.scrollTop;
+    timer.current = window.setTimeout(() => {
+      if (!next || listRef.current?.scrollTop === top) setPreview(next);
+    }, delay);
   }
 
   const current = preview && groups.flatMap((group) => group.items).find((item) => item.id === preview.modelId);
   return <div
+    ref={listRef}
     className="model-picker-options"
     onScroll={(event) => {
       if (!preview) return;
@@ -240,12 +225,16 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
             const expanded = preview?.modelId === item.id;
             return <div key={item.id} className="model-choice"
               onPointerEnter={(event) => {
-                if (event.pointerType === "mouse" && !preview?.pinned) {
-                  show({ modelId: item.id, anchor: event.currentTarget }, preview ? 0 : 300);
+                if (event.pointerType !== "mouse" || preview?.pinned) return;
+                if (expanded) {
+                  cancel();
+                  return;
                 }
+                setPreview(null);
+                show({ modelId: item.id, anchor: event.currentTarget }, HOVER_DELAY_MS);
               }}
               onPointerLeave={(event) => {
-                if (event.pointerType === "mouse" && !preview?.pinned) show(null, 120);
+                if (event.pointerType === "mouse" && !preview?.pinned) show(null, expanded ? 120 : 0);
               }}
               onBlur={() => show(null)}
             >
