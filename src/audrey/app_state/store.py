@@ -23,13 +23,16 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from audrey.app_state.agents import AgentsRepository
+from audrey.app_state.coding_workspaces import CodingWorkspacesRepository
 from audrey.app_state.history_import import HistoryImportRepository
 from audrey.app_state.knowledge import KnowledgeRepository
 from audrey.app_state.migrations import (
+    AGENT_CODING_WORKSPACE_DEFINITION,
     AGENT_INPUT_REQUEST_BASE_DEFINITION,
     AGENT_INPUT_REQUEST_HISTORY_SQL,
     AGENT_PRIVACY_GUARD_SQL,
     AGENT_PRIVATE_REQUIRED_DEFINITION,
+    CODING_WORKSPACE_SCHEMA_SQL,
     MIGRATIONS,
     PRIVATE_PROCESSING_GUARDS_SQL,
     PROJECT_FILE_ORIGIN_GUARD_SQL,
@@ -91,6 +94,7 @@ _ADDITIVE_COLUMN_MIGRATIONS = {
     49: {table: tuple(columns) for table, columns in WATCH_PAGE_COLUMN_DEFINITIONS.items()},
     50: {"app_agent_tasks": ("input_request_base",)},
     51: {"app_agent_tasks": ("private_required",)},
+    52: {"app_agent_tasks": ("coding_workspace",)},
 }
 
 
@@ -134,6 +138,7 @@ class ApplicationStore:
         self.tax_cases = TaxCasesRepository(self._conn, self._lock)
         self.private_tasks = PrivateTasksRepository(self._conn, self._lock)
         self.agents = AgentsRepository(self._conn, self._lock)
+        self.coding_workspaces = CodingWorkspacesRepository(self._conn)
         self.knowledge = KnowledgeRepository(self._conn, self._lock)
         self.watches = WatchesRepository(self._conn, self._lock)
         self.notifications = NotificationsRepository(self._conn, self._lock)
@@ -223,6 +228,8 @@ class ApplicationStore:
                         definition = WATCH_PAGE_COLUMN_DEFINITIONS[table][column]
                     elif version == 51:
                         definition = AGENT_PRIVATE_REQUIRED_DEFINITION
+                    elif column == "coding_workspace":
+                        definition = AGENT_CODING_WORKSPACE_DEFINITION
                     elif column == "private_required":
                         definition = (
                             "INTEGER NOT NULL DEFAULT 0 CHECK "
@@ -272,6 +279,9 @@ class ApplicationStore:
                     self._conn.execute(statement)
             if version == 51:
                 self._conn.execute(AGENT_PRIVACY_GUARD_SQL)
+            if version == 52:
+                for statement in CODING_WORKSPACE_SCHEMA_SQL:
+                    self._conn.execute(statement)
             self._conn.execute(
                 "INSERT INTO app_schema_migrations(version, applied_at) VALUES (?, ?)",
                 (version, stamp),

@@ -1887,6 +1887,102 @@ a:focus-visible {
   margin-top: 1.6rem;
 }
 
+.account-access {
+  padding: clamp(var(--space-4), 4vw, var(--space-8));
+}
+
+.account-access-card {
+  display: grid;
+  width: min(29rem, 100%);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  padding: clamp(var(--space-5), 5vw, var(--space-8));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.account-access-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.account-access-brand .session-timeout-mark {
+  flex: none;
+  width: var(--control-height-md);
+  height: var(--control-height-md);
+  margin: 0;
+  box-shadow: none;
+}
+
+.account-access-brand .session-timeout-mark::before {
+  inset: var(--space-1);
+}
+
+.account-access-brand .session-timeout-kicker {
+  margin: 0;
+  color: var(--muted);
+}
+
+.account-access-message {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.account-access-message h1 {
+  font-size: clamp(1.5rem, 3vw, 1.8rem);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.account-access-message .session-timeout-detail {
+  margin: 0;
+  line-height: var(--line-height-reading);
+}
+
+.account-access-identity {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  line-height: var(--line-height-ui);
+}
+
+.account-access-identity dt {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.account-access-identity dd {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--font-size-body);
+  overflow-wrap: anywhere;
+}
+
+.account-access-card .session-timeout-actions {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.account-access-card .session-timeout-actions :is(.session-retry-button, .logout-button) {
+  min-width: 6.75rem;
+  min-height: var(--control-height-lg);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-button);
+  font-size: var(--font-size-body-sm);
+}
+
+.account-access-card .session-timeout-actions :focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
 .audrey-loader-fullscreen {
   position: fixed;
   z-index: 100;
@@ -2211,12 +2307,6 @@ a:focus-visible {
   background: var(--surface-active);
   color: var(--text);
   box-shadow: var(--focus-glow);
-}
-
-.account-access-email {
-  margin: -0.35rem 0 0;
-  color: var(--accent);
-  font-size: 0.82rem;
 }
 
 .account-settings-backdrop {

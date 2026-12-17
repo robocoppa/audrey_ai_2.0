@@ -199,6 +199,16 @@ async def dispatch_one(
     saved_agent = agent_dispatch_bound()
     private_handler: PrivateToolHandler | None = None
     native_handler: PrivateToolHandler | None = None
+    if name == "coding_workspace":
+        from audrey.tools.agent_coding_workspace import coding_workspace_handler
+
+        native_handler = coding_workspace_handler(user_id=user_id)
+        if native_handler is None:
+            tool_calls_total.labels(tool=name, outcome="error").inc()
+            return ToolResult(name=name, call_id=call_id, content=json.dumps({
+                "error": "native_tool_unavailable",
+                "detail": "The Project source tree requires an active Coding Agent Work or Review step.",
+            }), elapsed_s=0.0, is_error=True)
     if name == "save_progress":
         from audrey.tools.agent_progress import agent_progress_handler
 

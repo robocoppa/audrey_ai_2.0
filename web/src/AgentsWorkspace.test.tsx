@@ -568,6 +568,48 @@ describe("AgentsWorkspace", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith("Compare public releases", expect.any(String), project.id));
   });
 
+  it("keeps a coding workspace bound to the selected Project and retries the same opted-in draft", async () => {
+    const otherProject = { ...project, id: "other-project", name: "Other work" };
+    const objective = "Build a replayable station puzzle.";
+    const saved = task({ objective, project_context: projectContext, coding_workspace: true });
+    vi.mocked(api.listProjects).mockResolvedValue({ items: [project, otherProject], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
+    vi.spyOn(api, "getProject").mockResolvedValue(project);
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const create = vi.spyOn(api, "createAgentTask")
+      .mockRejectedValueOnce(new TypeError("First response was lost."))
+      .mockRejectedValueOnce(new TypeError("Second response was lost."))
+      .mockImplementationOnce(async () => { vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); return saved; });
+    render(<AgentsWorkspace />);
+    agentSection("New");
+    await screen.findByRole("option", { name: project.name });
+    expect(screen.queryByRole("checkbox", { name: "Coding workspace" })).not.toBeInTheDocument();
+    const projectSelect = screen.getByRole("combobox", { name: "Project" });
+    fireEvent.change(projectSelect, { target: { value: project.id } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));
+    fireEvent.change(projectSelect, { target: { value: otherProject.id } });
+    expect(screen.getByRole("checkbox", { name: "Coding workspace" })).not.toBeChecked();
+    fireEvent.change(projectSelect, { target: { value: project.id } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: objective } });
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("First response was lost.");
+    expect(create).toHaveBeenNthCalledWith(1, objective, expect.any(String), project.id);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Second response was lost.");
+    const codingRequest = create.mock.calls[1][1];
+    expect(codingRequest).not.toBe(create.mock.calls[0][1]);
+    expect(create).toHaveBeenNthCalledWith(2, objective, codingRequest, project.id, undefined, undefined, { codingWorkspace: true });
+
+    expect(screen.getByRole("checkbox", { name: "Coding workspace" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
+    await screen.findByRole("heading", { name: objective });
+    expect(screen.getByText("Coding workspace")).toBeVisible();
+    expect(create).toHaveBeenNthCalledWith(3, objective, codingRequest, project.id, undefined, undefined, { codingWorkspace: true });
+    agentSection("New");
+    expect(screen.getByRole("checkbox", { name: "Coding workspace" })).not.toBeChecked();
+  });
+
   it("prefills a Private Project and starts only with explicitly selected Private document IDs", async () => {
     const privateProject = { ...project, id: "private-project", name: "Private records", private_required: true };
     const document = { ...selectedProjectFile, id: "private-input", filename: "private-budget.txt", private_required: true };
@@ -1400,6 +1442,26 @@ describe("AgentsWorkspace", () => {
     const calls = vi.mocked(api.listAgentTasks).mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(api.listAgentTasks).toHaveBeenCalledTimes(calls);
+  });
+
+  it("keeps a running agent visible when a focus refresh loses its connection and recovers on poll", async () => {
+    vi.useFakeTimers();
+    let current = task();
+    const list = vi.mocked(api.listAgentTasks).mockImplementation(async () => ({ items: [current] }));
+    vi.mocked(api.getAgentTask).mockImplementation(async () => current);
+    render(<AgentsWorkspace />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("heading", { name: current.objective })).toBeVisible();
+    list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(screen.getByText("Showing saved agents. Retrying refresh…")).toBeVisible();
+    expect(screen.queryByText("Could not refresh agents. Failed to fetch")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: current.objective })).toBeVisible();
+
+    current = { ...current, status: "completed", revision: 4, result: "The agent finished while reconnecting." };
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByText("The agent finished while reconnecting.")).toBeVisible();
+    expect(screen.queryByText("Showing saved agents. Retrying refresh…")).not.toBeInTheDocument();
   });
 
   it("hydrates summary records from detail and preserves saved bodies during a refresh", async () => {

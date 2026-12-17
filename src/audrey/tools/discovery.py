@@ -107,6 +107,7 @@ TOOL_DECLARATIONS: dict[str, ToolDeclaration] = {
         _declare("search_selected_file", dependencies=("application_state",), in_process_only=True),
         _declare("read_output_file", dependencies=("application_state",), in_process_only=True),
         _declare("save_progress", dependencies=("application_state",), in_process_only=True),
+        _declare("coding_workspace", dependencies=("application_state",), in_process_only=True),
         _declare("tax_review", dependencies=("application_state",), in_process_only=True),
         _declare("reference_lookup", dependencies=("audrey_references",)),
         _declare("read_reference", dependencies=("audrey_references",)),

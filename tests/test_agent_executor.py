@@ -745,6 +745,76 @@ async def test_work_creates_owned_download_without_http_and_review_keeps_canonic
     assert repeated["steps"][0] == completed["steps"][0]
 
 
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_agents_share_only_their_explicit_projects_saved_source_tree(file_state, private):
+    s = file_state
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Time-loop game", private_required=private)
+    runtime = AgentRuntime(s.store.agents, s.executor)
+
+    def workspace(**arguments):
+        return _answer("", message={"tool_calls": [{"function": {
+            "name": "coding_workspace", "arguments": arguments,
+        }}]})
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        payload = {"objective": "Save a game engine and its browser screen.", "request_id": "coding-1",
+                   "coding_workspace": True}
+        missing = await client.post("/api/agents", json=payload)
+        assert missing.status_code == 422
+        payload["project_id"] = project.project_id
+        started = await client.post("/api/agents", json=payload)
+        assert started.status_code == 201, started.text
+        first = started.json()
+        assert first["coding_workspace"] is True
+        collision = await client.post("/api/agents", json={**payload, "coding_workspace": False})
+        assert collision.status_code == 409
+        s.responses.extend([
+            _answer("Save a first source milestone."),
+            workspace(action="apply", expected_revision=0, changes=[
+                {"path": "src/engine.py", "content": "LOOP_TURNS = 6\n"},
+                {"path": "web/index.html", "content": "<title>Time-loop station</title>\n"},
+            ]),
+            _answer("Saved the first milestone."),
+            workspace(action="read", path="src/engine.py", revision=1),
+            _answer("Read the engine at revision one."),
+        ])
+        assert await runtime.run_once()
+        current = (await client.get(f"/api/agents/{first['id']}")).json()
+        assert current["status"] == "completed", current
+        history = (await client.get(f"/api/agents/{first['id']}/events")).json()["items"]
+        assert {(event["stage"], event["state"]) for event in history if event["tool"] == "coding_workspace"} == {
+            ("research", "completed"), ("review", "completed"),
+        }
+
+        second = await client.post("/api/agents", json={**payload, "request_id": "coding-2",
+                                                       "objective": "Refine the saved game engine."})
+        assert second.status_code == 201, second.text
+        s.responses.extend([
+            _answer("Continue the existing source tree."),
+            workspace(action="list"),
+            workspace(action="apply", expected_revision=0, changes=[
+                {"path": "src/engine.py", "content": "STALE REPLACEMENT"},
+            ]),
+            workspace(action="apply", expected_revision=1, changes=[
+                {"path": "web/game.js", "content": "const loopLength = 6;\n"},
+            ]),
+            _answer("Saved the second milestone."),
+            _answer("Reviewed the source milestone."),
+        ])
+        assert await runtime.run_once()
+        latest = (await client.get(f"/api/agents/{second.json()['id']}")).json()
+        assert latest["status"] == "completed", latest
+
+    with s.store._lock:
+        saved = s.store.coding_workspaces.snapshot_locked(user_id=s.owner.user_id, project_id=project.project_id)
+    assert saved["revision"] == 2
+    assert saved["files"]["src/engine.py"] == "LOOP_TURNS = 6\n"
+    assert saved["files"]["web/game.js"] == "const loopLength = 6;\n"
+    assert not s.tool_requests and "coding_workspace" not in s.tools.by_name
+
+
 async def test_planning_cannot_create_native_outputs(file_state):
     s = file_state
     task = await _step(s, "plan")

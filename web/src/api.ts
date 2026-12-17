@@ -627,6 +627,7 @@ export interface AgentTask {
   title?: string;
   summary?: boolean;
   private_required?: boolean;
+  coding_workspace?: boolean;
   id: string;
   objective: string;
   status: AgentTaskStatus;
@@ -656,7 +657,7 @@ export interface AgentEvent {
   stage: "plan" | "research" | "review" | "title";
   kind: "stage" | "model" | "tool";
   state: "started" | "completed" | "failed" | "interrupted";
-  tool: "web_search" | "web_fetch" | "create_file" | "read_selected_file" | "search_selected_file" | "read_output_file" | "calculate" | "save_progress" | null;
+  tool: "web_search" | "web_fetch" | "create_file" | "read_selected_file" | "search_selected_file" | "read_output_file" | "calculate" | "save_progress" | "coding_workspace" | null;
   created_at: string;
   finished_at: string | null;
   duration_ms: number | null;
@@ -684,8 +685,8 @@ export async function listAgentEvents(taskId: string, signal?: AbortSignal, befo
       || !["plan", "research", "review", "title"].includes(event.stage)
       || !["stage", "model", "tool"].includes(event.kind)
       || !["started", "completed", "failed", "interrupted"].includes(event.state)
-      || (event.kind === "tool" ? !["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress"].includes(event.tool ?? "") : event.tool !== null)
-      || (["calculate", "search_selected_file", "read_output_file"].includes(event.tool ?? "") && !["research", "review"].includes(event.stage))
+      || (event.kind === "tool" ? !["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress", "coding_workspace"].includes(event.tool ?? "") : event.tool !== null)
+      || (["calculate", "search_selected_file", "read_output_file", "coding_workspace"].includes(event.tool ?? "") && !["research", "review"].includes(event.stage))
       || (event.tool === "save_progress" && event.stage !== "research")
       || !date(event.created_at) || (event.finished_at !== null && !date(event.finished_at))
       || (event.state === "started" ? event.finished_at !== null : event.finished_at === null)
@@ -821,7 +822,13 @@ export function getAgentTask(taskId: string, signal?: AbortSignal): Promise<Agen
   return apiJson<AgentTask>(`/api/agents/${encodeURIComponent(taskId)}`, { signal, cache: "no-store" }).then(readAgentTaskFiles);
 }
 
-export function createAgentTask(objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number }, fileIds?: string[]): Promise<AgentTask> {
+export function createAgentTask(
+  objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number },
+  fileIds?: string[], options?: { codingWorkspace?: boolean },
+): Promise<AgentTask> {
+  if (options?.codingWorkspace && !projectId) {
+    return Promise.reject(new ApiError(422, "Choose a Project for the coding workspace."));
+  }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
     return Promise.reject(new ApiError(422, "Choose up to three files from the selected Project."));
@@ -831,7 +838,8 @@ export function createAgentTask(objective: string, requestId: string, projectId?
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ objective, request_id: requestId, ...(projectId !== undefined ? { project_id: projectId } : {}),
       ...(origin ? { knowledge_entry_id: origin.id, knowledge_entry_revision: origin.revision } : {}),
-      ...(fileIds?.length ? { file_ids: fileIds } : {}) }),
+      ...(fileIds?.length ? { file_ids: fileIds } : {}),
+      ...(options?.codingWorkspace ? { coding_workspace: true } : {}) }),
   }).then(readAgentTaskFiles);
 }
 

@@ -4,8 +4,8 @@ A user starts a Coding project from Agents, gives it a library objective, and ca
 
 ## Build checklist
 
-- [x] **Source snapshots.** Save an immutable multi-file source ZIP through the existing Agent file tool. Work and Review can reread its actual contents after a pause or worker restart. The user can download it from the Agent or My Files. Local checks cover round trips, owner access and immutable replacements. Tower model acceptance is pending.
-- [ ] **Project workspace.** Give a Coding project an owned file tree and an atomic current revision. Add operations to list, read and apply batches of source changes against a specific revision. Retain prior milestone snapshots separately from the Agent's generated-file allowance. A replacement run continues the same workspace and can inspect earlier changes.
+- [x] **Source snapshots.** Save an immutable multi-file source ZIP through the existing Agent file tool. Work and Review can reread its actual contents after a pause or worker restart. Local checks cover round trips, owner access and immutable replacements. On December 16, the owner downloaded `ledger-demo.zip` after Tower activity recorded successful creation and rereading in Work.
+- [x] **Project workspace.** Enable Coding workspace on a Project-linked Agent. Work and Review can list paths, read a retained revision and apply an atomic batch of source changes. The Project retains 16 revisions independently of task history and file downloads. A new Coding Agent on the same Project can continue editing that tree. Local checks passed. Tower model acceptance is pending.
 - [ ] **Test worker and receipts.** Run a fixed Python test preset on an immutable workspace revision in an isolated, disposable worker. Store the revision, preset, exit status, test counts and bounded output. Edits make results for older revisions visibly stale. Run Agent-written tests and an independently supplied acceptance suite for the pilot.
 - [ ] **Milestone loop.** Implement a bounded build, test, inspect failure and repair loop that persists progress between claims. Retry interrupted tests safely, stop on Cancel, and let the user resume or refine the objective without losing the workspace. Surface actual test results alongside the file tree and milestones.
 - [ ] **Export and live acceptance.** Download the runnable library, tests, example inputs and README. Tie the final verification state to the exact exported revision. On Tower, observe a failing test, a repair, a worker restart between milestones, and passing independent tests. Download and run the finished package independently.
@@ -14,9 +14,24 @@ A user starts a Coding project from Agents, gives it a library objective, and ca
 
 Use a dedicated worker with a verified isolation runtime. Pass only the selected source revision and a trusted test preset. Use fresh bounded storage, an unprivileged identity, and limits on runtime, output, processes, CPU, memory and disk. Keep the job offline and outside Audrey's application data and credentials. Verify the runtime before accepting a test job. The evaluator's offline scorer provides a separation pattern. [Docker security](https://docs.docker.com/engine/security/) · [gVisor security model](https://gvisor.dev/docs/architecture_guide/security/)
 
-## Pilot options
+## Selected pilot
 
-1. **CSV reconciliation library.** Compare two exports by a chosen key and classify added, removed, changed and duplicate rows. Provide a Python API and CLI, deterministic CSV and JSON reports, optional exact-decimal totals, example fixtures and tests for missing keys, malformed rows and quoted fields. Use this to reconcile inventory or transaction exports.
-2. **JUnit report merger.** Read JUnit XML from multiple test jobs or attempts. Combine results by test identity, distinguish a retry that passed from a persistent failure, and produce Markdown and JSON summaries. Include a Python API, CLI, realistic fixtures and tests for malformed XML, missing attributes and overlapping reports. Use the summary in CI or local test reviews.
+Audrey will build an original browser puzzle about restoring a stranded space station. Every rewind returns you to the start and adds an echo that replays the actions you took on the previous loop. Earlier echoes replay alongside it, so you can leave an echo on a pressure plate while you cross the door it powers. Audrey chooses the setting details, art style and level layouts.
 
-The CSV library is the default pilot. It has a concrete independent acceptance contract and a result that can be used outside Audrey.
+1. **Simulation.** Build a reusable Python standard-library engine with deterministic turns, movement, doors, pressure plates, a bounded loop clock and a win condition. Record commands by turn and replay the same commands from the same initial state. Keep a way to simulate a level without the browser for test automation.
+2. **Playable game.** Use that engine through a local browser interface with keyboard controls, a level view that distinguishes the player from the echoes, a visible clock, rewind and full-reset controls, and a victory screen. Ship two original levels and instructions to launch the Python server on loopback. The first level requires one echo. The second requires coordinating two.
+3. **Iteration.** Save each milestone, run its tests, repair failures against the same workspace, and repeat. Export the engine, browser files, level data, tests and README together after independent verification.
+
+### Pilot acceptance
+
+- **Prove the mechanic on an independent level.** Use the small layout below with one pressure plate `P` linked to door `D`, spawn `S`, goal `G` and `#` walls. Give the loop six turns. Moving straight toward the goal on a fresh run leaves the player blocked by the door. In a fresh run, record `right, down, wait, wait, wait, wait` and rewind. Then `right, wait, right, right, right` must reach the goal. After turn two, the echo occupies the plate while the player waits in the corridor. The different outcome comes from the saved turn-by-turn input.
+
+  ```text
+  #######
+  #S.D.G#
+  ##P####
+  #######
+  ```
+
+- **Check the boundaries.** Repeating the same commands produces the same states. A loop respects its turn limit, retains prior echoes, and restores the level's initial state. A full reset empties the recording history and makes the door block the solo route again. Check that clearing the plate closes the door and that a win is recorded only when the player reaches the goal.
+- **Verify the product and the workflow.** Play both exported levels in a browser and see the echoes coordinate with the current player. On Tower, record a real failing test and a repair, restart the worker between milestones, and verify the final exported revision against the independent scenario as well as Audrey’s tests.

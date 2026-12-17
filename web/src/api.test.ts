@@ -148,6 +148,17 @@ describe("Agent activity metadata", () => {
 
 describe("Project agent requests", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+  it("sends coding workspace opt-in only for a selected Project", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ coding_workspace: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(createAgentTask("Build a game", "coding", undefined, undefined, undefined, { codingWorkspace: true }))
+      .rejects.toThrow("Choose a Project");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await createAgentTask("Build a game", "coding", "station", undefined, undefined, { codingWorkspace: true });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      objective: "Build a game", request_id: "coding", project_id: "station", coding_workspace: true,
+    });
+  });
   it("binds Project creation and filtered reads while keeping legacy creation compatible", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ items: [] })); vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;

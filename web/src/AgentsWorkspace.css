@@ -99,6 +99,10 @@
 .agents-project-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem; }
 .agents-project-heading .agents-create-project { padding: 0.2rem 0.4rem; color: var(--accent); font-size: 0.72rem; white-space: nowrap; }
 .agents-project-heading .agents-create-project:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-soft) 12%, transparent); }
+.agents-coding-workspace label { display: flex; align-items: center; gap: var(--space-2); }
+.agents-coding-workspace input { margin: 0; accent-color: var(--accent); }
+.agents-coding-workspace input:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.agents-coding-workspace p { padding-inline-start: calc(1rem + var(--space-2)); }
 .agents-composer textarea { width: 100%; resize: vertical; min-height: 7rem; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.86rem; line-height: 1.5; }
 .agents-composer textarea:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .agents-composer select { width: 100%; min-width: 0; min-height: var(--control-height-lg); padding: 0.65rem; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.83rem; }

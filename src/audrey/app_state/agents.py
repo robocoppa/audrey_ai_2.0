@@ -53,8 +53,10 @@ _EVENT_FIELDS = (
     "seq", "attempt", "stage", "kind", "state", "tool", "created_at", "finished_at",
     "duration_ms", "input_tokens", "output_tokens",
 )
-_EVENT_TOOLS = frozenset({"web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress"})
-_REVIEW_EVENT_TOOLS = frozenset({"create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate"})
+_REVIEW_EVENT_TOOLS = frozenset({
+    "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "coding_workspace",
+})
+_EVENT_TOOLS = _REVIEW_EVENT_TOOLS | {"web_search", "web_fetch", "save_progress"}
 _PUBLIC_FIELDS = (
     "objective", "title", "status", "revision", "created_at", "updated_at", "result", "error", "attempts", "private_required",
 )
@@ -188,6 +190,7 @@ class AgentsRepository:
     def _record(self, row: sqlite3.Row) -> dict:
         record = dict(row)
         record["private_required"] = bool(record["private_required"])
+        record["coding_workspace"] = bool(record.get("coding_workspace", False))
         record["steps"] = json.loads(record.pop("steps_json"))
         # Stage identities/checkpoints survive presentation-label changes.
         labels = dict(_STEP_LABELS)
@@ -265,6 +268,7 @@ class AgentsRepository:
                       for step in record["steps"]],
             "input_requests": [dict(item) for item in record["input_requests"]],
             "project_context": record["project_context"],
+            **({"coding_workspace": True} if record["coding_workspace"] else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
             **({"file_inputs": record["file_inputs"]} if record["file_inputs"] is not None else {}),
         }
@@ -276,7 +280,7 @@ class AgentsRepository:
             **{key: record[key] for key in (
                 "user_id", "lease_token", "lease_expires_at", "fence", "limits",
                 "operations", "active_seconds", "attempt_base",
-                "title_attempted", "input_request_base", "input_request_count",
+                "title_attempted", "input_request_base", "input_request_count", "coding_workspace",
             )},
             "title_generated": bool(record["title"]),
             "current_step": next(
@@ -382,6 +386,8 @@ class AgentsRepository:
 
     def _start_event(self, record: dict, *, stage: str, kind: str, tool: str | None = None) -> int:
         """Insert content-free activity inside an existing fenced transaction."""
+        if tool == "coding_workspace" and not record["coding_workspace"]:
+            raise AgentTaskAccessError("This Agent does not have a coding workspace.")
         seq = self._conn.execute(
             "SELECT COALESCE(MAX(seq),0)+1 FROM app_agent_events WHERE task_id=?", (record["task_id"],),
         ).fetchone()[0]
@@ -595,11 +601,15 @@ class AgentsRepository:
         self, *, user_id: str, objective: str, request_id: str, limits: dict | None = None,
         project_id: str | None = None,
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
-        file_inputs=None, knowledge_file_sources=None,
+        file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
         limits = _limits(limits)
+        if type(coding_workspace) is not bool:
+            raise AgentTaskError("Invalid coding workspace selection.")
+        if coding_workspace and project_id is None:
+            raise AgentTaskError("Coding Agents require a Project.")
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
 
         if file_inputs is not None and (
@@ -634,6 +644,8 @@ class AgentsRepository:
             ).fetchone()
             if existing is not None:
                 record = self._record(existing)
+                if record["coding_workspace"] != coding_workspace:
+                    raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
                 saved_origin = record["project_context"].get("origin_entry") if record["project_context"] else None
                 requested_origin = {"id": knowledge_entry_id, "revision": knowledge_entry_revision} if knowledge_entry_id is not None else None
@@ -663,9 +675,16 @@ class AgentsRepository:
             steps = [{"id": key, "label": label, "status": "pending", "result": "",
                       **({"output_ids": []} if key in {"research", "review"} else {})}
                      for key, label in _STEP_LABELS]
+            columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"
+                       "updated_at,private_required")
+            values = "?,?,?,?,'queued',?,?,?,?,?"
+            # Omit the new column for ordinary tasks when preparing legacy
+            # records for migration. Its database default is false.
+            if coding_workspace:
+                columns += ",coding_workspace"
+                values += ",1"
             self._conn.execute(
-                "INSERT INTO app_agent_tasks (task_id,user_id,request_id,objective,status,"
-                "limits_json,steps_json,created_at,updated_at,private_required) VALUES (?,?,?,?,'queued',?,?,?,?,?)",
+                f"INSERT INTO app_agent_tasks ({columns}) VALUES ({values})",  # noqa: S608 — fixed SQL fragments
                 (task_id, user_id, request_id, objective, json.dumps(limits), json.dumps(steps), now, now, int(private_required)),
             )
             if project_id is not None:
@@ -707,7 +726,7 @@ class AgentsRepository:
                         raise AgentTaskAccessError("Project context is unavailable.") from None
                 if summary:
                     rows = self._conn.execute(
-                        "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,"
+                        "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,coding_workspace,"
                         "'' AS result,error,attempts,"
                         "json_extract(steps_json,'$[0].status') AS plan_status,"
                         "json_extract(steps_json,'$[1].status') AS research_status,"
@@ -737,6 +756,7 @@ class AgentsRepository:
             "summary": True,
             "input_requests": [],
             "project_context": self._project_contexts.public(task_id=row["task_id"], user_id=user_id),
+            **({"coding_workspace": True} if row["coding_workspace"] else {}),
             **({"file_inputs": selected} if (selected := self._file_inputs_public(row["task_id"], user_id)) is not None else {}),
             "steps": [{
                 "id": key, "label": label, "status": row[f"{key}_status"], "result": "",
@@ -770,7 +790,7 @@ class AgentsRepository:
                 except AgentTaskConflictError:
                     if payload.get("summary"):
                         row = self._conn.execute(
-                            "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,"
+                            "SELECT task_id,objective,title,status,revision,created_at,updated_at,private_required,coding_workspace,"
                             "'' AS result,error,attempts,"
                             "json_extract(steps_json,'$[0].status') AS plan_status,"
                             "json_extract(steps_json,'$[1].status') AS research_status,"

@@ -625,19 +625,26 @@ function AccountAccessState({
 }) {
   const pending = user.status === "pending";
   return (
-    <main className="session-timeout" aria-labelledby="account-access-title">
-      <div className="session-timeout-body">
-        <span className="session-timeout-mark" aria-hidden="true"><span /></span>
-        <p className="session-timeout-kicker">Audrey account</p>
-        <h1 id="account-access-title">
-          {pending ? "Approval is pending" : "This account is disabled"}
-        </h1>
-        <p className="session-timeout-detail" role="status">
-          {pending
-            ? "Your secure sign-in is complete. An Audrey administrator must approve this account before the workspace opens."
-            : "Your secure sign-in is valid, but this Audrey account no longer has application access."}
-        </p>
-        <p className="account-access-email">{user.email}</p>
+    <main className="session-timeout account-access" aria-labelledby="account-access-title">
+      <div className="account-access-card">
+        <div className="account-access-brand">
+          <span className="session-timeout-mark" aria-hidden="true"><span /></span>
+          <p className="session-timeout-kicker">Audrey account</p>
+        </div>
+        <div className="account-access-message">
+          <h1 id="account-access-title">
+            {pending ? "Approval is pending" : "This account is disabled"}
+          </h1>
+          <p className="session-timeout-detail" role="status">
+            {pending
+              ? "An Audrey administrator needs to approve your account before you can open the workspace."
+              : "Your secure sign-in is valid, but this Audrey account no longer has application access."}
+          </p>
+        </div>
+        <dl className="account-access-identity">
+          <dt>Signed in as</dt>
+          <dd>{user.email}</dd>
+        </dl>
         <div className="session-timeout-actions">
           <button className="session-retry-button" type="button" onClick={onRetry}>
             Check again

@@ -17,7 +17,8 @@ MAX_CODE_SNAPSHOT_FILES = 32
 MAX_CODE_SNAPSHOT_FILE_BYTES = 64 * 1024
 _MAX_PATH_CHARS = 200
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}")
-_SOURCE_SUFFIXES = frozenset({".py", ".pyi", ".toml", ".md", ".txt", ".rst", ".json", ".csv"})
+_SOURCE_SUFFIXES = frozenset({".py", ".pyi", ".toml", ".md", ".txt", ".rst", ".json", ".csv",
+                              ".html", ".css", ".js", ".mjs"})
 _INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 

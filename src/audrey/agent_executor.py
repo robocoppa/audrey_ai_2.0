@@ -52,6 +52,7 @@ from audrey.tools.native_files import with_create_file
 PUBLIC_RESEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
 _PRIVATE_AGENT_TOOLS = frozenset({
     "calculate", "save_progress", "read_selected_file", "search_selected_file", "create_file", "read_output_file",
+    "coding_workspace",
 })
 logger = logging.getLogger(__name__)
 _TITLE_MAX_TOKENS = 64
@@ -488,10 +489,13 @@ def _file_input_message(files: list[dict]) -> dict:
     }
 
 
-def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool, private: bool) -> ToolRegistry:
+def _stage_tools(
+    app: Any, step_id: str, *, selected_file_reads: bool, private: bool, coding_workspace: bool = False,
+) -> ToolRegistry:
     """One selection for execution and the planner's description of later stages."""
     from audrey.agent_files import agent_files_available
     from audrey.tools.agent_calculator import with_agent_calculator
+    from audrey.tools.agent_coding_workspace import with_coding_workspace
     from audrey.tools.agent_file_reads import with_selected_file_read, with_selected_file_search
     from audrey.tools.agent_output_reads import with_output_file_read
     from audrey.tools.agent_progress import with_agent_progress
@@ -511,6 +515,8 @@ def _stage_tools(app: Any, step_id: str, *, selected_file_reads: bool, private: 
     tools = with_agent_calculator(tools)
     if step_id == "research":
         tools = with_agent_progress(tools)
+    if coding_workspace:
+        tools = with_coding_workspace(tools)
     return tools
 
 
@@ -840,15 +846,19 @@ class ResearchAgentExecutor:
             raise AgentDispatchStoppedError("Unsupported agent step.")
         max_tokens = settings.tokens_for_step(step_id)
         from audrey.agent_files import agent_file_scope, agent_files_available
+        from audrey.tools.agent_coding_workspace import coding_workspace_scope
 
         file_outputs = []
         native_step = step_id in {"research", "review"}
+        coding_workspace = bool(task.get("coding_workspace"))
+        native_workspace = native_step and coding_workspace
         native_calculator = native_step
         native_progress = step_id == "research"
         native_files = native_step and agent_files_available(self.app)
         selected_file_reads = bool(selected_files) and file_inputs is not None
         native_reads = native_step and selected_file_reads
-        tools = _stage_tools(self.app, step_id, selected_file_reads=selected_file_reads, private=private)
+        tools = _stage_tools(self.app, step_id, selected_file_reads=selected_file_reads, private=private,
+                             coding_workspace=coding_workspace)
         endpoints = {spec.name: (spec.server_url, spec.path) for spec in tools.specs()}
         previous = {
             step["id"]: step["result"] for step in task["steps"] if step["status"] == "completed"
@@ -920,6 +930,14 @@ class ResearchAgentExecutor:
             messages[1]["content"] = json.dumps(task_context, ensure_ascii=False)
         if step_id == "research":
             messages.insert(1, _work_checkpoint_message(limit=work_checkpoint_limit, saved_count=saved_checkpoint_count))
+        if native_workspace:
+            messages.insert(1, {
+                "role": "system",
+                "content": ("Use the Project's Coding workspace for source and tests. List the current revision before "
+                            "editing, read existing paths as needed, and apply changes against the revision you inspected. "
+                            "After a pause, restart or new run, resume from the saved tree. Use a source ZIP when the "
+                            "user requests a downloadable milestone. A workspace update records files and has no test verdict."),
+            })
         if project_context is not None:
             messages.insert(1, _project_message(project_context))
         if selected_files:
@@ -930,6 +948,7 @@ class ResearchAgentExecutor:
                 "content": AGENT_PLAN_CAPABILITIES_SYSTEM + json.dumps([
                     {"stage": label, "tools": _stage_tools(
                         self.app, stage, selected_file_reads=selected_file_reads, private=private,
+                        coding_workspace=coding_workspace,
                     ).names()}
                     for stage, label in (("research", "Work"), ("review", "Review"))
                 ], separators=(",", ":")),
@@ -983,7 +1002,8 @@ class ResearchAgentExecutor:
             if ((name in {"create_file", "read_output_file"} and native_files)
                     or (name in {"read_selected_file", "search_selected_file"} and native_reads)
                     or (name == "calculate" and native_calculator)
-                    or (name == "save_progress" and native_progress)):
+                    or (name == "save_progress" and native_progress)
+                    or (name == "coding_workspace" and native_workspace)):
                 # Native capabilities have task-bound handlers, never HTTP
                 # endpoints from shared discovery. Recheck installed weights
                 # and the live task before rendering or returning source text.
@@ -1079,6 +1099,8 @@ class ResearchAgentExecutor:
                 if native_calculator else nullcontext(),
                 agent_progress_scope(app=self.app, principal=principal, task=task)
                 if native_progress else nullcontext(),
+                coding_workspace_scope(app=self.app, principal=principal, task=task)
+                if native_workspace else nullcontext(),
             ):
                 if native_step:
                     report = await (self.react_runner or run_react)(

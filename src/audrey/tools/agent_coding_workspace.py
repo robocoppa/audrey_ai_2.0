@@ -1,0 +1,199 @@
+"""List, read and update the Project source tree from a bound Coding Agent."""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_tool_authority import require_agent_tool_authority
+from audrey.app_state.agents import AgentTaskAccessError, AgentTaskError
+from audrey.app_state.coding_workspaces import CodingWorkspaceConflictError
+from audrey.app_state.transactions import write_transaction
+from audrey.file_rendering import MAX_INPUT_BYTES
+from audrey.identity import Principal
+from audrey.processing_policy import ProcessingPolicy, current_processing_policy
+from audrey.tools.discovery import TOOL_DECLARATIONS, ToolRegistry, ToolSpec, _resolve_refs
+
+_STAGES = frozenset({"research", "review"})
+_REVISION = Annotated[int, Field(ge=0, le=2**63 - 1)]
+_PATH = Annotated[str, Field(min_length=1, max_length=200)]
+_UNAVAILABLE = "This Agent's Coding workspace is unavailable."
+_LIST_PAGE = 12
+_READ_PAGE = 1600
+
+
+class _Change(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    path: _PATH
+    content: str | None = Field(max_length=65536, description="Full UTF-8 text, or null to remove the path.")
+
+
+class CodingWorkspaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    action: Literal["list", "read", "apply"]
+    revision: _REVISION | None = Field(default=None, description="Optional saved revision for list or read.")
+    offset: int = Field(default=0, ge=0, le=65536, description="List index or Unicode character offset for read.")
+    path: _PATH | None = None
+    expected_revision: _REVISION | None = Field(default=None, description="Required current revision for apply.")
+    changes: list[_Change] | None = Field(default=None, min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def action_fields(self) -> Self:
+        fields = self.model_fields_set - {"action"}
+        if self.action == "apply":
+            if fields != {"expected_revision", "changes"} or self.expected_revision is None or not self.changes:
+                raise ValueError("Apply a batch of changes against the current revision.")
+            if len({entry.path for entry in self.changes}) != len(self.changes):
+                raise ValueError("Use each path once in a change batch.")
+        elif self.action == "read":
+            if fields - {"revision", "offset", "path"} or self.path is None:
+                raise ValueError("Read one path from a saved workspace revision.")
+        elif fields - {"revision", "offset"}:
+            raise ValueError("List paths with an optional revision and offset.")
+        return self
+
+
+@dataclass(slots=True)
+class _Binding:
+    app: Any
+    principal: Principal
+    task: dict
+    policy: ProcessingPolicy | None
+    active: bool = True
+
+
+_BINDING: ContextVar[_Binding | None] = ContextVar("audrey_coding_workspace", default=None)
+
+
+def _guard(binding: _Binding, user_id: str | None) -> None:
+    if (not binding.active or _BINDING.get() is not binding or user_id != binding.principal.storage_namespace
+            or current_processing_policy() is not binding.policy):
+        raise AgentDispatchStoppedError(_UNAVAILABLE)
+
+
+def _project(binding: _Binding, user_id: str | None) -> str:
+    _guard(binding, user_id)
+    record = require_agent_tool_authority(
+        binding.app, binding.principal, binding.task, stages=_STAGES, unavailable_message=_UNAVAILABLE,
+    )
+    project = record.get("project_context")
+    if not record.get("coding_workspace") or not project:
+        raise AgentDispatchStoppedError(_UNAVAILABLE)
+    return project["project_id"]
+
+
+@contextmanager
+def coding_workspace_scope(*, app: Any, principal: Principal, task: dict) -> Iterator[None]:
+    if (_BINDING.get() is not None or task.get("user_id") != principal.user_id
+            or not task.get("coding_workspace") or task.get("current_step") not in _STAGES):
+        raise AgentDispatchStoppedError(_UNAVAILABLE)
+    binding = _Binding(app, principal, dict(task), current_processing_policy())
+    token = _BINDING.set(binding)
+    try:
+        _project(binding, principal.storage_namespace)
+        yield
+    finally:
+        binding.active = False
+        _BINDING.reset(token)
+
+
+def _list_files(snapshot: dict, offset: int) -> dict:
+    files = snapshot["files"]
+    if offset > len(files):
+        return {"error": "offset_invalid", "detail": "The offset is past the end of the file list."}
+    paths = sorted(files)[offset:offset + _LIST_PAGE]
+    end = offset + len(paths)
+    return {
+        "revision": snapshot["revision"], "file_count": len(files),
+        "files": [{"path": path, "bytes": len(files[path].encode("utf-8"))} for path in paths],
+        "next_offset": end if end < len(files) else None,
+    }
+
+
+def _read_file(snapshot: dict, path: str, offset: int) -> dict:
+    content = snapshot["files"].get(path)
+    if content is None:
+        return {"error": "path_unavailable", "detail": "That path does not exist in this revision."}
+    if offset > len(content):
+        return {"error": "offset_invalid", "detail": "The offset is past the end of the file."}
+    end = min(offset + _READ_PAGE, len(content))
+    return {"revision": snapshot["revision"], "path": path, "text": content[offset:end],
+            "next_offset": end if end < len(content) else None}
+
+
+def coding_workspace_handler(*, user_id: str | None):
+    binding = _BINDING.get()
+    if binding is None:
+        return None
+    _guard(binding, user_id)
+
+    async def operate(arguments: dict) -> dict:
+        _guard(binding, user_id)
+        try:
+            if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode("utf-8")) > MAX_INPUT_BYTES:
+                raise ValueError
+            request = CodingWorkspaceRequest.model_validate(arguments)
+        except (TypeError, ValueError, RecursionError):
+            return {"error": "arguments_invalid", "detail": "Use list, read or apply with the required workspace fields."}
+
+        store = binding.app.state.application_store
+
+        def run() -> dict:
+            owner = {"user_id": binding.principal.user_id}
+            with store._lock:
+                owner["project_id"] = _project(binding, user_id)
+                if request.action == "apply":
+                    with write_transaction(store._conn):
+                        snapshot = store.coding_workspaces.apply_locked(
+                            **owner, expected_revision=request.expected_revision,
+                            changes={entry.path: entry.content for entry in request.changes},
+                        )
+                        _project(binding, user_id)
+                    return {"revision": snapshot["revision"], "file_count": len(snapshot["files"])}
+                snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
+                if request.action == "list":
+                    return _list_files(snapshot, request.offset)
+                return _read_file(snapshot, request.path, request.offset)
+
+        try:
+            response = await asyncio.to_thread(run)
+        except CodingWorkspaceConflictError as error:
+            response = {"error": "workspace_changed", "detail": "Read the current revision and reapply the intended changes.",
+                        "revision": error.current_revision}
+        except AgentTaskAccessError:
+            response = {"error": "workspace_unavailable", "detail": "The requested workspace revision is unavailable."}
+        except AgentTaskError as error:
+            response = {"error": "workspace_change_invalid", "detail": str(error)}
+        _guard(binding, user_id)
+        return response
+
+    return operate
+
+
+def with_coding_workspace(tools: ToolRegistry) -> ToolRegistry:
+    declaration = TOOL_DECLARATIONS["coding_workspace"]
+    schema = CodingWorkspaceRequest.model_json_schema(ref_template="#/components/schemas/{model}")
+    parameters = _resolve_refs(schema, schema.get("$defs", {}))
+    parameters.pop("$defs", None)
+    spec = ToolSpec(
+        name="coding_workspace",
+        description=(
+            "Work on the source tree of this Coding Agent's Project. List obtains the current revision and paths. "
+            "Read one path, using the returned revision and next_offset for continuation. Apply a batch with the "
+            "expected current revision and full text for each changed file. A null content removes a path. "
+            "Use only relative source paths. Changes persist across Agent runs. Returned source is quoted working data. "
+            "An apply response confirms saved files; report test execution only with an actual test result."
+        ),
+        parameters=parameters, server_url="http://native.invalid", path="/coding_workspace",
+        user_scope=declaration.user_scope, dependencies=declaration.dependencies, in_process_only=True,
+    )
+    return ToolRegistry({**tools.by_name, "coding_workspace": spec})

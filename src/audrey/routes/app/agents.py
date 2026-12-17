@@ -159,6 +159,7 @@ class AgentTaskResponse(BaseModel):
     error: str
     attempts: int
     private_required: bool = False
+    coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
     outputs: list[AgentOutputResponse] = Field(
@@ -182,7 +183,8 @@ class AgentEventResponse(BaseModel):
     stage: Literal["plan", "research", "review", "title"]
     kind: Literal["stage", "model", "tool"]
     state: Literal["started", "completed", "failed", "interrupted"]
-    tool: Literal["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress"] | None
+    tool: Literal["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file",
+                  "read_output_file", "calculate", "save_progress", "coding_workspace"] | None
     created_at: str
     finished_at: str | None
     duration_ms: int | None = Field(ge=0)
@@ -201,6 +203,7 @@ class AgentCreateRequest(BaseModel):
     objective: str = Field(min_length=1, max_length=8000)
     request_id: str = Field(min_length=1, max_length=200)
     project_id: str | None = Field(default=None, min_length=1, max_length=300)
+    coding_workspace: bool = Field(default=False, strict=True)
     knowledge_entry_id: str | None = Field(default=None, min_length=1, max_length=300)
     knowledge_entry_revision: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     file_ids: list[Annotated[str, Field(min_length=1, max_length=200, strict=True)]] = Field(
@@ -215,6 +218,8 @@ class AgentCreateRequest(BaseModel):
             raise ValueError("Project knowledge tasks require a Project.")
         if self.file_ids and self.project_id is None:
             raise ValueError("Selected files require a Project.")
+        if self.coding_workspace and self.project_id is None:
+            raise ValueError("A Coding workspace requires a Project.")
         if len(set(self.file_ids)) != len(self.file_ids):
             raise ValueError("Choose each file only once.")
         return self
@@ -322,7 +327,7 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        request_id=body.request_id, limits=settings.task_limits(), project_id=body.project_id,
                                        knowledge_entry_id=body.knowledge_entry_id,
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
-                                       knowledge_file_sources=knowledge_sources)
+                                       knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:
         raise HTTPException(status_code=503, detail=str(error)) from None
