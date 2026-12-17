@@ -44,10 +44,23 @@ def test_averages_cases_without_overweighting_repeats_or_mixing_in_speed():
     assert evidence.ratings()["coding"].score == 0
 
 
+def test_grouped_cases_have_the_same_weight_as_individually_reported_prompts():
+    single = _row("third", [0, 6])
+    grouped = _Evidence.model_validate({"observations": [_row("first, second", [9, 12], 6), single]})
+    separate = _Evidence.model_validate({"observations": [
+        _row("first", [6, 6], 3), _row("second", [3, 6], 3), single,
+    ]})
+    assert grouped.ratings() == separate.ratings()
+    assert grouped.ratings()["coding"].score == 5.0
+    assert grouped.ratings()["coding"].samples == 7
+
+
 @pytest.mark.parametrize("observation", [
     _row("first", [1, 2]), _row("next", [1, 0]), _row("next", [3, 2]),
     _row("next", [True, 1]), _row("next", [1, "2"]),
     _row("next", [-1, 2]), _row("next", [0, 1], 0), _row("next", [1, 1], date="not-a-date"),
+    _row("first, second", [2, 2], 2), _row("next, next", [2, 2], 2), _row("next, ", [0, 2], 2),
+    _row("next, last", [0, 2], 3), _row("next, last", [0, 3], 2),
     {**_row("next", [0, 1]), "points": {"typo": [1, 2]}},
 ])
 def test_invalid_or_duplicate_evidence_is_never_published(observation):
@@ -77,6 +90,16 @@ def test_every_paired_task_observation_maps_to_an_actual_reply():
         (key, row["case"]) for key, entry in entries.items() for row in entry["observations"]
         if row["source"] == name and row["samples"] == 1
     } == expected
+
+
+def test_dispatch_gives_partial_credit_for_one_effective_rounding_example():
+    answers = json.loads((EVALS / "results" / "2026-12-17-model-picker-answers.json").read_text())
+    key = "direct/medgemma:27b"
+    response = answers[key]["scorecard-dispatch"]["answer"]
+    assertions = json.loads(response.strip().removeprefix("```json").removesuffix("```"))["Fix"]["Assert Statements"]
+    assert "assert crates(137, 12) == 12" in assertions and round(137 / 12) != 12
+    assert "assert crates(138, 12) == 12" in assertions and round(138 / 12) == 12
+    assert _registry()[key].scores["coding"].score == 8.3
 
 
 def test_shipped_registry_is_valid_and_contains_real_evidence_for_all_three_columns():

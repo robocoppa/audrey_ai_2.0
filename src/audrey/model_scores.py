@@ -61,7 +61,7 @@ class ModelScorecard(BaseModel):
 
 
 class _Observation(BaseModel):
-    """One scored case, possibly repeated. Keep review notes off the API."""
+    """One prompt or a group with equal repeats and possible points per prompt."""
 
     model_config = ConfigDict(extra="forbid")
     source: str = Field(min_length=11)
@@ -70,10 +70,18 @@ class _Observation(BaseModel):
     points: dict[Category, tuple[StrictInt, StrictInt]] = Field(min_length=1)
     note: str = Field(min_length=1)
 
+    @property
+    def case_names(self) -> tuple[str, ...]:
+        return tuple(name.strip() for name in self.case.split(","))
+
     @model_validator(mode="after")
     def check_evidence(self):
         dt.date.fromisoformat(self.source[:10])
-        if any(total <= 0 or not 0 <= earned <= total for earned, total in self.points.values()):
+        names = self.case_names
+        if not all(names) or len(set(names)) != len(names) or self.samples % len(names):
+            raise ValueError("Expected distinct prompts with equal repeat counts")
+        if any(total <= 0 or total % len(names) or not 0 <= earned <= total
+               for earned, total in self.points.values()):
             raise ValueError("Invalid rubric points")
         return self
 
@@ -110,15 +118,19 @@ class _Evidence(BaseModel):
         scores = {}
         standard = self.primary_benchmark == "standard"
         for category, rows in by_category.items():
-            if len({row.case for row in rows}) != len(rows):
+            names = [name for row in rows for name in row.case_names]
+            if len(set(names)) != len(names):
                 raise ValueError("Duplicate benchmark case for a category")
             # Additional reviews still inform the field report and secondary
             # categories, but must not change the shared comparison.
             if standard and category in _STANDARD:
                 rows = [row for row in rows if row.case in _STANDARD[category]]
             fractions = [row.points[category][0] / row.points[category][1] for row in rows]
+            # A group of six prompts has the same weight as six individual
+            # rows, regardless of how many times the prompts were repeated.
+            weights = [len(row.case_names) for row in rows]
             scores[category] = Rating(
-                score=round(10 * fmean(fractions), 1),
+                score=round(10 * fmean(fractions, weights=weights), 1),
                 samples=sum(row.samples for row in rows),
                 as_of=dt.date.fromisoformat(max(row.source[:10] for row in rows)),
             )

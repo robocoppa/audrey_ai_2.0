@@ -1107,14 +1107,28 @@ provider defaults and no reported model digest. The December 16 test of
 5.4 used Ollama directly. Each run covered eight prompts, including two
 used only for secondary scores.
 
-The [reviewed observations](model-scorecards.json) record the source, case,
-sample count, points and rationale. Each score is ten times the mean fraction
-earned across the included cases, rounded to one decimal. Repetitions share
-a row. When the complete standard set is available, additional tasks have
-no effect on the three main scores. The tooltip also shows Mathematics,
-Knowledge, Research, Instructions, Agentic, Vision and Context where measured.
-Those scores use all available evidence and test sets vary. Some older
-reports group several tasks in one row. Samples can overlap across categories.
+The [reviewed observations](model-scorecards.json) give each distinct prompt
+equal weight. Average the fraction earned on each prompt across its repeats,
+then average across prompts, multiply by ten and round to one decimal.
+Each row lists the prompt IDs, sample count, points and rationale. Prompts
+can share a row when they have equal repeat counts and point limits. GLM
+5.3 Flash's Instructions score covers six prompts tried three times each
+and two single attempts. The first six together account for six eighths of
+that score. Extra challenges never affect the three standard scores.
+
+The tooltip also shows Mathematics, Knowledge, Research, Instructions,
+Agentic, Vision and Context where measured. Those tests vary by model.
+Samples can overlap across categories. A 10 means full credit on the cases
+scored. Laguna XS earned 10 for two basic Python tasks. Cloud and Deep
+earned three 10s on two short tasks each. Those results tell us little
+about larger software projects.
+
+In the [December 6 replies](results/2026-12-06-165624-qwen4-performance-onbox-answers.md),
+Qwen 4's third rewrite explains energy storage in cells with a battery
+analogy. The first two leave storage implicit. Hy4 recommended controlled
+reruns in all three comparisons, but its third answer called staging
+the closest production baseline without any information about production.
+That qualification affects Research, while the reasoning about reruns holds.
 
 Speed is a separate median. A workflow's first visible update can be a
 banner. A direct model's first text is answer text. Neither latency nor
@@ -1151,11 +1165,15 @@ the coding requirements while missing a heading and a word limit. Nemotron
 3 Super supplied only one of the two requested rounding counterexamples.
 
 The remaining accessible text models received just the dispatch task.
-Both Qwen 3.8 MTP builds got the order and Python examples right. Their
-older coding results cover five harder cases over five runs each.
+Both Qwen 3.8 MTP builds got the order and Python examples right. Like
+Research, Q4 implied supplier follow-up was already underway. Its Writing
+score rests on this one message. Their older coding results cover five
+harder cases over five runs each.
 LLaVA underestimated the risk of a missed deadline and its helper rounded
-down. MedGemma ignored existing stock and gave contradictory totals. These
-are text results on a general task. They say little about image analysis
+down. MedGemma ignored existing stock and gave contradictory totals. Its
+Python helper worked and one test caught the rounding bug. Rounding 137/12
+gives 11 when 12 crates are needed. Rounding 138/12 already gives 12.
+These are text results on a general task. They say little about image analysis
 or specialist performance. Qwen3-VL timed out on the dispatch task with
 default settings at 120 seconds and again with thinking off at 150 seconds.
 Its text categories remain unrated.
