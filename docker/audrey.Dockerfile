@@ -55,6 +55,7 @@ RUN uv sync --locked --no-dev --package audrey \
 # ── Layer 2: audrey package only ────────────────────────────
 COPY README.md  /app/README.md
 COPY src/audrey /app/src/audrey
+COPY evals/MODEL-FACTS.md /app/src/audrey/MODEL-FACTS.md
 RUN uv sync --locked --no-dev --package audrey --no-editable --no-cache
 
 COPY config.yaml /app/config.yaml

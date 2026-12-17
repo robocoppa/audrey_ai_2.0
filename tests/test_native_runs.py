@@ -876,8 +876,49 @@ def test_native_run_keeps_saved_persona_out_of_the_routing_transcript(tmp_path):
         routing_messages = captured["routing_messages"]
         assert model_messages[0]["name"] == "audrey_user_preferences"
         assert "Detailed persona" in model_messages[0]["content"]
+        assert all(message.get("name") != "audrey_model_advice" for message in model_messages)
         assert routing_messages == [{"role": "user", "content": "A short request."}]
         assert all(message.get("role") != "system" for message in routing_messages)
+    finally:
+        store.close()
+
+
+def test_native_chat_model_advice_uses_report_and_account_choices(tmp_path):
+    captured = []
+
+    async def capture_stream(app, payload, messages, options, **kwargs):
+        captured.append((messages, kwargs["routing_messages"]))
+        async for chunk in _successful_stream(app, payload, messages, options, **kwargs):
+            yield chunk
+
+    app, store, owner, _manager = _native_app(tmp_path, stream_factory=capture_stream, cfg=_direct_cfg())
+    conversation = asyncio.run(store.conversations.create(user_id=owner.user_id, default_mode="fast"))
+    prompts = (
+        "Which model should I use for writing? Compare DeepSeek 1214 and GLM 5.4.",
+        "What about Ergo?",
+    )
+    try:
+        with TestClient(app) as client:
+            for prompt in prompts:
+                response = client.post(f"/api/conversations/{conversation.conversation_id}/runs",
+                                       json={"content": prompt})
+                assert response.status_code == 202
+                assert client.get(f"/api/runs/{response.json()['id']}/events").status_code == 200
+
+            saved = client.get(f"/api/conversations/{conversation.conversation_id}/messages").json()["items"]
+            assert [item["content"] for item in saved if item["role"] == "user"] == list(prompts)
+            assert all(item["role"] in {"user", "assistant"} for item in saved)
+
+        assert len(captured) == len(prompts)
+        for prompt, (messages, routing) in zip(prompts, captured, strict=True):
+            context = next(message["content"] for message in messages if message.get("name") == "audrey_model_advice")
+            assert len(context) < 12_000
+            assert "## DeepSeek 1214, GLM 5.4 and Ergo benchmark" in context
+            assert "0.96s" in context
+            assert '"id": "local"' in context
+            assert "direct/qwen-test:latest" not in context
+            assert routing[-1] == {"role": "user", "content": prompt}
+            assert all(message.get("name") != "audrey_model_advice" for message in routing)
     finally:
         store.close()
 

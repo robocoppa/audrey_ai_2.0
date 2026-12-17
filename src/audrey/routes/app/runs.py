@@ -37,7 +37,13 @@ from audrey.app_state.private_tasks import PrivateTaskError
 from audrey.auth import require_scope
 from audrey.conversation_titles import ConversationTitleGenerator
 from audrey.identity import Principal
-from audrey.model_catalog import ServedModel, configured_models, resolve_model
+from audrey.model_advice import model_advice_message, model_advice_query
+from audrey.model_catalog import (
+    ServedModel,
+    catalog_for_principal,
+    configured_models,
+    resolve_model,
+)
 from audrey.models.ollama import observe_model_calls
 from audrey.pipeline.agui import (
     AgUiCursor,
@@ -1395,13 +1401,13 @@ async def create_run(
             status_code=409,
             detail="Select Private in a new or empty conversation before sending a message.",
         )
-    selected_model = await resolve_model(
+    catalog = await catalog_for_principal(
         request.app.state.cfg,
         store,
         principal,
-        requested_model_id,
         ollama=getattr(request.app.state, "ollama", None),
     )
+    selected_model = next((model for model in catalog if model.id == requested_model_id), None)
     if selected_model is None:
         raise HTTPException(status_code=404, detail="Model is not available.")
     if selected_model.kind == "direct" and payload.skill is not None:
@@ -1582,13 +1588,14 @@ async def create_run(
             selected_model.protocol_model,
             len(skill_instruction),
         )
-    messages = with_project_context(
-        [
-            user_preferences_system_message(preferences),
-            *routing_messages,
-        ],
-        project_context,
-    )
+    system_messages = [user_preferences_system_message(preferences)]
+    if selected_model.kind == "workflow":
+        previous_question = next(
+            (record.content for record in reversed(previous_records) if record.role == "user"), "",
+        )
+        if advice_query := model_advice_query(payload.content, previous_question):
+            system_messages.append(model_advice_message(advice_query, catalog))
+    messages = with_project_context([*system_messages, *routing_messages], project_context)
     pipeline_payload = ChatCompletionRequest(
         model=selected_model.protocol_model,
         skill=payload.skill,
