@@ -782,8 +782,8 @@ network latency included. [Comparison](results/2026-12-16-090851-cloud-refresh-p
 
 ### Models without sufficient retained measurements
 
-Retained standalone measurements are still limited for GLM 5.3 Flash,
-Nemotron 3 Super/Ultra, MedGemma, Llava 34B, Granite 3.2 Vision, and CLIP
+Retained standalone measurements are still limited for Nemotron 3 Super/Ultra,
+MedGemma, Llava 34B, Granite 3.2 Vision, and CLIP
 image retrieval.
 Qwen 3.5 397B's September 29 request returned HTTP 410 with reported retirement
 on September 25—dated availability evidence, not an answer-quality result.
@@ -1085,24 +1085,42 @@ preserve the original evidence and correction provenance.
 
 ## Model picker scores
 
-The picker shows **Reasoning, Writing and Coding** out of ten. Its tooltip
-adds Mathematics, Knowledge, Research, Instructions, Agentic, Vision and
-Context where measured. A dash means unrated. A measured zero is shown as
-0.0. For each category, the [reviewed observations](model-scorecards.json)
-record the source, case, sample count, earned and possible points, and a
-short rationale. The score is ten times the mean fraction earned across
-the case rows, rounded to one decimal. Repetitions share a row. Some older
-reports group several tasks in one row. Dates show the latest evidence
-in each category. Samples can overlap across categories.
+The picker shows **Reasoning, Writing and Coding** out of ten. Compare
+unstarred scores on the same six [prompts](cases/eval_prompts_cloud_models.json),
+each tried three times. Reasoning covers missing evidence, conflicting
+reports and a price calculation. Writing covers one rewrite for a child.
+Coding covers a tokenizer and a word counter. An asterisk marks a different
+test set. The tooltip distinguishes the two shared dispatch and handoff
+tasks from other tests. Only compare the paired scores with each other.
+A dash means unrated. A measured zero is shown as 0.0.
 
-These are small tests with different task mixes. Compare similar samples
-and look at the sample counts before interpreting a difference. Speed is
-reported separately as a median. The first visible update for a workflow
-can be a banner. A direct model's first text is answer text. Neither
-latency nor model size contributes to quality. Workflows have their own
-observations. Direct observations apply only to the named tag, and
-Audrey suppresses scores and speeds when the saved and installed model
-digests are both available and disagree.
+[GLM 5.3 Flash](results/2026-12-17-glm-flash-picker.json) earned three
+10s on the two short tasks. On the shared prompts it scored **9.2, 9.4,
+8.6** in picker order. [GLM 5.4](results/2026-12-16-090851-cloud-refresh-performance-onbox-answers.md)
+scored **9.4, 10.0, 9.2**. Flash added unsupported details to conflicting
+reports and used jargon in one rewrite. Both passed all six original
+Python checks. Two Flash tokenizers accepted tabs and newlines where only
+spaces were allowed. All three 5.4 tokenizers handled that case correctly.
+Both missed Unicode quotation marks in all three word counters. These are
+small samples. Flash ran through Audrey's passthrough on December 17 with
+provider defaults and no reported model digest. The December 16 test of
+5.4 used Ollama directly. Each run covered eight prompts, including two
+used only for secondary scores.
+
+The [reviewed observations](model-scorecards.json) record the source, case,
+sample count, points and rationale. Each score is ten times the mean fraction
+earned across the included cases, rounded to one decimal. Repetitions share
+a row. When the complete standard set is available, additional tasks have
+no effect on the three main scores. The tooltip also shows Mathematics,
+Knowledge, Research, Instructions, Agentic, Vision and Context where measured.
+Those scores use all available evidence and test sets vary. Some older
+reports group several tasks in one row. Samples can overlap across categories.
+
+Speed is a separate median. A workflow's first visible update can be a
+banner. A direct model's first text is answer text. Neither latency nor
+model size contributes to quality. Workflows have their own observations.
+Direct scores apply only to the named tag. Audrey suppresses scores and
+speeds when saved and installed digests are both available and disagree.
 
 The December 17 [paired tasks](cases/eval_prompts_scorecard.json) require
 a decision, a message for the intended audience and a Python helper with
@@ -1177,7 +1195,7 @@ covers its intended use according to Ollama.
 | `gemma4:31b-32k` | Detailed report writing | Wrote the most reports that met the test criteria, but took longer to finish. |
 | `gemma4:31b-it-q4_K_M` | Reasoning and coding | Designed for reasoning and coding. Audrey tested a separate 32K variant for reports. |
 | `glm-5.3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
-| `glm-5.3-flash:cloud` | Multi-step coding | Wrote correct Python helpers in two tests. Check formatting and word limits. |
+| `glm-5.3-flash:cloud` | Python helpers | Passed all six original Python checks. Missed Unicode punctuation and sometimes skipped tabs and newlines. |
 | `glm-5.4:cloud` | Plain-language rewrites | Used plainer language in the rewrite test and passed all six Python checks. |
 | `hy4:cloud` | Complex reasoning and code | Solved the harder reasoning and code cases. Coding requests took much longer than Kimi's. |
 | `kimi-k2.6:cloud` | Transcript summaries | Completed the short summary from a supplied transcript and visual description. |

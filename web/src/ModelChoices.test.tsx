@@ -88,6 +88,31 @@ it("leaves info taps in control on touch screens", () => {
   expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
+it.each([
+  ["paired", "Main scores use two tasks"],
+  ["other", "Main scores use different tests"],
+] as const)("explains %s benchmarks beside the name and without requiring a hover", (benchmark, note) => {
+  const score = { score: 8, samples: 2, as_of: "2026-12-06" };
+  const { option, info, onChoose } = setup({
+    ...workflow,
+    scorecard: {
+      location: "adaptive",
+      primary_benchmark: benchmark,
+      scores: { reasoning: score, writing: score, coding: score },
+    },
+  });
+  expect(option.querySelector("strong")).toHaveTextContent("Fast*");
+  expect(option).toHaveAccessibleName("Fast");
+  expect(option).toHaveAccessibleDescription(expect.stringContaining(note));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.click(info);
+  const tooltip = screen.getByRole("tooltip");
+  expect(tooltip).toHaveTextContent("* " + note);
+  expect(within(tooltip).getAllByRole("definition")).toHaveLength(3);
+  fireEvent.click(option);
+  expect(onChoose).toHaveBeenCalledWith("fast");
+});
+
 it("keeps three scores in the row and lists all measured categories in the tooltip", () => {
   const categories: ModelCategory[] = ["reasoning", "writing", "coding", "mathematics", "knowledge",
     "research", "instructions", "agentic", "vision", "context"];
@@ -97,6 +122,7 @@ it("keeps three scores in the row and lists all measured categories in the toolt
     strengths: "Lengthy benchmark background",
     scorecard: {
       location: "mixed",
+      primary_benchmark: "standard",
       scores: Object.fromEntries(categories.map((key, index) => [
         key, { score: index, samples: index + 5, as_of: "2026-12-06" },
       ])),
@@ -104,6 +130,7 @@ it("keeps three scores in the row and lists all measured categories in the toolt
     },
   });
   expect(option).toHaveTextContent("Reasoning0.0Writing1.0Coding2.0");
+  expect(option).not.toHaveTextContent("*");
   expect(screen.queryByText("Mathematics")).toBeNull();
   fireEvent.click(info);
   const tip = screen.getByRole("tooltip");
@@ -115,7 +142,7 @@ it("keeps three scores in the row and lists all measured categories in the toolt
   expect(card.getAllByRole("definition").map((item) => item.textContent)).toEqual([
     "0.0", "1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0", "8.0", "9.0",
   ]);
-  expect(tip).not.toHaveTextContent(/2026|Tested|Samples|First update|1\.25|Lengthy benchmark|Tasks vary/u);
+  expect(tip).not.toHaveTextContent(/\*|2026|Tested|Samples|First update|1\.25|Lengthy benchmark|Tasks vary/u);
   expect(onChoose).not.toHaveBeenCalled();
   fireEvent.keyDown(info, { key: "Escape" });
   expect(screen.queryByRole("tooltip")).toBeNull();
@@ -124,11 +151,12 @@ it("keeps three scores in the row and lists all measured categories in the toolt
 });
 
 it("keeps zero scores and skips missing categories without repeating the location", () => {
-  const { info } = setup({
+  const { info, option } = setup({
     ...workflow,
     blurb: "Private local processing",
     scorecard: { location: "local", scores: { vision: { score: 0, samples: 1, as_of: "2026-12-06" } } },
   });
+  expect(option).not.toHaveTextContent("*");
   fireEvent.click(info);
   expect(screen.getByRole("tooltip")).toHaveTextContent(/^Private local processingVision0\.0$/u);
 });

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -83,19 +84,78 @@ def test_shipped_registry_is_valid_and_contains_real_evidence_for_all_three_colu
     assert entries.keys() == _registry().keys()
     for key, entry in entries.items():
         validated = _Evidence.model_validate(entry)
-        digest, scores, speed = _registry()[key]
-        assert (digest, scores, speed) == (validated.digest, validated.ratings(), validated.speed)
-        if digest:
+        card = _registry()[key]
+        assert card.digest == validated.digest
+        assert card.scores == validated.ratings()
+        assert card.speed == validated.speed
+        assert card.primary_benchmark == validated.primary_benchmark
+        if card.digest:
             assert key.startswith("direct/")
             source = next(row.source for row in validated.observations if "onbox-answers" in row.source)
-            assert digest in (EVALS / "results" / source).read_text()
+            assert card.digest in (EVALS / "results" / source).read_text()
     for key in ("auto", "fast", "deep", "direct/kimi-k3.1-pro:cloud", "direct/qwen4:latest",
                 "direct/glm-5.4:cloud", "direct/deepseek-v4.1-flash:1214-cloud", "direct/ergo:cloud"):
-        assert {"reasoning", "writing", "coding"} <= _registry()[key][1].keys()
+        assert {"reasoning", "writing", "coding"} <= _registry()[key].scores.keys()
+
+
+def test_flash_replies_cover_the_same_eight_prompts_as_glm_54():
+    name = "2026-12-17-glm-flash-picker.json"
+    report = json.loads((EVALS / "results" / name).read_text())
+    prompts = json.loads((EVALS / "cases" / "eval_prompts_cloud_models.json").read_text())
+    hashes = {item["name"]: sha256(item["prompt"].encode()).hexdigest() for item in prompts}
+    entries = json.loads((EVALS / "model-scorecards.json").read_text())
+    flash = entries["direct/glm-5.3-flash:cloud"]["observations"]
+    newer = entries["direct/glm-5.4:cloud"]["observations"]
+    cases = {row["case"] for row in newer if row["samples"] == 3}
+    assert len(cases) == 8
+    assert cases == {row["case"] for row in flash if row["source"] == name and row["samples"] == 3}
+    assert report["model"] == "glm-5.3-flash:cloud"
+    replies = report["responses"]
+    assert len(replies) == 24
+    assert {(r["case"], r["repeat"]) for r in replies} == {(c, i) for c in cases for i in range(1, 4)}
+    for reply in replies:
+        assert reply["prompt_sha256"] == hashes[reply["case"]]
+        assert reply["finish_reason"] == "stop" and reply["answer"].strip()
+        if reply["case"].startswith("code-"):
+            assert reply["original_python_check"]
+            assert reply["extra_python_check"] == (reply["case"] == "code-hard-tokenizer" and reply["repeat"] == 2)
+
+
+def test_primary_scores_compare_matching_prompts_and_ignore_unshared_challenges():
+    for tag, expected in (("glm-5.3-flash", (9.2, 9.4, 8.6)), ("glm-5.4", (9.4, 10, 9.2))):
+        card = _registry()[f"direct/{tag}:cloud"]
+        assert card.primary_benchmark == "standard"
+        primary = [card.scores[k] for k in ("reasoning", "writing", "coding")]
+        assert tuple(r.score for r in primary) == expected
+        assert [r.samples for r in primary] == [9, 3, 6]
+
+    entry = json.loads((EVALS / "model-scorecards.json").read_text())["direct/glm-5.4:cloud"]
+    original = _Evidence.model_validate(entry).ratings()
+    extra = _row("additional", [0, 6])
+    extra["points"]["research"] = [0, 6]
+    entry["observations"].append(extra)
+    revised = _Evidence.model_validate(entry)
+    assert revised.primary_benchmark == "standard"
+    assert revised.ratings()["coding"] == original["coding"]
+    assert revised.ratings()["research"].score < original["research"].score
+
+
+def test_primary_benchmark_distinguishes_partial_and_unrated_results():
+    assert _registry()["cloud"].primary_benchmark == "paired"
+    assert _registry()["direct/qwen3-vl:32b"].primary_benchmark is None
+    entry = json.loads((EVALS / "model-scorecards.json").read_text())["direct/glm-5.4:cloud"]
+    rows = entry["observations"]
+    rewrite = next(row for row in rows if row["case"] == "writing-eli5-rewrite")
+    rewrite["samples"] = 1
+    assert _Evidence.model_validate(entry).primary_benchmark == "other"
+    rewrite.update(samples=3, points={"writing": [6, 6]})
+    assert _Evidence.model_validate(entry).primary_benchmark == "other"
+    rows.remove(rewrite)
+    assert _Evidence.model_validate(entry).primary_benchmark == "other"
 
 
 async def test_replaced_tag_loses_scores_and_latency_without_leaking_inventory_identifiers():
-    digest = _registry()["direct/qwen4:latest"][0]
+    digest = _registry()["direct/qwen4:latest"].digest
     ollama = SimpleNamespace(tags=AsyncMock(return_value=[
         {"name": "qwen4:latest", "modified_at": "2026-12-17T12:30:00Z", "digest": "sha256:" + digest},
         {"name": "qwen4:latest", "modified_at": "2026-12-17T12:00:00Z", "digest": "a" * 64},
@@ -104,6 +164,7 @@ async def test_replaced_tag_loses_scores_and_latency_without_leaking_inventory_i
     model, = [model for model in inventory.models if model.kind == "direct"]
     published = model_response(replace(model, label="My Qwen"))
     assert published.scorecard.scores and published.scorecard.speed
+    assert published.scorecard.primary_benchmark == "standard"
     assert digest not in published.model_dump_json()
     replaced = replace(model, digest="f" * 64)
     assert model_scorecard(replaced).model_dump() == {"location": "local", "scores": {}, "speed": None}
@@ -118,10 +179,11 @@ def test_advice_respects_access_and_matches_what_the_picker_says():
     disabled = replace(qwen, id="direct/hidden:latest", enabled=False)
     assert private.protocol_model == models["local"].protocol_model
     assert model_scorecard(private).location == "local"
-    assert model_scorecard(private).scores == _registry().get("private", (None, {}))[1]
+    assert model_scorecard(private).scores == (_registry()["private"].scores if "private" in _registry() else {})
     advice = model_advice_message("Compare writing scores", [qwen, private, disabled])["content"]
     choices = json.loads(advice.split("Selectable choices (relevant subset): ")[1].split("\n")[0])
     assert [item["id"] for item in choices] == ["private", qwen.id]
+    assert choices[1]["primary_benchmark"] == "standard"
     rating = model_response(qwen).scorecard.scores["writing"]
     assert choices[1]["ratings"]["writing"] == [rating.score, rating.samples]
 

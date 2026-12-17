@@ -170,11 +170,12 @@ def model_advice_message(query: str, catalog: Sequence[ServedModel]) -> dict[str
     for model in sorted((m for m in catalog if m.enabled), key=lambda item: (
         item.kind != "workflow", -len(terms.intersection(_terms(f"{item.id} {item.label}"))),
     ))[:24]:
-        scores = model_scorecard(model).scores
+        card = model_scorecard(model)
         choice = json.dumps({
             "id": model.id, "label": model.label[:100], "kind": model.kind,
             "description": model.description[:180] if model.kind == "workflow" else "",
-            "ratings": {key: [value.score, value.samples] for key, value in scores.items()},
+            "primary_benchmark": card.primary_benchmark,
+            "ratings": {key: [value.score, value.samples] for key, value in card.scores.items()},
         }, ensure_ascii=False)
         remaining -= len(choice) + 2
         if remaining < 0:
@@ -187,8 +188,10 @@ def model_advice_message(query: str, catalog: Sequence[ServedModel]) -> dict[str
         "Name the Language model field report and relevant test or date "
         "when citing measurements. Explain material evidence gaps. An automated pass count is not a "
         "general quality or accuracy guarantee. Recommend a selectable workflow or direct model only if "
-        "listed for this account. Picker ratings are [score out of 10, samples reviewed]. Cases vary "
-        "and may repeat. Omitted categories are unrated. "
+        "listed for this account. Picker ratings are [score out of 10, samples reviewed]. Compare "
+        "reasoning, writing and coding only on matching primary_benchmark sets. Standard uses six "
+        "prompts repeated three times, paired uses just two tasks, and other results are not comparable. "
+        "Secondary categories vary. Omitted categories are unrated. "
         "Distinguish a workflow from a concrete model, and historical benchmarks "
         "from present choices. Do not imply that a model has been selected or that a new evaluation ran.\n\n"
         f"Selectable choices (relevant subset): [{', '.join(choices)}]\n\n"

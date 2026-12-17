@@ -16,6 +16,7 @@ export type ModelCategory = "reasoning" | "writing" | "coding" | "mathematics" |
 export interface ModelScorecard {
   scores: Partial<Record<ModelCategory, { score: number; samples: number; as_of: string }>>;
   location: "local" | "cloud" | "mixed" | "adaptive";
+  primary_benchmark?: "standard" | "paired" | "other";
   speed?: {
     first_text_seconds: number;
     total_seconds: number;

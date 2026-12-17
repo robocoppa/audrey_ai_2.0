@@ -490,6 +490,7 @@ test("hides direct models from basic users even if the catalog contains one", as
 async function expectCompactModelTooltip(preview: Locator) {
   await expect(preview).toContainText("Local");
   await expect(preview).toContainText("Writing runnable code");
+  await expect(preview).toContainText("* Main scores use different tests");
   await expect(preview.locator("dt")).toHaveText(["Reasoning", "Writing", "Coding", "Mathematics"]);
   await expect(preview.locator("dd")).toHaveText(["9.2", "0.0", "10.0", "9.5"]);
   await expect(preview).not.toContainText("Strong local structured answers");
@@ -527,6 +528,8 @@ test("shows model details on hover or keyboard focus without changing selection"
   const preview = picker.getByRole("tooltip");
   await expect(picker).toContainText("Scores out of 10");
   await expect(picker.locator(".model-choice-heading").first().locator("span")).toHaveText(["Reasoning", "Writing", "Coding"]);
+  await expect(choice.locator("strong")).toHaveText("qwen3.8:latest*");
+  await expect(choice).toHaveAccessibleDescription(/Main scores use different tests/u);
   await expect(choice.locator(".model-choice-score b")).toHaveText(["9.2", "0.0", "10.0"]);
   await expect(picker).not.toContainText("Mathematics");
   await expect(picker).not.toContainText("Writing runnable code");
@@ -568,6 +571,7 @@ test.describe("touch model scores", () => {
     const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
     await trigger.tap();
     const info = page.getByRole("button", { name: "Scores for qwen3.8:latest" });
+    await expect(page.getByRole("button", { name: "qwen3.8:latest", exact: true }).getByText("*", { exact: true })).toBeVisible();
     await info.tap();
     const preview = page.getByRole("tooltip");
     await expectInViewport(page, preview);
@@ -5007,6 +5011,7 @@ function browserModels() {
       strengths: "Strong local structured answers in Audrey's benchmarks.",
       scorecard: {
         location: "local",
+        primary_benchmark: "other",
         scores: {
           reasoning: { score: 9.2, samples: 16, as_of: "2026-12-06" },
           writing: { score: 0, samples: 20, as_of: "2026-12-06" },

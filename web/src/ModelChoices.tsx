@@ -73,18 +73,28 @@ function capabilities(model: AudreyModel) {
   return [LOCATIONS[location], ...supported].filter(Boolean).join(" · ");
 }
 
-function describeChoice(model: AudreyModel) {
+function benchmarkNote(model: AudreyModel) {
+  switch (model.scorecard?.primary_benchmark) {
+    case "paired": return "Main scores use two tasks";
+    case "other": return "Main scores use different tests";
+    default: return "";
+  }
+}
+
+function describeChoice(model: AudreyModel, note: string) {
   const scores = PRIMARY.map((key) => {
     const value = formatScore(model, key);
     return `${CATEGORIES[key]} ${value === "—" ? "unrated" : `${value} out of 10`}`;
   });
-  return [scores.join(", ") + ".", model.strengths?.trim() || model.description, capabilities(model)].join(" ");
+  return [scores.join(", ") + ".", note && note + ".", model.strengths?.trim() || model.description, capabilities(model)]
+    .filter(Boolean).join(" ");
 }
 
 function ModelRatings({ model }: { model: AudreyModel }) {
   const location = LOCATIONS[model.scorecard?.location ?? model.presentation];
   const summary = model.blurb?.trim() || capabilities(model) || modelName(model);
   const ratings = SCORE_CATEGORIES.filter((key) => model.scorecard?.scores[key]);
+  const note = benchmarkNote(model);
   return <>
     <div className="model-score-summary">
       {location && !summary.toLowerCase().includes(location.toLowerCase()) && <span>{location} · </span>}
@@ -98,6 +108,7 @@ function ModelRatings({ model }: { model: AudreyModel }) {
         </div>)}
       </dl>
     )}
+    {note && <div className="model-score-note"><span aria-hidden="true">* </span>{note}</div>}
   </>;
 }
 
@@ -222,6 +233,7 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
         <div className="composer-choice-options">
           {items.map((item) => {
             const name = modelName(item);
+            const note = benchmarkNote(item);
             const expanded = preview?.modelId === item.id;
             return <div key={item.id} className="model-choice"
               onPointerEnter={(event) => {
@@ -241,12 +253,12 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
               <button
                 type="button"
                 aria-label={name}
-                aria-description={describeChoice(item)}
+                aria-description={describeChoice(item, note)}
                 aria-pressed={item.id === selectedId}
                 onClick={() => onChoose(item.id)}
               >
                 <ModelPortrait model={item} thumbnail />
-                <strong>{name}</strong>
+                <strong>{name}{note && <span className="model-score-mark" aria-hidden="true">*</span>}</strong>
                 {PRIMARY.map((key) => <span className="model-choice-score" key={key}>
                   <span>{CATEGORIES[key]}</span>
                   <b>{formatScore(item, key)}</b>

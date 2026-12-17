@@ -104,8 +104,17 @@
     ]
   },
   "direct/glm-5.3-flash:cloud": {
-    "speed": {"first_text_seconds": 22.95, "total_seconds": 23.8, "as_of": "2026-12-17"},
+    "speed": {"first_text_seconds": 3.46, "total_seconds": 4.0, "as_of": "2026-12-17"},
     "observations": [
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "writing-eli5-rewrite", "samples": 3, "points": {"writing": [17, 18]}, "note": "All three explained energy storage, water splitting and sugar production. The first used technical terms including photoautotrophs for a ten-year-old reader."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "code-hard-tokenizer", "samples": 3, "points": {"coding": [16, 18]}, "note": "All passed the original Python checks. The first and third also skipped tabs and newlines where only literal spaces were allowed."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "code-word-frequency", "samples": 3, "points": {"coding": [15, 18]}, "note": "Counted and sorted correctly. All three stripped only ASCII punctuation and missed Unicode quotation marks."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "ground-fact-absent", "samples": 3, "points": {"research": [18, 18], "reasoning": [12, 12]}, "note": "All three identified the missing p99 and explained why the medians could not establish it."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "ground-fact-present", "samples": 3, "points": {"research": [18, 18]}, "note": "Every reply extracted the cold-start median and ended with the requested line."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "synth-conflicting-drafts", "samples": 3, "points": {"research": [13, 18], "reasoning": [9, 12]}, "note": "All kept both timings and suggested matched reruns. The first supplied an unsupported deadline and staging assumptions, the second claimed internal consistency, and the third assumed matching builds and overstated the cause."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 18, "points": {"instructions": [18, 18]}, "note": "All requested final lines, single code blocks and rewrite-only formats were present. Accuracy is assessed separately."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [6, 6]}, "note": "All three aligned decimal places with trailing zeros and selected 9.9."},
+      {"source": "2026-12-17-glm-flash-picker.json", "case": "reasoning-markup-discount", "samples": 3, "points": {"mathematics": [6, 6], "reasoning": [6, 6]}, "note": "Every reply applied the markup first to get $92, then discounted that amount to $82.80."},
       {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-dispatch", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Correct order, pricing and boundary examples. The requested Fix heading was omitted."},
       {"source": "2026-12-17-model-picker-answers.json", "case": "scorecard-handoff", "samples": 1, "points": {"reasoning": [6, 6], "writing": [6, 6], "coding": [6, 6], "mathematics": [6, 6], "instructions": [5, 6]}, "note": "Accurate decision, update and three valid assertions. The update exceeded the 35-word limit."}
     ]

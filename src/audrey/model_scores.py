@@ -8,7 +8,7 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 from statistics import fmean
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -19,8 +19,18 @@ Category = Literal[
     "research", "instructions", "agentic", "vision", "context",
 ]
 Location = Literal["local", "cloud", "mixed", "adaptive"]
+PrimaryBenchmark = Literal["standard", "paired", "other"]
 _LOG = logging.getLogger(__name__)
 _REGISTRY = "model-scorecards.json"
+
+# Fixed prompt mix and possible points across three replies per prompt.
+# Keep these independent of model identity, release order and earned points.
+_STANDARD: dict[Category, dict[str, int]] = {
+    "reasoning": {"ground-fact-absent": 12, "synth-conflicting-drafts": 12, "reasoning-markup-discount": 6},
+    "writing": {"writing-eli5-rewrite": 18},
+    "coding": {"code-hard-tokenizer": 18, "code-word-frequency": 18},
+}
+_PAIRED = {"scorecard-dispatch", "scorecard-handoff"}
 
 
 class Rating(BaseModel):
@@ -47,6 +57,7 @@ class ModelScorecard(BaseModel):
     scores: dict[Category, Rating]
     speed: Speed | None = None
     location: Location
+    primary_benchmark: PrimaryBenchmark | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _Observation(BaseModel):
@@ -73,17 +84,38 @@ class _Evidence(BaseModel):
     speed: Speed | None = None
     observations: list[_Observation] = Field(min_length=1)
 
+    @property
+    def primary_benchmark(self) -> PrimaryBenchmark | None:
+        coverage = {
+            (category, row.case): (row.samples, possible)
+            for row in self.observations
+            for category, (_, possible) in row.points.items() if category in _STANDARD
+        }
+        if not coverage:
+            return None
+        if all(coverage.get((category, case)) == (3, possible)
+               for category, cases in _STANDARD.items() for case, possible in cases.items()):
+            return "standard"
+        if coverage == {(category, case): (1, 6) for category in _STANDARD for case in _PAIRED}:
+            return "paired"
+        return "other"
+
     def ratings(self) -> dict[Category, Rating]:
-        # A repeated prompt contributes one mean, so it cannot drown out a
-        # different skill measured once. Always count every reviewed answer.
+        # Each included prompt contributes one mean. Sample counts and dates
+        # describe only the replies used in the displayed score.
         by_category: dict[Category, list[_Observation]] = defaultdict(list)
         for observation in self.observations:
             for category in observation.points:
                 by_category[category].append(observation)
         scores = {}
+        standard = self.primary_benchmark == "standard"
         for category, rows in by_category.items():
             if len({row.case for row in rows}) != len(rows):
                 raise ValueError("Duplicate benchmark case for a category")
+            # Additional reviews still inform the field report and secondary
+            # categories, but must not change the shared comparison.
+            if standard and category in _STANDARD:
+                rows = [row for row in rows if row.case in _STANDARD[category]]
             fractions = [row.points[category][0] / row.points[category][1] for row in rows]
             scores[category] = Rating(
                 score=round(10 * fmean(fractions), 1),
@@ -93,8 +125,15 @@ class _Evidence(BaseModel):
         return scores
 
 
+class _Published(NamedTuple):
+    digest: str | None
+    scores: dict[Category, Rating]
+    speed: Speed | None
+    primary_benchmark: PrimaryBenchmark | None
+
+
 @lru_cache(maxsize=1)
-def _registry() -> dict[str, tuple[str | None, dict[Category, Rating], Speed | None]]:
+def _registry() -> dict[str, _Published]:
     package = Path(__file__).resolve()
     bundled = package.with_name(_REGISTRY)
     path = bundled if bundled.is_file() else package.parents[2] / "evals" / _REGISTRY
@@ -109,7 +148,7 @@ def _registry() -> dict[str, tuple[str | None, dict[Category, Rating], Speed | N
     for key, item in raw.items():
         try:
             entry = _Evidence.model_validate(item)
-            result[key] = entry.digest, entry.ratings(), entry.speed
+            result[key] = _Published(entry.digest, entry.ratings(), entry.speed, entry.primary_benchmark)
         except ValueError:
             _LOG.warning("Ignoring invalid scorecard for %s", key)
     return result
@@ -120,7 +159,7 @@ def model_version_changed(model: ServedModel) -> bool:
     if model.kind != "direct" or not model.digest:
         return False
     evidence = _registry().get(f"direct/{model.concrete_model}")
-    return bool(evidence and evidence[0] and model.digest.removeprefix("sha256:") != evidence[0])
+    return bool(evidence and evidence.digest and model.digest.removeprefix("sha256:") != evidence.digest)
 
 
 def model_scorecard(model: ServedModel) -> ModelScorecard:
@@ -135,7 +174,8 @@ def model_scorecard(model: ServedModel) -> ModelScorecard:
     else:
         key = f"direct/{model.concrete_model}"
         location = "cloud" if model.presentation == "cloud" else "local"
-    _, scores, speed = _registry().get(key, (None, {}, None))
-    if model_version_changed(model):
+    entry = _registry().get(key)
+    if entry is None or model_version_changed(model):
         return ModelScorecard(location=location, scores={})
-    return ModelScorecard(location=location, scores=scores, speed=speed)
+    return ModelScorecard(location=location, scores=entry.scores, speed=entry.speed,
+                          primary_benchmark=entry.primary_benchmark)

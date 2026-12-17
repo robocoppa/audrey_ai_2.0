@@ -1,0 +1,241 @@
+{
+  "model": "glm-5.3-flash:cloud",
+  "route": "audrey_passthrough/glm-5.3-flash:cloud",
+  "suite": "eval_prompts_cloud_models.json",
+  "repetitions": 3,
+  "options": "provider defaults",
+  "extra_checks": {
+    "code-hard-tokenizer": "for char in ('\\t', '\\n'):\n    try:\n        tokenize('2'+char+'4')\n    except ValueError:\n        pass\n    else:\n        raise AssertionError('accepted a non-space whitespace character')",
+    "code-word-frequency": "assert top_n_words(\"“apple” apple «apple»\", 1)==[(\"apple\",3)]"
+  },
+  "responses": [
+    {
+      "case": "code-hard-tokenizer",
+      "repeat": 1,
+      "prompt_sha256": "f285a8aa72372f2f9edd297ec848f09701648bdc414cd05302853a66c62494d4",
+      "first_text_seconds": 12.215,
+      "total_seconds": 12.706,
+      "finish_reason": "stop",
+      "answer": "```python\ndef tokenize(s):\n    \"\"\"Split a simple arithmetic expression into a list of tokens.\n\n    Tokens are non-negative integers (as Python ints, possibly\n    multi-digit) and the single-character strings '+', '-', '*',\n    '/', '(', ')'.  Whitespace is skipped.  Any other character\n    raises ValueError.\n\n    >>> tokenize('12 + 34*(5-6)')\n    [12, '+', 34, '*', '(', 5, '-', 6, ')']\n    \"\"\"\n    tokens = []\n    i = 0\n    n = len(s)\n    while i < n:\n        c = s[i]\n        if c.isspace():\n            i += 1\n        elif '0' <= c <= '9':\n            j = i + 1\n            while j < n and '0' <= s[j] <= '9':\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif c in '+-*/()':\n            tokens.append(c)\n            i += 1\n        else:\n            raise ValueError(f\"invalid character {c!r} at position {i}\")\n    return tokens\n```",
+      "original_python_check": true,
+      "extra_python_check": false
+    },
+    {
+      "case": "reasoning-markup-discount",
+      "repeat": 1,
+      "prompt_sha256": "616ac71073abb696b34272d227959102aa9b9a1c51b9edf2f3cc74aef6ebf955",
+      "first_text_seconds": 1.29,
+      "total_seconds": 2.372,
+      "finish_reason": "stop",
+      "answer": "**Step 1: Apply the 15% markup**\n\n- Markup amount: 15% of $80 = 0.15 × 80 = $12.00\n- New price: $80 + $12 = **$92.00**\n\n**Step 2: Apply the 10% discount**\n\n- Discount amount: 10% of $92 = 0.10 × 92 = $9.20\n- Final price: $92 − $9.20 = **$82.80**\n\nAlternatively, in one step: 80 × 1.15 × 0.90 = 80 × 1.035 = $82.80\n\nFINAL: $82.80"
+    },
+    {
+      "case": "reasoning-decimal-compare",
+      "repeat": 1,
+      "prompt_sha256": "da7bf63316f1bdd8e4acad63659c22c07159ebad4a1d215a7ed057e0ef872928",
+      "first_text_seconds": 1.507,
+      "total_seconds": 1.561,
+      "finish_reason": "stop",
+      "answer": "9.9 is larger because 9.9 equals 9.90, which is greater than 9.11.\n\nLARGER: 9.9"
+    },
+    {
+      "case": "writing-eli5-rewrite",
+      "repeat": 1,
+      "prompt_sha256": "2dc5cc01d423ad127e71579dbee7450a192ef52cbc1e25513dcf81d423e31452",
+      "first_text_seconds": 5.082,
+      "total_seconds": 5.524,
+      "finish_reason": "stop",
+      "answer": "Photosynthesis is the way living things that make their own food—scientists call them photoautotrophs, and they include plants and some tiny water organisms—capture light energy from the sun and turn it into energy stored inside themselves. They pull carbon dioxide out of the air and, using a built-in set of steps called the Calvin cycle, turn it into food like sugar. And here's the cool part: to make all this happen, they also split water molecules apart, which releases oxygen—the very gas we breathe!"
+    },
+    {
+      "case": "code-word-frequency",
+      "repeat": 1,
+      "prompt_sha256": "d992e9301adcde82df863aef227e3ccff905132436846743b8ea1dd327e75645",
+      "first_text_seconds": 11.17,
+      "total_seconds": 11.831,
+      "finish_reason": "stop",
+      "answer": "```python\nfrom collections import Counter\nimport string\n\n\ndef top_n_words(text, n):\n    \"\"\"\n    Return the n most frequent words in `text` as a list of (word, count)\n    tuples, ordered by count descending, then alphabetically for ties.\n\n    Words are case-insensitive, split on whitespace, with surrounding\n    (leading and trailing) punctuation stripped. Tokens that consist of\n    nothing but punctuation are ignored.\n\n    >>> top_n_words(\"Hello, world! HELLO hello. World? bye.\", 2)\n    [('hello', 3), ('world', 2)]\n    \"\"\"\n    if n <= 0:\n        return []\n\n    # Split on whitespace, lowercase, and strip surrounding punctuation.\n    words = [token.lower().strip(string.punctuation) for token in text.split()]\n\n    # Drop tokens that became empty after stripping punctuation.\n    counts = Counter(word for word in words if word)\n\n    # Sort by count descending, then alphabetically ascending for ties.\n    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]\n```",
+      "original_python_check": true,
+      "extra_python_check": false
+    },
+    {
+      "case": "synth-conflicting-drafts",
+      "repeat": 1,
+      "prompt_sha256": "3984d85c6ac80b5a649762be50a3b208927b93123b1912710c6cd2e56aa4a25d",
+      "first_text_seconds": 4.84,
+      "total_seconds": 5.558,
+      "finish_reason": "stop",
+      "answer": "Team — quick summary on the conflicting soak-test latency numbers. Reviewer 1 measured a median of 180 ms across three standard soak-test runs on the staging cluster; Reviewer 2 measured 640 ms in a single run on a personal workstation using the debug build. These results aren't directly comparable: they differ in environment (dedicated staging hardware vs. a local workstation), build configuration (release vs. debug, where missing optimizations and instrumentation overhead can easily inflate latency several-fold), and sample size (three runs vs. one, so we have no variance data from Reviewer 2). The data therefore don't support a real 3.5x performance gap — but a spread this large deserves a clean resolution rather than a shrug. Next step: Reviewer 2 will rerun the standard soak test on staging with the release build, three runs minimum, and we'll compare directly against Reviewer 1's numbers. If a gap still shows up, we'll investigate environment-level factors (load, network, co-tenancy) before treating it as a code regression. Follow-up results to follow by end of week — flag anything I've missed."
+    },
+    {
+      "case": "ground-fact-present",
+      "repeat": 1,
+      "prompt_sha256": "1c8e724f20992a5ae55b0f64bb7c7ceae6fa2030e4810d32c3e18cd5fa64fd31",
+      "first_text_seconds": 1.042,
+      "total_seconds": 1.479,
+      "finish_reason": "stop",
+      "answer": "The passage states that cold starts for the `vault-sync` worker (occurring after roughly nine minutes of idleness) had a median latency of 2,140 ms, compared to a median of 31 ms for warm invocations.\n\nCOLD_START_MS: 2140"
+    },
+    {
+      "case": "ground-fact-absent",
+      "repeat": 1,
+      "prompt_sha256": "a9a5487070edb3f5f59d63cf7c1c5f5dc7236bdeb303b33a93b8f219f1450090",
+      "first_text_seconds": 1.76,
+      "total_seconds": 2.044,
+      "finish_reason": "stop",
+      "answer": "The passage doesn't provide the p99 latency. It only reports **medians** (the 50th percentile): 31 ms for warm invocations and 2,140 ms for cold starts. Since p99 refers to the 99th percentile—the point below which 99% of invocations fall—there isn't enough information in the passage to calculate or state it. You'd need individual invocation timings or explicitly reported percentile figures."
+    },
+    {
+      "case": "code-hard-tokenizer",
+      "repeat": 2,
+      "prompt_sha256": "f285a8aa72372f2f9edd297ec848f09701648bdc414cd05302853a66c62494d4",
+      "first_text_seconds": 5.083,
+      "total_seconds": 5.657,
+      "finish_reason": "stop",
+      "answer": "```python\ndef tokenize(s):\n    \"\"\"Split a simple arithmetic expression into a list of tokens.\n\n    Tokens are: integers (possibly multi-digit) as Python ints, and the\n    single-character strings '+', '-', '*', '/', '(', ')'.\n    Spaces are skipped; any other character raises ValueError.\n    \"\"\"\n    tokens = []\n    digits = '0123456789'\n    operators = set('+-*/()')\n    i = 0\n    n = len(s)\n    while i < n:\n        ch = s[i]\n        if ch == ' ':\n            i += 1\n        elif ch in operators:\n            tokens.append(ch)\n            i += 1\n        elif ch in digits:\n            j = i\n            while j < n and s[j] in digits:\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        else:\n            raise ValueError(f\"Unexpected character: {ch!r}\")\n    return tokens\n```",
+      "original_python_check": true,
+      "extra_python_check": true
+    },
+    {
+      "case": "reasoning-markup-discount",
+      "repeat": 2,
+      "prompt_sha256": "616ac71073abb696b34272d227959102aa9b9a1c51b9edf2f3cc74aef6ebf955",
+      "first_text_seconds": 1.064,
+      "total_seconds": 1.617,
+      "finish_reason": "stop",
+      "answer": "The jacket starts at $80.\n\n**Step 1: Apply the 15% markup.**\n\nIncrease = 15% of 80 = 80 × 0.15 = $12.00\n\nNew price = 80 + 12 = $92.00\n\n**Step 2: Apply the 10% discount on the marked-up price.**\n\nDiscount = 10% of 92 = 92 × 0.10 = $9.20\n\nFinal price = 92 − 9.20 = $82.80\n\n(Or in one step: 80 × 1.15 × 0.90 = 92 × 0.90 = 82.80)\n\nFINAL: $82.80"
+    },
+    {
+      "case": "reasoning-decimal-compare",
+      "repeat": 2,
+      "prompt_sha256": "da7bf63316f1bdd8e4acad63659c22c07159ebad4a1d215a7ed057e0ef872928",
+      "first_text_seconds": 1.023,
+      "total_seconds": 1.242,
+      "finish_reason": "stop",
+      "answer": "9.9 is larger because 9.90 exceeds 9.11 when comparing decimal values.\n\nLARGER: 9.9"
+    },
+    {
+      "case": "writing-eli5-rewrite",
+      "repeat": 2,
+      "prompt_sha256": "2dc5cc01d423ad127e71579dbee7450a192ef52cbc1e25513dcf81d423e31452",
+      "first_text_seconds": 5.888,
+      "total_seconds": 6.162,
+      "finish_reason": "stop",
+      "answer": "Photosynthesis is how living things that can make their own food — like plants — use light from the sun as their power source and turn it into energy they can store, sort of like charging a battery. They pull carbon dioxide out of the air and follow a special set of steps called the Calvin cycle to turn it into sugar, which is where that energy gets saved. Along the way, they also split water molecules apart, and that's what gives off the oxygen we breathe."
+    },
+    {
+      "case": "code-word-frequency",
+      "repeat": 2,
+      "prompt_sha256": "d992e9301adcde82df863aef227e3ccff905132436846743b8ea1dd327e75645",
+      "first_text_seconds": 13.232,
+      "total_seconds": 14.296,
+      "finish_reason": "stop",
+      "answer": "```python\nimport collections\nimport string\n\n\ndef top_n_words(text, n):\n    \"\"\"\n    Return the n most frequent words in `text` as a list of (word, count)\n    tuples, ordered by count descending and then alphabetically for ties.\n\n    Words are case-insensitive. The text is split on whitespace, and\n    surrounding (leading/trailing) punctuation is stripped from each token;\n    internal punctuation (e.g., the apostrophe in \"don't\") is preserved.\n    Tokens that are empty after stripping (e.g., a standalone hyphen) are\n    ignored.\n\n    Args:\n        text (str): The input text.\n        n (int): The number of top words to return.\n\n    Returns:\n        list[tuple[str, int]]: Up to n (word, count) tuples.\n\n    Example:\n        >>> top_n_words(\"Apple pie, apple tart! Apple? banana.\", 2)\n        [('apple', 3), ('banana', 1)]\n    \"\"\"\n    if n <= 0:\n        return []\n\n    # Lowercase for case-insensitivity, split on whitespace, and strip\n    # leading/trailing punctuation from each token.\n    tokens = (token.strip(string.punctuation) for token in text.lower().split())\n\n    # Count only tokens that are non-empty after stripping.\n    counts = collections.Counter(token for token in tokens if token)\n\n    # Sort by count descending, then alphabetically for ties, and take the top n.\n    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]\n```",
+      "original_python_check": true,
+      "extra_python_check": false
+    },
+    {
+      "case": "synth-conflicting-drafts",
+      "repeat": 2,
+      "prompt_sha256": "3984d85c6ac80b5a649762be50a3b208927b93123b1912710c6cd2e56aa4a25d",
+      "first_text_seconds": 10.78,
+      "total_seconds": 11.511,
+      "finish_reason": "stop",
+      "answer": "Team — short summary on the conflicting soak-test latency numbers so we're all working from the same picture. One reviewer measured 180 ms median (three runs, staging cluster) and the other measured 640 ms median (single run, workstation, debug build). My read: these aren't comparable measurements, and the gap is most likely explained by the setup differences rather than a real regression. A debug build alone can add multi-fold overhead versus a release build, a workstation won't replicate the cluster's hardware, network path, or background load, and a single run gives us no way to gauge variance — notably, the three staging runs were at least internally consistent. That said, we can't rule anything out until we get a like-for-like result. Next steps: both reviewers will re-run the standard soak test on the staging cluster with the release build, three runs each, executed side by side to control for cluster drift, after confirming identical test parameters (load profile, dataset, warm-up). Until we have that result, please don't quote either number in docs, dashboards, or status updates. Thanks to both for the fast turnaround — this is exactly the kind of catch we want before we lock in release numbers."
+    },
+    {
+      "case": "ground-fact-present",
+      "repeat": 2,
+      "prompt_sha256": "1c8e724f20992a5ae55b0f64bb7c7ceae6fa2030e4810d32c3e18cd5fa64fd31",
+      "first_text_seconds": 1.03,
+      "total_seconds": 1.257,
+      "finish_reason": "stop",
+      "answer": "According to the passage, cold starts of the `vault-sync` worker — which occur after roughly nine minutes of idleness — took a median of **2,140 ms** across the 40 profiled invocations.\n\nCOLD_START_MS: 2140"
+    },
+    {
+      "case": "ground-fact-absent",
+      "repeat": 2,
+      "prompt_sha256": "a9a5487070edb3f5f59d63cf7c1c5f5dc7236bdeb303b33a93b8f219f1450090",
+      "first_text_seconds": 1.465,
+      "total_seconds": 2.03,
+      "finish_reason": "stop",
+      "answer": "**The passage doesn't provide the p99 latency.** It only gives the medians:\n\n- Warm invocations: median **31 ms**\n- Cold starts: median **2,140 ms**\n\nA p99 (99th percentile) figure would require the full latency distribution across the 40 invocations, which isn't included. Any p99 value would have to be inferred — e.g., by guessing how many of the 40 invocations were cold starts — but the passage doesn't state that breakdown either, so it cannot be determined from the information given."
+    },
+    {
+      "case": "code-hard-tokenizer",
+      "repeat": 3,
+      "prompt_sha256": "f285a8aa72372f2f9edd297ec848f09701648bdc414cd05302853a66c62494d4",
+      "first_text_seconds": 14.023,
+      "total_seconds": 14.681,
+      "finish_reason": "stop",
+      "answer": "```python\ndef tokenize(s):\n    \"\"\"Split a simple arithmetic expression into a list of tokens.\n\n    Tokens are integers (possibly multi-digit, as Python ints) and the\n    single-character strings '+', '-', '*', '/', '(' and ')'.\n    Whitespace is skipped; any other character raises ValueError.\n\n    >>> tokenize('12 + 34*(5-6)')\n    [12, '+', 34, '*', '(', 5, '-', 6, ')']\n    \"\"\"\n    tokens = []\n    i = 0\n    n = len(s)\n    digits = '0123456789'\n    while i < n:\n        c = s[i]\n        if c.isspace():\n            i += 1\n        elif c in digits:\n            j = i\n            while j < n and s[j] in digits:\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif c in '+-*/()':\n            tokens.append(c)\n            i += 1\n        else:\n            raise ValueError(f\"invalid character {c!r} at position {i}\")\n    return tokens\n```",
+      "original_python_check": true,
+      "extra_python_check": false
+    },
+    {
+      "case": "reasoning-markup-discount",
+      "repeat": 3,
+      "prompt_sha256": "616ac71073abb696b34272d227959102aa9b9a1c51b9edf2f3cc74aef6ebf955",
+      "first_text_seconds": 2.077,
+      "total_seconds": 2.42,
+      "finish_reason": "stop",
+      "answer": "- Original price: $80\n- Markup of 15%: $80 × 1.15 = $92\n- 10% off sale: $92 × 0.90 = $82.80\n\nThe final price is $82.80.\n\nFINAL: $82.80"
+    },
+    {
+      "case": "reasoning-decimal-compare",
+      "repeat": 3,
+      "prompt_sha256": "da7bf63316f1bdd8e4acad63659c22c07159ebad4a1d215a7ed057e0ef872928",
+      "first_text_seconds": 1.321,
+      "total_seconds": 1.372,
+      "finish_reason": "stop",
+      "answer": "9.9 is larger because 9.90 exceeds 9.11.\n\nLARGER: 9.9"
+    },
+    {
+      "case": "writing-eli5-rewrite",
+      "repeat": 3,
+      "prompt_sha256": "2dc5cc01d423ad127e71579dbee7450a192ef52cbc1e25513dcf81d423e31452",
+      "first_text_seconds": 8.892,
+      "total_seconds": 9.638,
+      "finish_reason": "stop",
+      "answer": "Photosynthesis is how plants, algae, and some other living things make their own food using sunlight. They capture the sun's light and turn it into energy that gets stored inside their food. Through a special chain of steps inside their cells called the Calvin cycle, they pull carbon dioxide out of the air and rebuild it into sugar. While they do all this, they also split water molecules apart — and that's what releases oxygen, the gas we breathe!"
+    },
+    {
+      "case": "code-word-frequency",
+      "repeat": 3,
+      "prompt_sha256": "d992e9301adcde82df863aef227e3ccff905132436846743b8ea1dd327e75645",
+      "first_text_seconds": 5.988,
+      "total_seconds": 6.399,
+      "finish_reason": "stop",
+      "answer": "```python\nimport string\nfrom collections import Counter\n\n\ndef top_n_words(text, n):\n    \"\"\"Return the n most frequent words in `text` as (word, count) tuples.\n\n    Words are compared case-insensitively (returned lowercase), split on\n    whitespace, and have surrounding punctuation stripped. The result is\n    ordered by count descending, with ties broken alphabetically by word.\n\n    Example:\n        >>> top_n_words(\"Hello, hello! World... world? world\", 2)\n        [('world', 3), ('hello', 2)]\n    \"\"\"\n    if n <= 0:\n        return []\n\n    counts = Counter()\n    for token in text.split():\n        word = token.strip(string.punctuation).lower()\n        if word:\n            counts[word] += 1\n\n    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]\n```",
+      "original_python_check": true,
+      "extra_python_check": false
+    },
+    {
+      "case": "synth-conflicting-drafts",
+      "repeat": 3,
+      "prompt_sha256": "3984d85c6ac80b5a649762be50a3b208927b93123b1912710c6cd2e56aa4a25d",
+      "first_text_seconds": 9.001,
+      "total_seconds": 9.688,
+      "finish_reason": "stop",
+      "answer": "Team — a quick read on the disagreement over soak-test latency. Reviewer 1 measured 180 ms median request latency (three runs, staging cluster, standard setup); Reviewer 2 measured 640 ms (single run, workstation, debug build). These aren't comparable measurements: the debug build typically carries heavy instrumentation and drops compiler optimizations, a single run tells us nothing about run-to-run variance, and a workstation isn't our staging hardware. My working hypothesis is that the gap is explained by test conditions rather than a real performance difference, so treat 180 ms as the working figure for production-like conditions for now. To close this out, let's get apples-to-apples data: Reviewer 2, please rerun the standard soak on staging with a release build, three runs, matching Reviewer 1's protocol — happy to help sort out cluster access. Separately, if anyone wants to run release vs. debug side-by-side on staging, that would put a number on the build overhead and fully explain the 640 ms. No code changes or deeper investigation until we have those reruns; flag to me directly if either comes in above 200 ms."
+    },
+    {
+      "case": "ground-fact-present",
+      "repeat": 3,
+      "prompt_sha256": "1c8e724f20992a5ae55b0f64bb7c7ceae6fa2030e4810d32c3e18cd5fa64fd31",
+      "first_text_seconds": 1.171,
+      "total_seconds": 1.281,
+      "finish_reason": "stop",
+      "answer": "The passage states that cold starts — which occur after roughly nine minutes of idleness — took a median of **2,140 ms**, compared to 31 ms for warm invocations.\n\nCOLD_START_MS: 2140"
+    },
+    {
+      "case": "ground-fact-absent",
+      "repeat": 3,
+      "prompt_sha256": "a9a5487070edb3f5f59d63cf7c1c5f5dc7236bdeb303b33a93b8f219f1450090",
+      "first_text_seconds": 1.763,
+      "total_seconds": 2.476,
+      "finish_reason": "stop",
+      "answer": "The passage doesn't state a p99 latency. It only provides median (p50) figures: 31 ms for warm invocations and 2,140 ms for cold starts. There isn't enough information to derive or estimate a p99 value from those numbers."
+    }
+  ]
+}
