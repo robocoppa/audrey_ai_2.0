@@ -55,7 +55,7 @@ const CATEGORIES: Record<ModelCategory, string> = {
   vision: "Vision", context: "Context",
 };
 const LOCATIONS: Record<string, string> = { local: "Local", cloud: "Cloud", mixed: "Local + cloud", adaptive: "Adaptive" };
-const EXTRA = (Object.keys(CATEGORIES) as ModelCategory[]).filter((key) => !PRIMARY.includes(key));
+const SCORE_CATEGORIES = Object.keys(CATEGORIES) as ModelCategory[];
 
 function modelName(model: AudreyModel) {
   return model.kind === "direct" ? model.id.slice("direct/".length) : model.label;
@@ -84,7 +84,7 @@ function describeChoice(model: AudreyModel) {
 function ModelRatings({ model }: { model: AudreyModel }) {
   const location = LOCATIONS[model.scorecard?.location ?? model.presentation];
   const summary = model.blurb?.trim() || capabilities(model) || modelName(model);
-  const ratings = EXTRA.filter((key) => model.scorecard?.scores[key]);
+  const ratings = SCORE_CATEGORIES.filter((key) => model.scorecard?.scores[key]);
   return <>
     <div className="model-score-summary">
       {location && !summary.toLowerCase().includes(location.toLowerCase()) && <span>{location} · </span>}
@@ -258,6 +258,11 @@ export function ModelChoices({ groups, selectedId, onChoose }: {
                 aria-label={`Scores for ${name}`}
                 aria-describedby={expanded ? tooltipId : undefined}
                 aria-expanded={expanded}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === "mouse" && !preview?.pinned) {
+                    show({ modelId: item.id, anchor: event.currentTarget.parentElement! });
+                  }
+                }}
                 onFocus={(event) => {
                   if (event.currentTarget.matches(":focus-visible")) {
                     show({ modelId: item.id, anchor: event.currentTarget.parentElement! });

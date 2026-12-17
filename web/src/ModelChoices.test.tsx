@@ -64,7 +64,31 @@ it("cancels a passing hover on exit or scroll and opens immediately on an info c
   expect(screen.getByRole("tooltip")).toBeVisible();
 });
 
-it("keeps the three main scores in the row and only extra scores in the tooltip", () => {
+it("opens immediately on info hover and cancels the pending row preview", () => {
+  vi.useFakeTimers();
+  const { option, info, onChoose } = setup(workflow);
+  fireEvent.pointerEnter(option, { pointerType: "mouse" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.pointerEnter(info, { pointerType: "mouse" });
+  expect(screen.getByRole("tooltip")).toBeVisible();
+  expect(info).toHaveAttribute("aria-expanded", "true");
+  fireEvent.keyDown(info, { key: "Escape" });
+  act(() => vi.advanceTimersByTime(700));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
+it("leaves info taps in control on touch screens", () => {
+  const { info } = setup(workflow);
+  fireEvent.pointerEnter(info, { pointerType: "touch" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.click(info, { detail: 1 });
+  expect(screen.getByRole("tooltip")).toBeVisible();
+  fireEvent.click(info, { detail: 1 });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+it("keeps three scores in the row and lists all measured categories in the tooltip", () => {
   const categories: ModelCategory[] = ["reasoning", "writing", "coding", "mathematics", "knowledge",
     "research", "instructions", "agentic", "vision", "context"];
   const { option, info, onChoose } = setup({
@@ -86,10 +110,10 @@ it("keeps the three main scores in the row and only extra scores in the tooltip"
   const card = within(tip);
   expect(tip).toHaveTextContent("Local + cloud · Multi-model analysis");
   expect(card.getAllByRole("term").map((item) => item.textContent)).toEqual([
-    "Mathematics", "Knowledge", "Research", "Instructions", "Tool use", "Vision", "Context",
+    "Reasoning", "Writing", "Coding", "Mathematics", "Knowledge", "Research", "Instructions", "Tool use", "Vision", "Context",
   ]);
   expect(card.getAllByRole("definition").map((item) => item.textContent)).toEqual([
-    "3.0", "4.0", "5.0", "6.0", "7.0", "8.0", "9.0",
+    "0.0", "1.0", "2.0", "3.0", "4.0", "5.0", "6.0", "7.0", "8.0", "9.0",
   ]);
   expect(tip).not.toHaveTextContent(/2026|Tested|Samples|First update|1\.25|Lengthy benchmark|Tasks vary/u);
   expect(onChoose).not.toHaveBeenCalled();

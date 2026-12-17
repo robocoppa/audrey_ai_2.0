@@ -490,13 +490,27 @@ test("hides direct models from basic users even if the catalog contains one", as
 async function expectCompactModelTooltip(preview: Locator) {
   await expect(preview).toContainText("Local");
   await expect(preview).toContainText("Writing runnable code");
-  await expect(preview).toContainText("Mathematics");
-  await expect(preview).toContainText("9.5");
-  await expect(preview).not.toContainText(/9\.2|0\.0|10\.0|Strong local structured answers/u);
+  await expect(preview.locator("dt")).toHaveText(["Reasoning", "Writing", "Coding", "Mathematics"]);
+  await expect(preview.locator("dd")).toHaveText(["9.2", "0.0", "10.0", "9.5"]);
+  await expect(preview).not.toContainText("Strong local structured answers");
   await expect(preview).not.toContainText(/2026|Samples|Tested|First text|tok\/s|Unrated|Knowledge|Tasks vary/u);
+  const rows = await preview.locator("dd").evaluateAll((scores) => scores.map((score) => {
+    const range = document.createRange();
+    range.selectNodeContents(score);
+    const number = range.getBoundingClientRect();
+    const label = score.previousElementSibling!.getBoundingClientRect();
+    return { top: label.top, bottom: label.bottom, left: label.left, right: number.right, valueY: number.y + number.height / 2 };
+  }));
+  for (const [index, row] of rows.entries()) {
+    if (index) expect(row.top).toBeGreaterThanOrEqual(rows[index - 1].bottom);
+    expect(row.left).toBeCloseTo(rows[0].left, 0);
+    expect(row.right).toBeCloseTo(rows[0].right, 0);
+    expect(Math.abs(row.valueY - (row.top + row.bottom) / 2)).toBeLessThan(2);
+  }
   const bounds = (await preview.boundingBox())!;
   expect(bounds.width).toBeLessThanOrEqual(280);
-  expect(bounds.height).toBeLessThanOrEqual(120);
+  expect(bounds.height).toBeLessThanOrEqual(160);
+  expect(bounds.x + bounds.width - rows[0].right).toBeLessThan(20);
   expect(await preview.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
   return bounds;
 }
@@ -516,6 +530,11 @@ test("shows model details on hover or keyboard focus without changing selection"
   await expect(choice.locator(".model-choice-score b")).toHaveText(["9.2", "0.0", "10.0"]);
   await expect(picker).not.toContainText("Mathematics");
   await expect(picker).not.toContainText("Writing runnable code");
+  await expect(preview).toHaveCount(0);
+  await info.hover();
+  await expect(preview).toBeVisible({ timeout: 350 });
+  await expectCompactModelTooltip(preview);
+  await page.mouse.move(0, 0);
   await expect(preview).toHaveCount(0);
   await choice.hover();
   await expectInViewport(page, preview);
