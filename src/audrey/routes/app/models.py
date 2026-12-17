@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from audrey.app_state import ApplicationStore
 from audrey.auth import require_principal
 from audrey.identity import Principal
-from audrey.model_advice import picker_strengths
+from audrey.model_advice import picker_summary
 from audrey.model_catalog import ServedModel, catalog_for_principal, resolve_model
 
 router = APIRouter(tags=["application-models"])
@@ -20,6 +20,7 @@ class ModelResponse(BaseModel):
     id: str
     label: str
     description: str
+    blurb: str
     strengths: str = ""
     kind: Literal["workflow", "direct"]
     mode: str
@@ -37,11 +38,13 @@ class ModelListResponse(BaseModel):
 
 
 def model_response(model: ServedModel) -> ModelResponse:
+    blurb, strengths = picker_summary(model)
     return ModelResponse(
         id=model.id,
         label=model.label,
         description=model.description,
-        strengths=picker_strengths(model.concrete_model),
+        blurb=blurb,
+        strengths=strengths,
         kind=model.kind,
         mode=model.mode,
         presentation=model.presentation,

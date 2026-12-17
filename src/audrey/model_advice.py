@@ -19,6 +19,17 @@ _REPORT_MAX_BYTES = 256 * 1024
 _EXCERPT_MAX_CHARS = 7_000
 _SUMMARY_HEADING = "The useful findings"
 _PICKER_HEADING = "Model picker summaries"
+_WORKFLOW_BLURBS = {
+    "auto": "Audrey chooses a workflow",
+    "fast": "Quick everyday answers",
+    "deep": "Multi-model analysis",
+    "research": "Web research with sources",
+    "local": "Analysis with local models",
+    "cloud": "Analysis with cloud models",
+    "video": "Video analysis",
+    "private": "Private local processing",
+}
+_DIRECT_BLURBS = {"local": "Direct local chat", "cloud": "Direct cloud chat"}
 _MODEL_TERM = re.compile(
     r"\b(?:models?|llms?|llama|ollama|qwen|deepseek|glm|hy4|ergo|kimi|minimax|"
     r"gemma|nemotron|muse|autotrust|clef|nimble|laguna|ornith|llava|nomic|"
@@ -35,7 +46,7 @@ _FOLLOW_UP = re.compile(
     r"how (?:fast|reliable|well)\b|is (?:it|that)\b)", re.IGNORECASE,
 )
 _SECTION = re.compile(r"^#{2,3} (.+)$", re.MULTILINE)
-_PICKER_ROW = re.compile(r"^\| `([^`|\n]+)` \| ([^|\n]+) \|$", re.MULTILINE)
+_PICKER_ROW = re.compile(r"^\| `([^`|\n]+)` \| ([^|\n]+) \| ([^|\n]+) \|$", re.MULTILINE)
 _WORD = re.compile(r"[a-z0-9]+(?:\.[0-9]+)*")
 _CODE_WORD = re.compile(r"\b(?:coding|coded)\b")
 _IGNORED = frozenset({
@@ -79,15 +90,18 @@ def _model_report() -> str:
 
 
 @lru_cache(maxsize=1)
-def _picker_summaries() -> dict[str, str]:
+def _picker_summaries() -> dict[str, tuple[str, str]]:
     _, _, section = _model_report().partition(f"\n## {_PICKER_HEADING}\n")
     table = section.split("\n## ", 1)[0]
-    return {tag: summary for tag, summary in _PICKER_ROW.findall(table)}
+    return {tag: (blurb, summary) for tag, blurb, summary in _PICKER_ROW.findall(table)}
 
 
-def picker_strengths(concrete_model: str) -> str:
-    """Return the curated note for this exact installed tag, if present."""
-    return _picker_summaries().get(concrete_model, "") if concrete_model else ""
+def picker_summary(model: ServedModel) -> tuple[str, str]:
+    """Return a compact label and any longer note for this exact tag."""
+    if model.kind == "workflow":
+        return _WORKFLOW_BLURBS.get(model.id, "Audrey workflow"), ""
+    fallback = _DIRECT_BLURBS.get(model.presentation, "Direct chat")
+    return _picker_summaries().get(model.concrete_model, (fallback, ""))
 
 
 def _terms(text: str) -> list[str]:

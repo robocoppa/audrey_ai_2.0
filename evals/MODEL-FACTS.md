@@ -1077,47 +1077,47 @@ model catalog. The descriptions for [Gemma 4 31B](https://ollama.com/library/gem
 [Nemotron 3 Super](https://ollama.com/library/nemotron-3-super:cloud) describe
 their intended uses according to Ollama.
 
-| Ollama tag | Summary |
-| --- | --- |
-| `autotrust-jev:9b` | Matched Qwen 3.5 on routing decisions while using more GPU memory. |
-| `clef:latest` | Accurate on yes/no decisions and rubric scores in tests, with a slow cold start. |
-| `deepseek-v4.1-flash:1214-cloud` | Fastest of three in the short-text comparison and passed all six Python checks. |
-| `deepseek-v4-pro:cloud` | Quick replies in cloud tests. Compared documents accurately when given the full text. |
-| `embeddinggemma-2:latest` | Fast text retrieval with strong top-result rankings on synthetic passages. |
-| `ergo:cloud` | Combined conflicting evidence without assuming a cause. Passed all six Python checks. |
-| `gemma4:31b-32k` | Wrote the most reports that met the test criteria, but took longer to finish. |
-| `gemma4:31b-it-q4_K_M` | Designed for reasoning and coding. Audrey tested a separate 32K variant for reports. |
-| `glm-5.3:cloud` | Passed all six Python checks and handled the tested function calls. |
-| `glm-5.3-flash:cloud` | Designed for multi-step coding tasks. Limited test results in Audrey. |
-| `glm-5.4:cloud` | Used plainer language in the rewrite test and passed all six Python checks. |
-| `hy4:cloud` | Solved the harder reasoning and code cases. Coding requests took much longer than Kimi's. |
-| `kimi-k2.6:cloud` | Completed the short summary from a supplied transcript and visual description. |
-| `kimi-k2.7-code:cloud` | Its drafts had the highest overlap with the final answer in four of five code cases. |
-| `kimi-k3:cloud` | Passed all six Python checks and handled the tested function calls. |
-| `kimi-k3.1-pro:cloud` | Solved difficult coding and reasoning tasks. Kept caveats when combining sources. |
-| `laguna-s-2.1:latest` | Passed all six easier coding cases in one run. Large memory footprint and slow outliers. |
-| `laguna-xs-2.1:latest` | Passed 11 of 12 document questions in both runs. Added unsupported details. |
-| `llama4:latest` | Large local model. Took longer to start on Tower and struggled with strict JSON. |
-| `llava:34b` | Image-description fallback in Audrey workflows. Limited standalone measurements. |
-| `medgemma:27b` | Local specialist for medical text and images. Limited Audrey measurements. |
-| `minimax-m3.1-flash:cloud` | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
-| `muse-glimmer:latest` | Highest combined score on general and document questions in local tests. Slower replies. |
-| `nemotron-3-super:cloud` | Designed for multi-step reasoning and conversation. Limited test results in Audrey. |
-| `nemotron-3.5-lightning:latest` | Fast on short passages with thinking off. Verify numbers and missing facts. |
-| `nomic-embed-text:latest` | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
-| `ornith-1.5:35b` | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
-| `qwen3-embedding:0.6b` | Compact text embedding model for similarity search. |
-| `qwen3-embedding:4b` | Ranked document passages ahead of Nomic in matched retrieval tests. |
-| `qwen3.5:4b` | Lightweight request classifier with 69 of 69 correct decisions in the matched routing test. |
-| `qwen3.8:16k` | Produced repeatable structured narratives in a quiet-host test with fixed settings. |
-| `qwen3.8:27b-mtp-q4_K_M` | Passed all 25 executable code checks with thinking enabled in the quantization test. |
-| `qwen3.8:27b-mtp-q8_0` | Passed 24 of 25 executable code checks with thinking enabled. The tested Q4 tag was faster. |
-| `qwen3.8:32k` | Fastest of three in the structured report test. Verify claims about missing settings. |
-| `qwen3.8:latest` | Strong on executable code and tool selection in narrow tests. Verify arithmetic and sources. |
-| `qwen3.8:q8-32k` | Higher-precision report-writing variant. Quality was similar to Q4, with longer runtimes. |
-| `qwen3-vl:32b` | Local image and video-frame specialist. Descriptions improved with task-specific prompts. |
-| `qwen4:latest` | Matched Qwen 3.8 on Python and arithmetic. Explained calculations clearly in tests. |
-| `tev1:0.8b` | Small, fast decision model. Less accurate than Qwen 3.5 in the routing test. |
+| Ollama tag | Blurb | Summary |
+| --- | --- | --- |
+| `autotrust-jev:9b` | Request routing | Matched Qwen 3.5 on routing decisions while using more GPU memory. |
+| `clef:latest` | Scoring and classification | Accurate on yes/no decisions and rubric scores in tests, with a slow cold start. |
+| `deepseek-v4.1-flash:1214-cloud` | Fast replies and Python | Fastest of three in the short-text comparison and passed all six Python checks. |
+| `deepseek-v4-pro:cloud` | Document comparisons | Quick replies in cloud tests. Compared documents accurately when given the full text. |
+| `embeddinggemma-2:latest` | Fast passage retrieval | Fast text retrieval with strong top-result rankings on synthetic passages. |
+| `ergo:cloud` | Weighing conflicting evidence | Combined conflicting evidence without assuming a cause. Passed all six Python checks. |
+| `gemma4:31b-32k` | Detailed report writing | Wrote the most reports that met the test criteria, but took longer to finish. |
+| `gemma4:31b-it-q4_K_M` | Reasoning and coding | Designed for reasoning and coding. Audrey tested a separate 32K variant for reports. |
+| `glm-5.3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
+| `glm-5.3-flash:cloud` | Multi-step coding | Designed for multi-step coding tasks. Limited test results in Audrey. |
+| `glm-5.4:cloud` | Plain-language rewrites | Used plainer language in the rewrite test and passed all six Python checks. |
+| `hy4:cloud` | Complex reasoning and code | Solved the harder reasoning and code cases. Coding requests took much longer than Kimi's. |
+| `kimi-k2.6:cloud` | Transcript summaries | Completed the short summary from a supplied transcript and visual description. |
+| `kimi-k2.7-code:cloud` | Code drafting | Its drafts had the highest overlap with the final answer in four of five code cases. |
+| `kimi-k3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
+| `kimi-k3.1-pro:cloud` | Complex coding and synthesis | Solved difficult coding and reasoning tasks. Kept caveats when combining sources. |
+| `laguna-s-2.1:latest` | Simple coding tasks | Passed all six easier coding cases in one run. Large memory footprint and slow outliers. |
+| `laguna-xs-2.1:latest` | Questions about documents | Passed 11 of 12 document questions in both runs. Added unsupported details. |
+| `llama4:latest` | General local chat | Large local model. Took longer to start on Tower and struggled with strict JSON. |
+| `llava:34b` | Image descriptions | Image-description fallback in Audrey workflows. Limited standalone measurements. |
+| `medgemma:27b` | Medical text and images | Local specialist for medical text and images. Limited Audrey measurements. |
+| `minimax-m3.1-flash:cloud` | Quick Python answers | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
+| `muse-glimmer:latest` | General and document questions | Highest combined score on general and document questions in local tests. Slower replies. |
+| `nemotron-3-super:cloud` | Multi-step reasoning | Designed for multi-step reasoning and conversation. Limited test results in Audrey. |
+| `nemotron-3.5-lightning:latest` | Quick answers on short texts | Fast on short passages with thinking off. Verify numbers and missing facts. |
+| `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
+| `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
+| `qwen3-embedding:0.6b` | Lightweight similarity search | Compact text embedding model for similarity search. |
+| `qwen3-embedding:4b` | Document search | Ranked document passages ahead of Nomic in matched retrieval tests. |
+| `qwen3.5:4b` | Lightweight request routing | Lightweight request classifier with 69 of 69 correct decisions in the matched routing test. |
+| `qwen3.8:16k` | Structured writing | Produced repeatable structured narratives in a quiet-host test with fixed settings. |
+| `qwen3.8:27b-mtp-q4_K_M` | Faster code generation | Passed all 25 executable code checks with thinking enabled in the quantization test. |
+| `qwen3.8:27b-mtp-q8_0` | Code generation | Passed 24 of 25 executable code checks with thinking enabled. The tested Q4 tag was faster. |
+| `qwen3.8:32k` | Fast structured reports | Fastest of three in the structured report test. Verify claims about missing settings. |
+| `qwen3.8:latest` | Writing runnable code | Strong on executable code and tool selection in narrow tests. Verify arithmetic and sources. |
+| `qwen3.8:q8-32k` | Structured reports | Higher-precision report-writing variant. Quality was similar to Q4, with longer runtimes. |
+| `qwen3-vl:32b` | Image and frame analysis | Local image and video-frame specialist. Descriptions improved with task-specific prompts. |
+| `qwen4:latest` | Python and arithmetic | Matched Qwen 3.8 on Python and arithmetic. Explained calculations clearly in tests. |
+| `tev1:0.8b` | Fast classification | Small, fast decision model. Less accurate than Qwen 3.5 in the routing test. |
 
 ## How to use these results
 

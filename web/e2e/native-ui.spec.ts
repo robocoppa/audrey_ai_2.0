@@ -470,13 +470,20 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
     ...direct,
     id: index ? `direct/model-${index}:cloud` : "direct/newly-pulled-model-with-a-long-tag:cloud",
     description: "Direct chat with no tools.",
+    blurb: index ? "Python programming" : "Direct cloud chat",
     strengths: index ? "Passed six Python checks." : "",
     capabilities: ["text", "tools"],
     presentation: "cloud",
+    portrait_url: index === 0 ? "/api/model-portraits/missing" : index === 1 ? "/api/model-portraits/custom" : "",
   }));
   await mockAudreyApi(page, undefined, [], browserPreferences(), browserTester(), [
     ...models.filter((item) => item.kind === "workflow"), ...recent, direct,
   ]);
+  await page.route("**/api/model-portraits/missing", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/api/model-portraits/custom", (route) => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>',
+  }));
   await page.goto("./");
   const trigger = page.getByRole("button", { name: "Audrey model", exact: true });
   await trigger.click();
@@ -485,6 +492,13 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
   await expect(choices.first()).toHaveAccessibleName("newly-pulled-model-with-a-long-tag:cloud");
   await expect(choices.first()).toHaveAccessibleDescription("Direct chat with no tools. Cloud · Text");
   await expect(choices.nth(1)).toHaveAccessibleDescription("Passed six Python checks. Cloud · Text");
+  await choices.first().scrollIntoViewIfNeeded();
+  await expect(choices.first().locator("img")).toHaveAttribute("src", /cloudModel/u);
+  const custom = choices.nth(1).locator("img");
+  await expect.poll(() => custom.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(32);
+  await expect(choices.nth(1).locator("span")).toHaveText("Python programming");
+  await expect(choices.nth(1)).not.toContainText("Passed six Python checks.");
+  await expectCompactModelRows(page);
   const list = page.locator(".model-picker-options");
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press("End");
@@ -495,6 +509,25 @@ test("keeps a long direct model list ordered and readable on a small phone", asy
   await expect(choices.last()).toBeFocused();
   await expect(choices.last()).toBeInViewport();
 });
+
+async function expectCompactModelRows(page: Page) {
+  const rows = page.locator(".model-picker-options .composer-choice-options button");
+  const geometry = await rows.evaluateAll((buttons) => buttons.map((button) => ({
+    row: button.getBoundingClientRect(),
+    portrait: button.querySelector("img")!.getBoundingClientRect(),
+    name: button.querySelector("strong")!.getBoundingClientRect(),
+    blurb: button.querySelector("span")!.getBoundingClientRect(),
+  })));
+  expect(geometry.length).toBeGreaterThan(1);
+  for (const [index, { row, portrait, name, blurb }] of geometry.entries()) {
+    if (index) expect(row.top).toBeGreaterThanOrEqual(geometry[index - 1].row.bottom);
+    expect(portrait.width).toBeGreaterThanOrEqual(20);
+    expect(portrait.right).toBeLessThan(name.left);
+    expect(name.right).toBeLessThan(blurb.left);
+    expect(blurb.left).toBeCloseTo(geometry[0].blurb.left, 0);
+    expect(blurb.right).toBeLessThanOrEqual(row.right);
+  }
+}
 
 test("restores a saved conversation on hard refresh without showing a landing page", async ({ page }) => {
   let conversationListReads = 0;
@@ -767,9 +800,15 @@ test("runs a native turn with typed stage, tool, and source activity", async ({ 
   await expect(workflowOptions.getByRole("button", { name: "Video", exact: true })).toBeVisible();
   const fastChoice = workflowOptions.getByRole("button", { name: "Fast", exact: true });
   await expect(fastChoice).toHaveAttribute("aria-pressed", "true");
+  await expect(fastChoice.locator("span")).toHaveText("Quick everyday answers");
+  await expect(fastChoice.locator("img")).toHaveAttribute("src", (await portrait.getAttribute("src"))!);
+  await expectCompactModelRows(page);
+  expect((await fastChoice.boundingBox())!.height).toBeLessThanOrEqual(40);
   await expect(fastChoice).toHaveAccessibleDescription(/Quick, direct answers.*Text · Files · Tools/u);
   await expect(modelPicker).toHaveAttribute("data-value", "fast");
   const firstDirectModel = directOptions.getByRole("button", { name: "qwen3.8:latest", exact: true });
+  await expect(firstDirectModel.locator("span")).toHaveText("Writing runnable code");
+  await expect(firstDirectModel.locator("img")).toHaveAttribute("src", /localModel/u);
   await expect(firstDirectModel).toHaveAccessibleDescription(/Strong local structured answers.*Local · Text · Reasoning/u);
   await expect(firstDirectModel).toHaveAttribute("aria-pressed", "false");
   await fastChoice.press("End");
@@ -4735,42 +4774,49 @@ function browserModels() {
     {
       id: "auto",
       label: "Auto",
+      blurb: "Audrey chooses a workflow",
       description: "Chooses the best Audrey workflow for each request.",
       presentation: "auto",
     },
     {
       id: "fast",
       label: "Fast",
+      blurb: "Quick everyday answers",
       description: "Quick, direct answers for everyday questions and tasks.",
       presentation: "fast",
     },
     {
       id: "deep",
       label: "Deep",
+      blurb: "Multi-model analysis",
       description: "A reasoning panel for complex problems and careful analysis.",
       presentation: "deep",
     },
     {
       id: "research",
       label: "Research",
+      blurb: "Web research with sources",
       description: "Grounded web research with verification and cited sources.",
       presentation: "research",
     },
     {
       id: "local",
       label: "Local only",
+      blurb: "Analysis with local models",
       description: "Keeps model generation local while using Audrey's tools.",
       presentation: "local",
     },
     {
       id: "cloud",
       label: "Cloud",
+      blurb: "Analysis with cloud models",
       description: "Uses cloud models for stronger general-purpose reasoning.",
       presentation: "cloud",
     },
     {
       id: "video",
       label: "Video",
+      blurb: "Video analysis",
       description: "Analyzes video content, scenes, transcripts, and questions.",
       presentation: "video",
     },
@@ -4791,6 +4837,7 @@ function browserModels() {
       id: "direct/qwen3.8:latest",
       label: "Qwen 3.8",
       description: "Direct local Qwen, without Audrey routing or tools.",
+      blurb: "Writing runnable code",
       strengths: "Strong local structured answers in Audrey's benchmarks.",
       kind: "direct",
       mode: "direct",

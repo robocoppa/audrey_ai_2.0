@@ -23,7 +23,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3728,6 +3727,23 @@ const MODEL_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   private: "Private processing",
 };
 
+function ModelPortrait({ model, thumbnail = false }: { model: AudreyModel; thumbnail?: boolean }) {
+  const fallback = model.id === "private" ? privatePortrait : MODEL_PORTRAITS[model.presentation] || autoPortrait;
+  const custom = model.id !== "private" && model.portrait_url;
+  return (
+    <img
+      src={custom || fallback}
+      alt=""
+      aria-hidden="true"
+      loading={thumbnail ? "lazy" : "eager"}
+      decoding="async"
+      onError={({ currentTarget }) => {
+        if (currentTarget.getAttribute("src") !== fallback) currentTarget.src = fallback;
+      }}
+    />
+  );
+}
+
 function ComposerModelPicker({
   compact = false,
   models,
@@ -3746,7 +3762,6 @@ function ComposerModelPicker({
   const selected = modelDetails(models, modelId);
   const { activePicker, setActivePicker } = useContext(ComposerPickerContext);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const pickerId = useId();
   const hasPrivate = models.some(({ id }) => id === "private");
   const workflowModels = models.filter(({ kind, id }) => kind === "workflow"
     && (id !== "local" || !hasPrivate || modelId === "local"));
@@ -3755,7 +3770,7 @@ function ComposerModelPicker({
   if (!compact) {
     return (
       <div className="composer-model-picker">
-        <img src={selected.portrait} alt="" aria-hidden="true" />
+        <ModelPortrait model={selected} />
         <span className="model-description" aria-live="polite">{selected.description}</span>
       </div>
     );
@@ -3811,21 +3826,19 @@ function ComposerModelPicker({
                       .filter((capability) => !direct || capability === "text" || capability === "thinking")
                       .map((capability) => MODEL_CAPABILITY_LABELS[capability]);
                     const capabilities = [location, ...supported].filter(Boolean).join(" · ");
-                    const id = `${pickerId}-${item.id}`;
+                    const blurb = item.blurb?.trim() || (direct ? capabilities : item.description);
                     return (
                       <button
                         key={item.id}
                         type="button"
                         aria-label={name}
                         aria-pressed={item.id === modelId}
-                        aria-describedby={detail || capabilities ? id : undefined}
+                        title={[detail, capabilities].filter(Boolean).join(" ")}
                         onClick={() => choose(item.id)}
                       >
+                        <ModelPortrait model={item} thumbnail />
                         <strong>{name}</strong>
-                        {detail || capabilities ? <span className="model-choice-detail" id={id}>
-                          {detail ? <span>{detail}</span> : null}
-                          {capabilities ? <span className="model-choice-capabilities">{capabilities}</span> : null}
-                        </span> : null}
+                        <span>{blurb}</span>
                       </button>
                     );
                   })}
@@ -4019,12 +4032,7 @@ function modelLabel(models: AudreyModel[], conversation: Conversation): string {
 }
 
 function modelDetails(models: AudreyModel[], modelId: string) {
-  const model = models.find(({ id }) => id === modelId) ?? models[0];
-  return {
-    ...model,
-    portrait: model.id === "private" ? privatePortrait
-      : model.portrait_url || MODEL_PORTRAITS[model.presentation] || autoPortrait,
-  };
+  return models.find(({ id }) => id === modelId) ?? models[0];
 }
 
 function actionError(action: string, reason: unknown): string {

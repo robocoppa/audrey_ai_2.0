@@ -844,7 +844,10 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
     app = FastAPI()
     app.state.application_store = store
     app.state.cfg = _cfg()
-    app.state.ollama = _OllamaInventory(_DIRECT_MODEL, "admin-only:latest", "qwen4:latest", "qwen4:other")
+    app.state.cfg.raw["private_processing"] = {"enabled": True}
+    app.state.ollama = _OllamaInventory(
+        _DIRECT_MODEL, "admin-only:latest", "qwen4:latest", "qwen4:other", "new:cloud",
+    )
     app.include_router(router)
     try:
         app.dependency_overrides[require_principal] = lambda: ordinary
@@ -862,6 +865,7 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
             "id": f"direct/{_DIRECT_MODEL}",
             "label": "Qwen Test",
             "description": "A direct test model.",
+            "blurb": "Direct local chat",
             "strengths": "",
             "kind": "direct",
             "mode": "direct",
@@ -881,8 +885,13 @@ def test_native_model_route_exposes_only_the_callers_catalog(tmp_path):
         admin_models = {item["id"]: item for item in admin_response.json()["items"]}
         assert f"direct/{_DIRECT_MODEL}" in admin_models
         assert "direct/admin-only:latest" in admin_models
+        assert admin_models["research"]["blurb"] == "Web research with sources"
+        assert admin_models["private"]["blurb"] == "Private local processing"
+        assert admin_models["direct/qwen4:latest"]["blurb"] == "Python and arithmetic"
         assert "Matched Qwen 3.8" in admin_models["direct/qwen4:latest"]["strengths"]
+        assert admin_models["direct/qwen4:other"]["blurb"] == "Direct local chat"
         assert admin_models["direct/qwen4:other"]["strengths"] == ""
+        assert admin_models["direct/new:cloud"]["blurb"] == "Direct cloud chat"
     finally:
         store.close()
 
