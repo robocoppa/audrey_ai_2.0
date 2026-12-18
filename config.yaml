@@ -83,7 +83,7 @@ content_search:
 
 # Saved task agents use verified local Qwen only, without fallback.
 # They share Audrey's model/tool admission.
-# Limits persist with each task; retries and resume retain consumed allowance.
+# Automatic retries and resume retain consumed allowances.
 agent_tasks:
   enabled: true
   model: "qwen4:latest"
@@ -95,6 +95,9 @@ agent_tasks:
   # Optional title: admission/startup/generation, within step and active budgets.
   title_timeout_seconds: 60.0
   max_operations: 96
+  # Each coding run covers Plan, up to four Work passes and Review.
+  # Run again renews operations for coding tasks. Active time stays cumulative.
+  max_coding_operations: 256
   max_active_seconds: 1800
   max_queued_per_user: 5
   max_queued_global: 50

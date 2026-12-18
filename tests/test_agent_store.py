@@ -718,6 +718,49 @@ async def test_rerun_rejects_exhausted_allowances_without_erasing_saved_work(sta
     )
 
 
+async def test_coding_operation_window_survives_restart_answer_resume_and_automatic_retry(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    _, failed = await _terminal_task(state, coding_workspace=True, project_id=project.project_id,
+                                     limits={"max_operations": 2, "max_active_seconds": 10})
+    queued = await _control(state, failed, "rerun", admission_limits={"max_operations": 3})
+    assert "operation_base" not in queued and "limits" not in queued
+    path = state.store.path
+    state.store.close()
+    state.store = ApplicationStore(path)
+    agents = state.store.agents
+    agents._clock = state.clock
+    task = await agents.claim()
+    assert task["operations"] == 2 and task["active_seconds"] == 2
+    assert task["limits"]["max_active_seconds"] == 10
+    await agents.reserve_operation(**_lease(task), step_id="research")
+    assert await agents.reserve_title_operation(**_lease(task), step_id="research")
+    waiting = await agents.request_input(**_lease(task), step_id="research", question="Which package name?")
+    answered = await agents.answer_input(
+        user_id=state.owner.user_id, task_id=task["id"], request_id=waiting["input_requests"][0]["id"],
+        expected_revision=waiting["revision"], answer="demo",
+    )
+    paused = await _control(state, answered, "pause")
+    await _control(state, paused, "resume")
+    resumed = await agents.claim()
+    await agents.reserve_operation(**_lease(resumed), step_id="research")
+    await agents.fail(**_lease(resumed), error="Retry", retry=True)
+    retry = await agents.claim()
+    assert retry["operations"] == 5
+    with pytest.raises(AgentTaskError, match="operation allowance exhausted"):
+        await agents.reserve_operation(**_lease(retry), step_id="research")
+    exhausted = await agents.fail(**_lease(retry), error="Limit reached")
+    await _control(state, exhausted, "rerun")
+    again = await agents.claim()
+    for _ in range(3):
+        await agents.reserve_operation(**_lease(again), step_id="research")
+    with pytest.raises(AgentTaskError, match="operation allowance exhausted"):
+        await agents.reserve_operation(**_lease(again), step_id="research")
+    state.clock.advance(8)
+    timed_out = await agents.fail(**_lease(again), error="Timed out")
+    with pytest.raises(AgentTaskError, match="active execution allowance exhausted"):
+        await _control(state, timed_out, "rerun", admission_limits={"max_active_seconds": 100})
+
+
 @pytest.mark.parametrize("scope", ["owner", "global"])
 async def test_rerun_obeys_current_queue_limits_and_retains_report_on_rejection(state, scope):
     _, terminal = await _terminal_task(state, 3, "completed")

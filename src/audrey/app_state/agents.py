@@ -151,6 +151,10 @@ def _limits(value: dict | None) -> dict:
     return limits
 
 
+def _operations_left(record: dict) -> int:
+    return record["limits"]["max_operations"] - (record["operations"] - record["operation_base"])
+
+
 def _stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.UTC).isoformat()
 
@@ -197,6 +201,10 @@ class AgentsRepository:
         for step in record["steps"]:
             step["label"] = labels.get(step["id"], step["label"])
         record["limits"] = json.loads(record.pop("limits_json"))
+        # Only an explicit coding rerun writes this private marker. Older
+        # tasks and first runs charge every operation since creation.
+        record["operation_base"] = record["limits"].pop("operation_base", 0)
+        _integer(record["operation_base"], 0, record["operations"] if record["coding_workspace"] else 0)
         record["input_requests"], record["input_request_count"] = self._input_history(record["task_id"])
         record["project_context"] = self._project_contexts.public(task_id=record["task_id"], user_id=record["user_id"])
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
@@ -958,8 +966,11 @@ class AgentsRepository:
             self._budget(record)
             if step_id not in {key for key, _ in _STEP_LABELS} or self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("Agent step changed.")
-            if record["operations"] >= record["limits"]["max_operations"]:
-                raise AgentTaskLimitError("Agent operation allowance exhausted.")
+            if _operations_left(record) <= 0:
+                message = "Agent operation allowance exhausted."
+                if record["coding_workspace"]:
+                    message += " Use Run again to continue from the last saved step."
+                raise AgentTaskLimitError(message)
             operation_id = str(uuid.uuid4())
             self._conn.execute(
                 "INSERT INTO app_agent_operations "
@@ -1121,7 +1132,7 @@ class AgentsRepository:
             if record["title"] or record["title_attempted"]:
                 return None
             record["title_attempted"] = 1
-            if record["operations"] + 1 >= record["limits"]["max_operations"]:
+            if _operations_left(record) <= 1:
                 self._save(record)
                 return None
             operation_id = str(uuid.uuid4())
@@ -1234,7 +1245,7 @@ class AgentsRepository:
             self._budget(record)
             if record["attempts"] - record["attempt_base"] >= max_attempts:
                 raise AgentTaskError("This run reached its retry limit. Cancel, then use Run again.")
-            if record["operations"] >= record["limits"]["max_operations"]:
+            if _operations_left(record) <= 0:
                 raise AgentTaskLimitError("Agent operation allowance exhausted.")
             now = _stamp(self._clock())
             self._conn.execute(
@@ -1321,7 +1332,17 @@ class AgentsRepository:
             if action == "rerun":
                 self._queue_capacity(user_id, queue_limits or record["limits"])
                 self._budget(record)
-                if record["operations"] >= record["limits"]["max_operations"]:
+                if record["coding_workspace"]:
+                    # Adopt the server's current coding allowance, including
+                    # for older exhausted tasks. Keep receipts and active time.
+                    limits = {**record["limits"], "operation_base": record["operations"]}
+                    if admission_limits is not None and "max_operations" in admission_limits:
+                        limits["max_operations"] = queue_limits["max_operations"]
+                    self._conn.execute(
+                        "UPDATE app_agent_tasks SET limits_json=? WHERE task_id=?",
+                        (json.dumps(limits), task_id),
+                    )
+                elif _operations_left(record) <= 0:
                     raise AgentTaskLimitError("Agent operation allowance exhausted.")
                 # Explicit owner intent renews the retry and clarification allowances.
                 # Keep the lifetime attempt numbers and question history.

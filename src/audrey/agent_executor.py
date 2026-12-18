@@ -554,6 +554,7 @@ class AgentSettings(BaseModel):
     step_timeout_seconds: float = Field(default=600.0, gt=0, le=1800)
     title_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
     max_operations: int = Field(default=96, ge=3, le=1000)
+    max_coding_operations: int | None = Field(default=None, ge=3, le=1000)
     max_active_seconds: int = Field(default=1800, ge=30, le=7200)
     max_queued_per_user: int = Field(default=5, ge=1, le=20)
     max_queued_global: int = Field(default=50, ge=1, le=1000)
@@ -571,8 +572,8 @@ class AgentSettings(BaseModel):
             return self.max_coding_tokens_per_call
         return self.max_tokens_per_call
 
-    def task_limits(self) -> dict[str, int]:
-        return {
+    def task_limits(self, *, coding_workspace: bool = False) -> dict[str, int]:
+        limits = {
             key: getattr(self, key)
             for key in (
                 "max_operations",
@@ -581,6 +582,9 @@ class AgentSettings(BaseModel):
                 "max_queued_global",
             )
         }
+        if coding_workspace and self.max_coding_operations is not None:
+            limits["max_operations"] = self.max_coding_operations
+        return limits
 
 
 def agent_settings(app: Any) -> AgentSettings:

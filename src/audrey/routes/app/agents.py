@@ -324,7 +324,8 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
             knowledge_entry_revision=body.knowledge_entry_revision,
         ) if knowledge_files is not None and body.project_id and not private_required else None
         task = await repository.create(user_id=principal.user_id, objective=body.objective,
-                                       request_id=body.request_id, limits=settings.task_limits(), project_id=body.project_id,
+                                       request_id=body.request_id, project_id=body.project_id,
+                                       limits=settings.task_limits(coding_workspace=body.coding_workspace),
                                        knowledge_entry_id=body.knowledge_entry_id,
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
                                        knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace)
@@ -462,7 +463,7 @@ async def agent_action(
             settings = agent_settings(request.app)
             options = {
                 "max_attempts": settings.max_attempts,
-                "admission_limits": settings.task_limits(),
+                "admission_limits": settings.task_limits(coding_workspace=current.get("coding_workspace", False)),
             }
         task = await repository.control(
             user_id=principal.user_id,

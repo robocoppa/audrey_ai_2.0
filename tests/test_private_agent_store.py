@@ -174,11 +174,12 @@ async def test_schema51_migrates_old_tasks_as_ordinary_and_rolls_back_failed_pri
         state.store._conn.execute("DELETE FROM app_schema_migrations WHERE version=51")
         state.store._conn.execute("CREATE TRIGGER reject_schema51 BEFORE INSERT ON app_schema_migrations "
                                  "WHEN NEW.version=51 BEGIN SELECT RAISE(ABORT,'simulated privacy migration failure'); END")
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match="simulated privacy migration failure"):
         ApplicationStore(state.store.path)
     with state.store._lock, state.store._conn:
         assert "private_required" not in {row["name"] for row in state.store._conn.execute("PRAGMA table_info(app_agent_tasks)")}
-        assert state.store.schema_version == 50
+        # Only migration 51 was removed. Later migrations are still installed.
+        assert not state.store._conn.execute("SELECT 1 FROM app_schema_migrations WHERE version=51").fetchone()
         state.store._conn.execute("DROP TRIGGER reject_schema51")
     second = ApplicationStore(state.store.path)
     try:

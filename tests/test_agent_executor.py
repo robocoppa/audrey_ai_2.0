@@ -929,6 +929,107 @@ async def test_coding_check_spends_an_operation_and_never_renews_exhausted_work(
     assert not state.app.state.inflight.pressure_snapshot()["in_use"]
 
 
+async def test_configured_coding_run_can_use_four_work_passes_and_review_the_export(file_state):
+    s = file_state
+    config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
+    s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    s.responses.append(_answer("Update all ten modules in four passes and package the final revision."))
+    for revision in range(1, 5):
+        changes = [{"path": f"module_{n}.py", "content": f"VERSION = {revision}\n"} for n in range(10)]
+        s.responses.append(_coding_call(action="apply", expected_revision=revision - 1, changes=changes))
+        reads = [_coding_call(action="read", path=change["path"], revision=revision) for change in changes]
+        s.responses.extend(reads)
+        if revision < 4:
+            s.responses.append(_answer(json.dumps({"work_checkpoint": {
+                "label": f"Revision {revision}", "summary": f"Checked revision {revision}.",
+                "next_step": f"Prepare revision {revision + 1}.", "replanned": False,
+            }})))
+    s.responses.extend([
+        _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=4),
+        _answer("Exported the fourth revision."), _coding_status(),
+        *reads, _answer("Verified all ten modules."), _coding_status(),
+    ])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        started = await client.post("/api/agents", json={
+            "objective": "Update all ten modules in four passes and export the library.",
+            "request_id": "four-passes", "project_id": project.project_id, "coding_workspace": True,
+        })
+        assert started.status_code == 201, started.text
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        saved = (await client.get(f"/api/agents/{started.json()['id']}")).json()
+        assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses, saved
+        assert len(saved["steps"][1]["work_checkpoints"]) == 3
+        assert s.store._conn.execute("SELECT operations FROM app_agent_tasks").fetchone()[0] > 96
+        assert all(e["state"] == "completed" for e in await _activity(s, saved) if e["kind"] == "tool")
+        download = await client.get(saved["outputs"][0]["download_url"])
+        assert json.loads(read_code_snapshot(download.content))["files"] == changes
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_rerun_recovers_exhausted_review_with_the_same_zip(file_state, private):
+    s = file_state
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    agents = s.store.agents
+
+    async def interrupt_review(task, stage):
+        if stage != "review":
+            return await s.executor(task, stage)
+        # Simulate a busy first claim. The stage itself is already charged.
+        # Leave exactly three operations for the retry's stage, model and ZIP read.
+        assert task["limits"]["max_operations"] == 96
+        for _ in range(task["operations"] + 1, 93):
+            await agents.reserve_operation(**AgentRuntime._lease(task), step_id=stage)
+        raise RuntimeError("Worker interrupted")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        payload = {"objective": "Export the library and check the ZIP.", "request_id": "legacy-coding",
+                   "project_id": project.project_id, "coding_workspace": True}
+        started = await client.post("/api/agents", json=payload)
+        assert started.status_code == 201, started.text
+        url = f"/api/agents/{started.json()['id']}"
+        s.responses.extend([
+            _answer("Write the module and verify the archive."),
+            _coding_call(action="apply", expected_revision=0, changes=[{"path": "demo.py", "content": "VERSION = 2\n"}]),
+            _coding_call("create_file", format="zip", filename="demo.zip", workspace_revision=1),
+            _answer("Saved the module and exported it."),
+        ])
+        assert await AgentRuntime(agents, interrupt_review).run_once()
+        interrupted = (await client.get(url)).json()
+        assert interrupted["status"] == "queued" and not s.responses
+        output, = interrupted["outputs"]
+        before = await client.get(output["download_url"])
+        assert before.status_code == 200 and output["current"]
+        read = _coding_call("read_output_file", file_id=output["file_id"])
+        s.responses.append(read)
+        assert await AgentRuntime(agents, s.executor).run_once()
+        failed = (await client.get(url)).json()
+        assert failed["status"] == "failed" and failed["attempts"] == 2, failed
+        assert "operation allowance exhausted" in failed["error"] and "Run again" in failed["error"]
+        assert [step["status"] for step in failed["steps"]] == ["completed", "completed", "pending"]
+        assert any(e["tool"] == "read_output_file" and e["state"] == "completed" for e in await _activity(s, failed))
+
+        config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
+        s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
+        action = {"action": "rerun", "expected_revision": failed["revision"]}
+        queued = await client.post(f"{url}/actions", json=action)
+        assert queued.status_code == 200 and queued.json()["steps"] == failed["steps"], queued.text
+        assert (await client.post(f"{url}/actions", json=action)).status_code == 409
+        s.responses.extend([read, _answer("Verified the module in the ZIP."), _coding_status()])
+        assert await AgentRuntime(agents, s.executor).run_once()
+        saved = (await client.get(url)).json()
+        assert saved["status"] == "completed" and saved["attempts"] == 3 and not s.responses, saved
+        assert {e["stage"] for e in await _activity(s, saved) if e["attempt"] == 3} == {"review"}
+        assert saved["steps"][:2] == failed["steps"][:2] and saved["outputs"] == [output]
+        assert (await client.get(output["download_url"])).content == before.content
+        row = s.store._conn.execute("SELECT limits_json,operations FROM app_agent_tasks").fetchone()
+        assert json.loads(row["limits_json"])["max_operations"] == 256
+        assert row["operations"] > 96
+        assert s.store._conn.execute("SELECT COUNT(*) FROM app_agent_operations").fetchone()[0] == row["operations"]
+
+
 async def test_coding_work_without_checkpoints_stops_if_unfinished(state):
     state.app.state.cfg.raw["agent_tasks"]["max_work_checkpoints"] = 0
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")

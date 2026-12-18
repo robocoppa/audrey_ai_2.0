@@ -402,6 +402,16 @@ async def test_missing_web_tools_allow_rerun_of_same_agent_with_saved_plan(agent
     assert queued["steps"][1]["label"] == "Work"
 
 
+@pytest.mark.parametrize("coding,expected", [(False, 12), (True, 145)])
+async def test_new_agents_take_their_operation_limit_from_server_settings(agents, coding, expected):
+    agents.app.state.cfg.raw["agent_tasks"] = {"max_operations": 12, "max_coding_operations": 145}
+    project = await agents.store.projects.create(user_id=agents.owners[0].user_id, name="Library")
+    created = await _create(agents, project_id=project.project_id, coding_workspace=coding)
+    assert created.status_code == 201, created.text
+    task = await agents.store.agents.claim()
+    assert task["limits"]["max_operations"] == expected
+
+
 @pytest.mark.parametrize("cap", ["max_queued_per_user", "max_queued_global"])
 async def test_http_rerun_uses_current_server_admission_limits(agents, cap):
     completed = await _complete_task(agents)

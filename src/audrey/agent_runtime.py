@@ -39,8 +39,8 @@ class AgentRuntime:
 
     ``run_once`` is also available without starting the dispatcher, for isolated
     checks. Attempt history, operation and active-time accounting is repository-owned
-    and persists across process restarts, pause and resume. Only an explicit rerun
-    starts a fresh bounded retry allowance; cumulative resource charges remain.
+    and persists across process restarts, pause and resume. An explicit rerun
+    renews retries and, for coding tasks, operations. Active time stays cumulative.
     """
 
     def __init__(
