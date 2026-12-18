@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
@@ -14,6 +15,38 @@ MAX_AGENT_INPUT_REQUESTS = 3
 WORK_CHECKPOINT_LABEL_BYTES = 120
 WORK_CHECKPOINT_SUMMARY_BYTES = 1600
 WORK_CHECKPOINT_NEXT_STEP_BYTES = 400
+
+
+@dataclass(slots=True)
+class AgentStepTimer:
+    """Stall guard owned by the claim supervisor, refreshed by trusted dispatch."""
+
+    timeout: asyncio.Timeout
+    seconds: float
+    active: bool = True
+
+    def check(self) -> None:
+        if not self.active:
+            raise AgentDispatchStoppedError("The agent worker has stopped.")
+        deadline = self.timeout.when()
+        if self.timeout.expired() or (deadline is not None and asyncio.get_running_loop().time() >= deadline):
+            raise TimeoutError
+
+    def progress(self) -> None:
+        self.check()
+        self.timeout.reschedule(asyncio.get_running_loop().time() + self.seconds)
+
+    @contextmanager
+    def waiting_for_model(self) -> Iterator[None]:
+        # Waiting for a shared permit consumes no generation time. Cancellation
+        # and lease loss still interrupt the wait independently of this timer.
+        self.check()
+        self.timeout.reschedule(None)
+        try:
+            yield
+        finally:
+            if self.active:
+                self.progress()
 
 
 class AgentDispatchStoppedError(RuntimeError):

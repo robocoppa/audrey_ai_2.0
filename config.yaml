@@ -89,16 +89,23 @@ agent_tasks:
   model: "qwen4:latest"
   poll_seconds: 2.0
   lease_seconds: 60
+  # One running Agent per account. Each model call joins the shared GPU
+  # queue separately, so these slots do not raise GPU concurrency.
+  max_concurrent_users: 4
   # Worker claims per run; Run again renews this cap, retaining lifetime usage.
   max_attempts: 6
+  # Stall guard per admitted call. Progress and saved checkpoints refresh
+  # this timer. Waiting for chat or another Agent does not consume it.
   step_timeout_seconds: 600.0
-  # Optional title: admission/startup/generation, within step and active budgets.
+  # Optional title, including startup and generation after admission.
   title_timeout_seconds: 60.0
   max_operations: 96
   # Each coding run covers Plan, up to four Work passes and Review.
   # Run again renews operations for coding tasks. Active time stays cumulative.
   max_coding_operations: 256
-  max_active_seconds: 1800
+  # Track cumulative time for accounting. Set a number to also enforce a
+  # lifetime wall-clock cap, including queue waits, across all attempts.
+  max_active_seconds: null
   max_queued_per_user: 5
   max_queued_global: 50
   # Work and Review need room for task results as well as model reasoning.
@@ -110,7 +117,7 @@ agent_tasks:
   plan_max_tokens_per_call: 2048
   max_tool_rounds: 6
   # Coding needs separate rounds for discovery, edits, verification and export.
-  # Each call still consumes the task's operation and active-time allowances.
+  # Each call still consumes the task's operation allowance.
   max_coding_tool_rounds: 12
   # Saved boundaries inside Work. Set to 0 for a single Work pass.
   max_work_checkpoints: 3

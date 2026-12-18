@@ -147,8 +147,15 @@ def _limits(value: dict | None) -> dict:
             raise AgentTaskError("Invalid agent limits.")
         limits.update(value)
     for key, item in limits.items():
+        if key == "max_active_seconds" and item is None:
+            continue
         _integer(item, *_LIMIT_BOUNDS[key])
     return limits
+
+
+def _time_exhausted(record: dict) -> bool:
+    cap = record["limits"]["max_active_seconds"]
+    return cap is not None and record["active_seconds"] >= cap
 
 
 def _operations_left(record: dict) -> int:
@@ -359,7 +366,7 @@ class AgentsRepository:
 
     @staticmethod
     def _budget(record: dict) -> None:
-        if record["active_seconds"] >= record["limits"]["max_active_seconds"]:
+        if _time_exhausted(record):
             raise AgentTaskLimitError("Agent active execution allowance exhausted.")
 
     def _context(self, record: dict) -> dict | None:
@@ -918,7 +925,10 @@ class AgentsRepository:
                 "AND other.status='running' AND other.task_id!=t.task_id) "
                 "AND NOT EXISTS (SELECT 1 FROM app_watch_runs w WHERE w.user_id=t.user_id "
                 "AND w.status='running') "
-                "ORDER BY t.created_at,t.task_id LIMIT 1000", (_stamp(now),),
+                # A user's backlog joins the back of the line after a turn.
+                # Preserve FIFO within that account and among new arrivals.
+                "ORDER BY MAX(t.created_at,COALESCE((SELECT MAX(p.updated_at) FROM app_agent_tasks p "
+                "WHERE p.user_id=t.user_id AND p.attempts>0),'')),t.created_at,t.task_id LIMIT 1000", (_stamp(now),),
             ).fetchall()
             for row in rows:
                 record = self._record(row)
@@ -931,13 +941,10 @@ class AgentsRepository:
                     self._save(record)
                     insert_agent_notice(self._conn, record, created_at=record["updated_at"])
                     continue
-                if (
-                    record["attempts"] - record["attempt_base"] >= max_attempts
-                    or record["active_seconds"] >= record["limits"]["max_active_seconds"]
-                ):
+                if record["attempts"] - record["attempt_base"] >= max_attempts or _time_exhausted(record):
                     error = (
                         "Agent execution allowance exhausted."
-                        if record["active_seconds"] >= record["limits"]["max_active_seconds"]
+                        if _time_exhausted(record)
                         else "Automatic retry limit reached. Use Run again to retry this Agent."
                     )
                     record.update(status="failed", error=error)
@@ -1373,19 +1380,28 @@ class AgentsRepository:
             self._account(record)
             if action == "rerun":
                 self._queue_capacity(user_id, queue_limits or record["limits"])
+                # A deliberate rerun picks up the server's wall-clock policy,
+                # including older tasks that already hit the retired cap.
+                if admission_limits is not None and "max_active_seconds" in admission_limits:
+                    cap = queue_limits["max_active_seconds"]
+                    saved_cap = record["limits"]["max_active_seconds"]
+                    record["limits"]["max_active_seconds"] = (
+                        cap if cap is None or saved_cap is None else min(saved_cap, cap)
+                    )
                 self._budget(record)
+                limits = record["limits"].copy()
                 if record["coding_workspace"]:
                     # Adopt the server's current coding allowance, including
                     # for older exhausted tasks. Keep receipts and active time.
-                    limits = {**record["limits"], "operation_base": record["operations"]}
+                    limits["operation_base"] = record["operations"]
                     if admission_limits is not None and "max_operations" in admission_limits:
                         limits["max_operations"] = queue_limits["max_operations"]
-                    self._conn.execute(
-                        "UPDATE app_agent_tasks SET limits_json=? WHERE task_id=?",
-                        (json.dumps(limits), task_id),
-                    )
                 elif _operations_left(record) <= 0:
                     raise AgentTaskLimitError("Agent operation allowance exhausted.")
+                self._conn.execute(
+                    "UPDATE app_agent_tasks SET limits_json=? WHERE task_id=?",
+                    (json.dumps(limits), task_id),
+                )
                 # Explicit owner intent renews the retry and clarification allowances.
                 # Keep the lifetime attempt numbers and question history.
                 record["attempt_base"] = record["attempts"]

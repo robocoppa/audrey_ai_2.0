@@ -310,10 +310,9 @@ receive a generation attempt on their next explicitly started run. The title cal
 has a 64-token allowance and thinking disabled. After the owner confirmed a
 November 13 title `TimeoutError`, `agent_tasks.title_timeout_seconds` replaces the
 hardcoded ten-second deadline with a configurable 60-second default (greater than
-zero, at most 120 seconds). The same total deadline covers admission, verification
-and generation; the HTTP request uses that configured timeout too. It consumes
-the existing step and active-time budgets rather than adding time to them, so a
-custom shorter parent budget still takes precedence. Timeout keeps the fallback
+zero, at most 120 seconds). The timer starts after admission and covers
+verification and generation. The HTTP request uses that configured timeout too.
+A shorter parent budget still takes precedence. Timeout keeps the fallback
 and any reserved charge, releases admission and allows useful work to proceed when parent
 budgets remain. Local timeout/success/revocation checks pass; the owner confirmed the real local-model
 title recheck passed on November 13. It uses no cloud fallback and does not alter the
@@ -917,6 +916,14 @@ then GPU; cancellation returns queued or just-granted resources, and provider wo
 and its authority/usage scope stay in the original task. Title operations are
 reserved after admission, avoiding charges for titles cancelled while queued.
 
+The Agent dispatcher admits up to `agent_tasks.max_concurrent_users` accounts
+(default four). Each account can run one Agent or watch at a time. When a
+slot opens, an account's remaining backlog yields to other waiting accounts.
+The GPU still serves one local generation at a time under the default settings.
+The ten-minute stall timer pauses during admission and restarts on each
+admitted call, successful tool or model result, and saved Work checkpoint.
+Lease heartbeats alone cannot keep stalled work alive.
+
 The shared `fairness.background_aging_seconds` setting defaults to 30 seconds and
 accepts positive finite numbers up to 300. It is a priority threshold, not a
 completion deadline: occupied generations and earlier eligible work still finish.
@@ -1138,8 +1145,9 @@ same Plan. Unfinished reruns preserve their checkpoints. The Work view shows
 the saved checkpoints and marks a revised next action.
 
 `agent_tasks.max_work_checkpoints` defaults to three. The supported range is
-zero to five per Work stage. The existing operation and active-time limits
-cover all passes.
+zero to five per Work stage. Operations count across all passes. Audrey records
+cumulative time. New and explicitly rerun Agents use `max_active_seconds: null`
+by default. A numeric setting enforces a cumulative wall-clock limit.
 
 The focused [installed smoke](../reference/live-smoke-testing.md#installed-knowledge-agent-smoke)
 uses a separate ASGI application and temporary canonical data, plus the real task

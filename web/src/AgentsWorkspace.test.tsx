@@ -49,6 +49,10 @@ const savedOutput: api.AgentOutput = { file_id: "file_checklist", filename: "tas
 const selectedProjectFile: api.AudreyProjectFile = { id: "file-input", filename: "project-instructions.txt", mime: "text/plain", kind: "text", bytes: 900, status: "ready", uploaded_at: project.created_at, added_at: project.created_at };
 const fileInputs: api.AgentFileInputs = { current: true, files: [{ file_id: selectedProjectFile.id, filename: selectedProjectFile.filename, artifact: "text", chars: 500, total_chars: 900, truncated: true, origin: "upload" }] };
 const workProgress: api.AgentWorkProgress = { note: "**Draft supply total:** USD 260.30.", saved_at: "2026-11-16T20:01:00.123456+00:00" };
+const workCheckpoint: api.AgentWorkCheckpoint = {
+  number: 1, label: "Subtotal verified", summary: "Saved subtotal: **131.00**.",
+  next_step: "Ask for the approved ceiling.", replanned: true, saved_at: workProgress.saved_at,
+};
 
 beforeEach(() => {
   vi.spyOn(api, "listProjects").mockResolvedValue({ items: [], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
@@ -118,10 +122,7 @@ describe("AgentsWorkspace", () => {
   it.each(["paused", "completed"] as const)("shows committed Work checkpoints on a %s Agent", async (status) => {
     const saved = task({ status, steps: task().steps.map((step) => step.id === "research" ? {
       ...step, status: status === "completed" ? "completed" : "pending",
-      work_checkpoints: [{
-        number: 1, label: "Subtotal verified", summary: "Saved subtotal: **131.00**.",
-        next_step: "Ask for the approved ceiling.", replanned: true, saved_at: workProgress.saved_at,
-      }],
+      work_checkpoints: [workCheckpoint],
     } : step) });
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
@@ -137,22 +138,59 @@ describe("AgentsWorkspace", () => {
     else expect(screen.getByText(/Ask for the approved ceiling/)).toBeVisible();
   });
 
-  it("drops an old Work note when a newer rerun summary arrives before its full detail", async () => {
-    const saved = task({ status: "completed", steps: task().steps.map((step) => step.id === "research" ? { ...step, status: "completed", result: "Saved Work result.", progress: workProgress } : step) });
+  it("keeps expanded Work checkpoints and progress visible between each poll and its delayed detail", async () => {
+    vi.useFakeTimers();
+    const checkpoints = [workCheckpoint, { ...workCheckpoint, number: 2, label: "Ceiling received" }];
+    const saved = task({ steps: task().steps.map((step) => step.id === "research"
+      ? { ...step, progress: workProgress, work_checkpoints: checkpoints } : step) });
+    const next = { ...saved, revision: saved.revision + 1, steps: saved.steps.map((step) => step.id === "research"
+      ? { ...step, work_checkpoints: [...checkpoints, { ...workCheckpoint, number: 3, label: "Budget checked" }] } : step) };
+    const summary = { ...saved, summary: true, steps: task().steps.map((step) => ({ ...step, result: "" })) };
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [summary] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    await act(async () => { await Promise.resolve(); });
+    const disclosure = screen.getByLabelText("Work checkpoints");
+    fireEvent.click(disclosure);
+    fireEvent.click(screen.getByLabelText("View saved Work progress"));
+    for (const detail of [saved, next]) {
+      vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [{ ...summary, revision: detail.revision }] });
+      let finish!: (value: AgentTask) => void;
+      vi.mocked(api.getAgentTask).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(screen.getByLabelText("Work checkpoints")).toBe(disclosure);
+      expect(disclosure).toHaveTextContent("2 saved");
+      expect(screen.getByText("Ceiling received")).toBeVisible();
+      expect(screen.getByText("Draft supply total:")).toBeVisible();
+      await act(async () => finish(detail));
+    }
+    expect(disclosure).toHaveTextContent("3 saved");
+    expect(screen.getByText("Budget checked")).toBeVisible();
+  });
+
+  it.each(["queued rerun", "later running attempt"])("drops old Work details when a %s summary arrives before its full detail", async (transition) => {
+    const queued = transition === "queued rerun";
+    const saved = task({ status: queued ? "completed" : "running", steps: task().steps.map((step) => ({
+      ...step, status: queued ? "completed" : step.status,
+      ...(step.id === "research" ? { progress: workProgress, work_checkpoints: [workCheckpoint] } : {}),
+    })) });
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     render(<AgentsWorkspace />);
     agentSection("Agents");
     fireEvent.click(await screen.findByLabelText("View saved Work progress"));
     expect(screen.getByText("Draft supply total:")).toBeVisible();
-    const next = { ...saved, status: "queued" as const, revision: saved.revision + 1, summary: true,
-      steps: saved.steps.map((step) => ({ id: step.id, label: step.label, status: step.id === "plan" ? "completed" as const : "pending" as const, result: "" })),
+    expect(screen.getByLabelText("Work checkpoints")).toHaveTextContent("1 saved");
+    const next: AgentTask = { ...saved, status: queued ? "queued" : "running", revision: saved.revision + 1,
+      summary: true, attempts: queued ? saved.attempts : saved.attempts + 1,
+      steps: task().steps.map((step) => ({ ...step, status: queued && step.id !== "plan" ? "pending" : step.status, result: "" })),
     };
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [next] });
     vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
     await waitFor(() => expect(screen.queryByLabelText("View saved Work progress")).not.toBeInTheDocument());
     expect(screen.queryByText("Draft supply total:")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Work checkpoints")).not.toBeInTheDocument();
   });
 
   it("opens one main creation form while retaining sidebar history and restoring the draft after saved work", async () => {

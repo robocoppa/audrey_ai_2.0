@@ -537,6 +537,93 @@ async def test_heartbeat_cancels_work_after_pause_or_owner_revocation(state, rev
     assert row["result"] == ""
 
 
+@pytest.mark.parametrize("limit", [0, 17, 2.0, True])
+def test_dispatcher_rejects_invalid_concurrent_user_limit(limit):
+    with pytest.raises(ValueError, match="concurrent agent user limit"):
+        AgentRuntime(None, None, max_concurrent_users=limit)
+
+
+async def test_dispatcher_rotates_owners_on_completion_and_requeues_all_on_stop(state):
+    async def other_owner(name):
+        owner = await state.store.resolve_external_identity(
+            provider="test", subject=name, email=f"{name}@example.com",
+            display_name=name.title(), role="user", auth_method="test",
+        )
+        return SimpleNamespace(store=state.store, owner=owner)
+
+    bob, carol = await other_owner("bob"), await other_owner("carol")
+    first = await _create(state)
+    state.clock.advance(1)
+    same_owner = await _create(state, request_id="request-2")
+    state.clock.advance(1)
+    second = await _create(bob)
+    state.clock.advance(1)
+    third = await _create(carol)
+    started = {task["id"]: asyncio.Event() for task in (first, same_owner, second, third)}
+    release_second = asyncio.Event()
+    interrupted = set()
+
+    async def execute(task, step_id):
+        if step_id == "plan":
+            started[task["id"]].set()
+            if task["id"] == second["id"]:
+                await release_second.wait()
+            else:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    interrupted.add(task["id"])
+        return f"Saved {step_id}"
+
+    # A long poll makes the completion notification necessary for Carol to start.
+    runtime = AgentRuntime(state.store.agents, execute, poll_seconds=60, max_concurrent_users=2)
+    await runtime.start()
+    try:
+        async with asyncio.timeout(2):
+            await started[first["id"]].wait()
+            await started[second["id"]].wait()
+            assert (await _get(state, same_owner))["status"] == "queued"
+            assert (await _get(carol, third))["status"] == "queued"
+            release_second.set()
+            await started[third["id"]].wait()
+            assert (await _get(bob, second))["status"] == "completed"
+            assert (await _get(state, first))["status"] == "running"
+    finally:
+        await asyncio.wait_for(runtime.stop(), timeout=2)
+    assert interrupted == {first["id"], third["id"]}
+    assert (await _get(state, first))["status"] == "queued"
+    assert (await _get(carol, third))["status"] == "queued"
+    assert (await _get(state, same_owner))["attempts"] == 0
+
+
+async def test_stop_requeues_a_claim_returning_during_shutdown(state, monkeypatch):
+    task = await _create(state)
+    committed, release, started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    claim = state.store.agents.claim
+
+    async def delayed_claim(**kwargs):
+        result = await claim(**kwargs)
+        committed.set()
+        await release.wait()
+        return result
+
+    async def execute(_task, _step):
+        started.set()
+        return "Unexpected work"
+
+    monkeypatch.setattr(state.store.agents, "claim", delayed_claim)
+    runtime = _runtime(state, execute)
+    await runtime.start()
+    await asyncio.wait_for(committed.wait(), timeout=2)
+    stopping = asyncio.create_task(runtime.stop())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.wait_for(stopping, timeout=2)
+    assert not started.is_set()
+    saved = await _get(state, task)
+    assert saved["status"] == "queued" and saved["attempts"] == 1
+
+
 async def test_shutdown_requeues_and_the_next_runtime_continues_after_saved_plan(state):
     task = await _create(state)
     started, stopped = asyncio.Event(), asyncio.Event()
@@ -571,8 +658,9 @@ async def test_shutdown_requeues_and_the_next_runtime_continues_after_saved_plan
     assert saved["status"] == "completed" and saved["attempts"] == 2
 
 
-async def test_shutdown_does_not_wait_indefinitely_for_a_cancellation_resistant_provider(state):
-    task = await _create(state)
+@pytest.mark.parametrize("stalled", [False, True])
+async def test_shutdown_and_stall_timeout_bound_a_cancellation_resistant_provider(state, stalled):
+    task = await _create(state, limits={"max_active_seconds": None})
     provider_tasks = []
     started, cancelled, release, returned = (
         asyncio.Event(),
@@ -598,13 +686,15 @@ async def test_shutdown_does_not_wait_indefinitely_for_a_cancellation_resistant_
         returned.set()
         return "Late provider result"
 
-    runtime = _runtime(state, execute)
+    runtime = _runtime(state, execute, step_timeout_seconds=0.15 if stalled else 600)
     await runtime.start()
     await asyncio.wait_for(started.wait(), timeout=2)
     try:
+        if stalled:
+            await asyncio.wait_for(cancelled.wait(), timeout=2)
         await asyncio.wait_for(runtime.stop(), timeout=2)
         assert cancelled.is_set() and not returned.is_set()
-        assert (await _get(state, task))["status"] == "queued"
+        assert (await _get(state, task))["status"] == ("failed" if stalled else "queued")
     finally:
         release.set()
         await asyncio.wait_for(returned.wait(), timeout=2)
@@ -730,6 +820,25 @@ async def test_invalid_or_excessive_step_outputs_stop_without_retrying(state, re
     assert saved["result"] == "" and all(step["result"] == "" for step in saved["steps"])
 
 
+async def test_saved_work_can_progress_across_multiple_stall_windows(state):
+    task = await _create(state, limits={"max_active_seconds": None})
+    passes = 0
+
+    async def execute(_task, step_id):
+        nonlocal passes
+        if step_id == "research":
+            passes += 1
+            await asyncio.sleep(0.09)
+            if passes < 4:
+                return AgentWorkCheckpoint(f"Pass {passes}", f"Completed {passes}", "Continue")
+        return f"Saved {step_id}"
+
+    assert await _runtime(state, execute, step_timeout_seconds=0.2).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "completed" and saved["attempts"] == 1
+    assert len(saved["steps"][1]["work_checkpoints"]) == 3
+
+
 async def test_step_timeout_cancels_the_executor_and_saves_a_safe_terminal_error(state):
     task = await _create(state)
     stopped = asyncio.Event()
@@ -743,7 +852,21 @@ async def test_step_timeout_cancels_the_executor_and_saves_a_safe_terminal_error
     await _runtime(state, execute, step_timeout_seconds=0.02).run_once()
     saved = await _get(state, task)
     assert stopped.is_set() and saved["status"] == "failed"
-    assert saved["error"] == "Agent step exceeded its time limit."
+    assert "made no progress" in saved["error"]
+
+
+async def test_earlier_request_timeout_names_the_stage_and_keeps_the_saved_plan(state):
+    task = await _create(state)
+
+    async def execute(_task, step):
+        if step == "research":
+            raise TimeoutError("sensitive provider details")
+        return "Saved plan"
+
+    assert await _runtime(state, execute).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "failed" and saved["steps"][0]["result"] == "Saved plan"
+    assert saved["error"] == "A request timed out during Work. Use Run again to continue from saved work."
 
 
 async def test_server_operation_allowance_stops_before_the_next_model_step(state):

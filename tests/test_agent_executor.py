@@ -949,6 +949,110 @@ async def _coding_export_task(s, *, private=False):
     return task
 
 
+async def test_live_dispatcher_shares_one_gpu_between_owners_before_either_plan(state, monkeypatch):
+    other = await state.store.resolve_external_identity(
+        provider="test", subject="bob", email="bob@example.com", display_name="Bob",
+        role="user", auth_method="test",
+    )
+    gate = state.app.state.gate
+    started, queued, both_admitted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    acquire = gate.acquire
+    titles = []
+
+    @asynccontextmanager
+    async def observe_queue(*args, **kwargs):
+        if kwargs["user_id"] == other.storage_namespace:
+            queued.set()
+        async with acquire(*args, **kwargs):
+            yield
+
+    async def title():
+        titles.append(json.loads(state.provider_requests[-1].content)["messages"][-1]["content"])
+        if len(titles) == 1:
+            started.set()
+            await queued.wait()
+        else:
+            both_admitted.set()
+
+    monkeypatch.setattr(gate, "acquire", observe_queue)
+    state.on_title = title
+    await state.store.agents.create(user_id=state.owner.user_id, objective="Welcome Alice.", request_id="same-request")
+    runtime = AgentRuntime(state.store.agents, state.executor)
+    await runtime.start()
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        await state.store.agents.create(user_id=other.user_id, objective="Welcome Bob.", request_id="same-request")
+        runtime.wake()
+        await asyncio.wait_for(both_admitted.wait(), 3)
+        assert titles == ["Welcome Alice.", "Welcome Bob."]
+        assert [gpu["in_use"] for _, _, gpu in state.model_admissions[:2]] == [1, 1]
+        assert not _content_requests(state)
+    finally:
+        await runtime.stop()
+    assert not gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+
+
+async def test_coding_waits_for_chat_then_progresses_across_multiple_model_calls(file_state, monkeypatch):
+    s = file_state
+    s.app.state.cfg.raw["agent_tasks"]["title_timeout_seconds"] = 0.3
+    task = await _coding_export_task(s)
+    s.responses.extend([_answer("Exported revision 1."), _answer("Reviewed the library."), _coding_status()])
+
+    async def generation():
+        # Three Work generations exceed the stall window in aggregate.
+        await asyncio.sleep(0.13)
+
+    s.on_chat = generation
+    runtime = AgentRuntime(s.store.agents, s.executor, step_timeout_seconds=0.3)
+    gate = s.app.state.gate
+    queued = asyncio.Event()
+    acquire = gate.acquire
+
+    @asynccontextmanager
+    async def observe_queue(*args, **kwargs):
+        queued.set()
+        async with acquire(*args, **kwargs):
+            yield
+
+    monkeypatch.setattr(gate, "acquire", observe_queue)
+    async with asyncio.timeout(5):
+        async with acquire(_MODEL, location="local", user_id="other-owner"):
+            running = asyncio.create_task(runtime.run_once())
+            await queued.wait()
+            await asyncio.sleep(0.35)
+            assert not running.done() and not s.model_admissions and gate.pressure_snapshot()["waiting"] == 1
+        assert await running
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses, saved
+    assert saved["title"] == "Public Release Notes Research"
+    assert saved["outputs"][0]["filename"] == "library.zip"
+    assert not gate.pressure_snapshot()["in_use"]
+    assert not s.app.state.inflight.pressure_snapshot()["in_use"]
+
+
+async def test_stalled_admitted_generation_stops_and_releases_both_slots(state):
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, objective="Draft a welcome.", request_id="stalled",
+        limits=AgentSettings().task_limits(),
+    )
+    stopped = asyncio.Event()
+
+    async def stall():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    state.on_chat = stall
+    runtime = AgentRuntime(state.store.agents, state.executor, step_timeout_seconds=0.15)
+    assert await asyncio.wait_for(runtime.run_once(), 2)
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert stopped.is_set() and saved["status"] == "failed" and "made no progress" in saved["error"]
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+
+
 @pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("last_round", [False, True])
 async def test_coding_review_refreshes_zip_even_on_last_round(file_state, private, last_round):
@@ -1108,6 +1212,8 @@ async def test_configured_coding_run_can_use_four_work_passes_and_review_the_exp
             "request_id": "four-passes", "project_id": project.project_id, "coding_workspace": True,
         })
         assert started.status_code == 201, started.text
+        limits = s.store._conn.execute("SELECT limits_json FROM app_agent_tasks").fetchone()[0]
+        assert json.loads(limits)["max_active_seconds"] is None
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
         saved = (await client.get(f"/api/agents/{started.json()['id']}")).json()
         assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses, saved
@@ -1983,7 +2089,9 @@ async def test_configured_title_timeout_allows_a_slow_title_to_complete(state):
 
 async def test_title_timeout_is_optional_and_keeps_its_uncertain_operation_charge(state, caplog):
     task = await _step(state, generated_title=False)
-    state.app.state.cfg.raw["agent_tasks"]["title_timeout_seconds"] = 0.01
+    # Leave time for SQLite authorization and event writes before stalling
+    # inside the transport. This case requires a dispatched request.
+    state.app.state.cfg.raw["agent_tasks"]["title_timeout_seconds"] = 0.15
 
     async def slow_title():
         await asyncio.sleep(1)

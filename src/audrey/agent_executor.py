@@ -8,7 +8,14 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import (
+    AsyncExitStack,
+    ExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -26,6 +33,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentStepTimer,
     AgentWorkCheckpoint,
     agent_dispatch_scope,
 )
@@ -552,12 +560,13 @@ class AgentSettings(BaseModel):
     model: Literal["qwen4:latest"] = "qwen4:latest"
     poll_seconds: float = Field(default=2.0, gt=0, le=60)
     lease_seconds: int = Field(default=60, ge=2, le=300)
+    max_concurrent_users: int = Field(default=4, ge=1, le=16)
     max_attempts: int = Field(default=6, ge=1, le=20, description="Worker claims per explicitly started run.")
     step_timeout_seconds: float = Field(default=600.0, gt=0, le=1800)
     title_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
     max_operations: int = Field(default=96, ge=3, le=1000)
     max_coding_operations: int | None = Field(default=None, ge=3, le=1000)
-    max_active_seconds: int = Field(default=1800, ge=30, le=7200)
+    max_active_seconds: int | None = Field(default=None, ge=30, le=7200)
     max_queued_per_user: int = Field(default=5, ge=1, le=20)
     max_queued_global: int = Field(default=50, ge=1, le=1000)
     max_tokens_per_call: int = Field(default=8192, ge=128, le=8192)
@@ -574,7 +583,7 @@ class AgentSettings(BaseModel):
             return self.max_coding_tokens_per_call
         return self.max_tokens_per_call
 
-    def task_limits(self, *, coding_workspace: bool = False) -> dict[str, int]:
+    def task_limits(self, *, coding_workspace: bool = False) -> dict[str, int | None]:
         limits = {
             key: getattr(self, key)
             for key in (
@@ -862,6 +871,23 @@ async def _check_coding_progress(
     raise AgentDispatchStoppedError("Audrey could not confirm that the coding work finished. Saved changes are retained.")
 
 
+class _AgentGenerationGate(BackgroundGenerationGate):
+    """Stop the stall clock only while queued, including any handoff to chat."""
+
+    def __init__(self, app, timer: AgentStepTimer | None):
+        super().__init__(app.state.gate, app.state.inflight)
+        self.timer = timer
+
+    @asynccontextmanager
+    async def acquire(self, model: str, *, location: str, user_id: str | None = None):
+        async with AsyncExitStack() as stack:
+            with self.timer.waiting_for_model() if self.timer else nullcontext():
+                await stack.enter_async_context(super().acquire(model, location=location, user_id=user_id))
+            yield
+            if self.timer:
+                self.timer.progress()
+
+
 class ResearchAgentExecutor:
     """Execute and check follow-ups with one verified local model."""
 
@@ -890,26 +916,26 @@ class ResearchAgentExecutor:
             client, settings.model, task_id=task["id"], step_id="title",
             repository=repository, lease=lease, authorize=authorize,
         )
-        generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
+        generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
         try:
-            async with asyncio.timeout(settings.title_timeout_seconds):
-                with local.scope(), generation_budget(check_title, record_title):
-                    async with generation_gate.acquire(
-                        settings.model, location="local", user_id=principal.storage_namespace,
-                    ):
-                        await authorize()
-                        operation_id = await repository.reserve_title_operation(**lease, step_id=step_id)
-                        if operation_id is None:
-                            return
-                        response = await local.chat(
-                            model=settings.model,
-                            messages=[
-                                {"role": "system", "content": _TITLE_SYSTEM},
-                                {"role": "user", "content": task["objective"]},
-                            ],
-                            options={"temperature": 0, "num_predict": _TITLE_MAX_TOKENS},
-                            think=False, timeout_s=settings.title_timeout_seconds,
-                        )
+            with local.scope(), generation_budget(check_title, record_title):
+                async with (
+                    generation_gate.acquire(settings.model, location="local", user_id=principal.storage_namespace),
+                    asyncio.timeout(settings.title_timeout_seconds),
+                ):
+                    await authorize()
+                    operation_id = await repository.reserve_title_operation(**lease, step_id=step_id)
+                    if operation_id is None:
+                        return
+                    response = await local.chat(
+                        model=settings.model,
+                        messages=[
+                            {"role": "system", "content": _TITLE_SYSTEM},
+                            {"role": "user", "content": task["objective"]},
+                        ],
+                        options={"temperature": 0, "num_predict": _TITLE_MAX_TOKENS},
+                        think=False, timeout_s=settings.title_timeout_seconds,
+                    )
             message = response.get("message")
             raw_title = message.get("content", "") if isinstance(message, dict) else ""
             title = normalize_agent_title(raw_title)
@@ -1182,6 +1208,8 @@ class ResearchAgentExecutor:
             await repository.finish_event(
                 **lease, seq=seq, state="failed" if failed else "completed", duration_ms=duration_ms,
             )
+            if not failed and (timer := task.get("_step_timer")):
+                timer.progress()
 
         async def finish_export() -> int | None:
             """Allow one native publication after the last edit, never another model tool round."""
@@ -1218,7 +1246,7 @@ class ResearchAgentExecutor:
             return pending["revision"]
 
         options = {"num_predict": max_tokens}
-        generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
+        generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
         retrieved = []
 
         async def check_follow_up(question: str) -> None:
@@ -1234,10 +1262,10 @@ class ResearchAgentExecutor:
             try:
                 with generation_budget(check_generation, record_generation):
                     async with (
-                        asyncio.timeout(timeout),
                         generation_gate.acquire(
                             settings.model, location="local", user_id=principal.storage_namespace,
                         ),
+                        asyncio.timeout(timeout),
                     ):
                         decision = await local.chat(
                             model=settings.model,

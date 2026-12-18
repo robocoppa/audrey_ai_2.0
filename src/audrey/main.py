@@ -403,6 +403,7 @@ async def lifespan(app: FastAPI):
     agent_runtime = AgentRuntime(
         application_store.agents,
         ResearchAgentExecutor(app),
+        max_concurrent_users=saved_agent_settings.max_concurrent_users,
         poll_seconds=saved_agent_settings.poll_seconds,
         lease_seconds=saved_agent_settings.lease_seconds,
         max_attempts=saved_agent_settings.max_attempts,

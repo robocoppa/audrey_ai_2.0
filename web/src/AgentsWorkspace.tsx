@@ -71,19 +71,27 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
     const privateRequired = task.private_required ?? saved?.private_required;
     if ((saved?.revision ?? -1) > task.revision) continue;
     if (task.summary && saved) {
+      const sameRevision = task.revision === saved.revision;
       tasks.set(task.id, {
         ...task,
         ...(privateRequired !== undefined ? { private_required: privateRequired } : {}),
         result: saved.result,
         outputs: task.outputs ?? saved.outputs,
         file_inputs: task.file_inputs ?? saved.file_inputs,
-        input_requests: task.revision === saved.revision ? saved.input_requests : task.input_requests,
+        input_requests: sameRevision ? saved.input_requests : task.input_requests,
         steps: task.steps.map((step) => {
           const previous = saved.steps.find(({ id }) => id === step.id);
-          return { ...step, result: previous?.result ?? "",
-            ...(task.revision === saved.revision && previous?.progress ? { progress: previous.progress } : {}) };
+          // List polls omit Work details even when a live operation advances the revision.
+          // A rerun can reset completed Work before the next attempt starts.
+          const keepWork = sameRevision || (task.attempts === saved.attempts && saved.status !== "completed"
+            && (previous?.status !== "completed" || step.status === "completed"));
+          return {
+            ...step, result: previous?.result ?? "",
+            ...(keepWork && previous?.progress ? { progress: previous.progress } : {}),
+            ...(keepWork && previous?.work_checkpoints ? { work_checkpoints: previous.work_checkpoints } : {}),
+          };
         }),
-        summary: task.revision === saved.revision ? saved.summary : true,
+        summary: sameRevision ? saved.summary : true,
       });
     } else tasks.set(task.id, privateRequired === undefined ? task : { ...task, private_required: privateRequired });
   }

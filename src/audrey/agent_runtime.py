@@ -20,6 +20,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentStepTimer,
     AgentWorkCheckpoint,
 )
 from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, AgentTaskLimitError
@@ -35,12 +36,11 @@ class _RejectedStepError(ValueError):
 
 
 class AgentRuntime:
-    """One queued task at a time, sharing Audrey's existing model admission.
+    """Dispatch one task per active owner through Audrey's shared model admission.
 
-    ``run_once`` is also available without starting the dispatcher, for isolated
-    checks. Attempt history, operation and active-time accounting is repository-owned
-    and persists across process restarts, pause and resume. An explicit rerun
-    renews retries and, for coding tasks, operations. Active time stays cumulative.
+    The repository serializes claims against other agents and watches for the
+    same owner. Each local generation then competes for a slot at the GPU gate.
+    ``run_once`` remains serialized for isolated checks without the dispatcher.
     """
 
     def __init__(
@@ -51,6 +51,7 @@ class AgentRuntime:
         poll_seconds: float = 2,
         lease_seconds: int = 60,
         max_attempts: int = 6,
+        max_concurrent_users: int = 4,
         step_timeout_seconds: float = 600,
         max_output_chars: int = 64000,
         max_work_checkpoints: int = DEFAULT_WORK_CHECKPOINTS,
@@ -61,6 +62,8 @@ class AgentRuntime:
             raise ValueError("Invalid agent lease duration.")
         if type(max_attempts) is not int or not 1 <= max_attempts <= 100:
             raise ValueError("Invalid agent attempt limit.")
+        if type(max_concurrent_users) is not int or not 1 <= max_concurrent_users <= 16:
+            raise ValueError("Invalid concurrent agent user limit.")
         if not math.isfinite(step_timeout_seconds) or not 0 < step_timeout_seconds <= 3600:
             raise ValueError("Invalid agent step timeout.")
         if type(max_output_chars) is not int or not 1 <= max_output_chars <= 64000:
@@ -70,6 +73,7 @@ class AgentRuntime:
         self.repository, self.executor = repository, executor
         self.poll_seconds, self.lease_seconds = poll_seconds, lease_seconds
         self.max_attempts = max_attempts
+        self.max_concurrent_users = max_concurrent_users
         self.step_timeout_seconds, self.max_output_chars = step_timeout_seconds, max_output_chars
         self.max_work_checkpoints = max_work_checkpoints
         self._wake = asyncio.Event()
@@ -87,40 +91,67 @@ class AgentRuntime:
         """Requeue interrupted work after revoking its lease, then stop polling."""
         self._stopping = True
         self.wake()
-        worker, self._worker = self._worker, None
+        worker = self._worker
         if worker is None:
             return
-        worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await worker
+        # A SQLite claim runs in a thread. Let the supervisor receive and
+        # release its lease even if shutdown arrives during the transaction.
+        await asyncio.shield(worker)
+        if self._worker is worker:
+            self._worker = None
 
     def wake(self) -> None:
         self._wake.set()
 
     async def _dispatch(self) -> None:
-        while not self._stopping:
-            self._wake.clear()
-            try:
-                await self.run_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:  # noqa: BLE001 - keep the lifecycle worker available
-                # Provider/storage errors can contain credentials or source text.
-                logger.warning("Agent dispatcher cycle failed (%s)", type(error).__name__)
-            try:
-                async with asyncio.timeout(self.poll_seconds):
-                    await self._wake.wait()
-            except TimeoutError:
-                pass
+        running: set[asyncio.Task[None]] = set()
+        shutdown = asyncio.get_running_loop().create_future()
+
+        def finished(job: asyncio.Task[None]) -> None:
+            running.discard(job)
+            self.wake()
+            if not job.cancelled() and (error := job.exception()) is not None:
+                logger.warning("Agent worker failed (%s)", type(error).__name__)
+
+        try:
+            while not self._stopping:
+                self._wake.clear()
+                try:
+                    while not self._stopping and len(running) < self.max_concurrent_users:
+                        task = await self._claim()
+                        if task is None:
+                            break
+                        job = asyncio.create_task(self._run_claim(task, shutdown), name="audrey-agent-owner")
+                        running.add(job)
+                        job.add_done_callback(finished)
+                except Exception as error:  # noqa: BLE001 - keep the lifecycle worker available
+                    # Provider/storage errors can contain credentials or source text.
+                    logger.warning("Agent dispatcher cycle failed (%s)", type(error).__name__)
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(self.poll_seconds):
+                        await self._wake.wait()
+        finally:
+            # Interrupt active work without cancelling a worker halfway
+            # through releasing its lease after a failure or timeout.
+            shutdown.set_result(None)
+            await asyncio.gather(*running, return_exceptions=True)
+
+    async def _claim(self) -> dict | None:
+        task = await self.repository.claim(
+            lease_seconds=self.lease_seconds, max_attempts=self.max_attempts
+        )
+        if task is not None and self._stopping:
+            message, retry = self._failure(asyncio.CancelledError())
+            await self.repository.fail(**self._lease(task), error=message, retry=retry)
+            return None
+        return task
 
     async def run_once(self) -> bool:
         """Claim and execute at most one task; return whether one was claimed."""
         async with self._run_lock:
-            if self._stopping:
+            if self._stopping or self._worker is not None:
                 return False
-            task = await self.repository.claim(
-                lease_seconds=self.lease_seconds, max_attempts=self.max_attempts
-            )
+            task = await self._claim()
             if task is None:
                 return False
             await self._run_claim(task)
@@ -134,24 +165,37 @@ class AgentRuntime:
             "fence": task["fence"],
         }
 
-    async def _run_claim(self, task: dict) -> None:
+    async def _run_claim(self, task: dict, shutdown: asyncio.Future[None] | None = None) -> None:
         lease = self._lease(task)
-        work = asyncio.create_task(self._execute_steps(task), name="audrey-agent-steps")
+        # Time the supervisor so even an executor ignoring cancellation cannot
+        # keep renewing its lease. Heartbeats never reset the stall deadline.
+        timer = AgentStepTimer(asyncio.timeout(self.step_timeout_seconds), self.step_timeout_seconds)
+        work = asyncio.create_task(self._execute_steps(task, timer), name="audrey-agent-steps")
         watchdog = asyncio.create_task(self._heartbeat(lease), name="audrey-agent-lease")
         try:
-            remaining = task["limits"]["max_active_seconds"] - task.get("active_seconds", 0)
-            if remaining <= 0:
+            cap = task["limits"]["max_active_seconds"]
+            remaining = None if cap is None else cap - task.get("active_seconds", 0)
+            if remaining is not None and remaining <= 0:
                 raise _RejectedStepError("Agent execution time limit reached.")
-            async with asyncio.timeout(remaining):
-                done, _ = await asyncio.wait((work, watchdog), return_when=asyncio.FIRST_COMPLETED)
+            async with asyncio.timeout(remaining), timer.timeout:
+                pending = (work, watchdog, shutdown) if shutdown is not None else (work, watchdog)
+                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                if shutdown in done:
+                    raise asyncio.CancelledError
                 if watchdog in done:
                     await watchdog
                 await work
         except BaseException as error:
             # Revoke before waiting for provider cleanup. A callback that ignores
             # cancellation cannot commit, or perform a new guarded dispatch.
+            timer.active = False
             work.cancel()
             watchdog.cancel()
+            if isinstance(error, TimeoutError) and timer.timeout.expired():
+                error = _RejectedStepError(
+                    f"The agent made no progress for {self.step_timeout_seconds:g} seconds. "
+                    "Use Run again to continue from saved work."
+                )
             message, retry = self._failure(error)
             try:
                 await self.repository.fail(**lease, error=message, retry=retry)
@@ -162,6 +206,7 @@ class AgentRuntime:
             if isinstance(error, asyncio.CancelledError):
                 raise
         finally:
+            timer.active = False
             await self._cancel_tasks(work, watchdog)
 
     async def _heartbeat(self, lease: dict) -> None:
@@ -170,7 +215,7 @@ class AgentRuntime:
             await asyncio.sleep(interval)
             await self.repository.heartbeat(**lease, lease_seconds=self.lease_seconds)
 
-    async def _execute_steps(self, task: dict) -> None:
+    async def _execute_steps(self, task: dict, timer: AgentStepTimer) -> None:
         if tuple(step.get("id") for step in task["steps"]) != _STEP_IDS:
             raise _RejectedStepError("Saved agent plan is invalid.")
         lease = self._lease(task)
@@ -178,21 +223,16 @@ class AgentRuntime:
             step = next(step for step in task["steps"] if step["id"] == step_id)
             if step["status"] == "completed":
                 continue
-            saved = await self._execute_step(task, step_id=step_id, lease=lease)
+            saved = await self._execute_step(task, step_id=step_id, lease=lease, timer=timer)
             if saved is None:
                 return
             task = saved
         final = next(step["result"] for step in task["steps"] if step["id"] == "review")
         await self.repository.complete(**lease, result=final)
 
-    async def _execute_step(self, task: dict, *, step_id: str, lease: dict) -> dict | None:
-        loop = asyncio.get_running_loop()
-        # Work checkpoints share this stage's deadline within the claim.
-        deadline = None
+    async def _execute_step(self, task: dict, *, step_id: str, lease: dict, timer: AgentStepTimer) -> dict | None:
         input_correction = None
         while True:
-            if deadline is not None and loop.time() >= deadline:
-                raise _RejectedStepError("Agent step exceeded its time limit.")
             # Reserve before model/tool dispatch; unknown crash outcomes retain
             # their charge even when only the uncommitted segment is repeated.
             operation_id = await self.repository.reserve_operation(**lease, step_id=step_id)
@@ -201,24 +241,23 @@ class AgentRuntime:
                 execution_task["input_correction"] = input_correction
             if step_id == "research":
                 execution_task["work_checkpoint_limit"] = self.max_work_checkpoints
-            if deadline is None:
-                deadline = loop.time() + self.step_timeout_seconds
             try:
-                if loop.time() >= deadline:
-                    raise TimeoutError
-                async with asyncio.timeout_at(deadline):
-                    result = await self.executor(execution_task, step_id)
-                if loop.time() >= deadline:
-                    raise TimeoutError
+                timer.progress()
+                execution_task["_step_timer"] = timer
+                result = await self.executor(execution_task, step_id)
+                timer.check()
             except AgentClarificationRejectedError as error:
-                # Correct one rejected question within the same claim, time and
+                # Correct one rejected question within the same claim and
                 # operation budget. A rejection never becomes a saved question.
                 if input_correction is not None:
                     raise
                 input_correction = error.correction
                 continue
             except TimeoutError:
-                raise _RejectedStepError("Agent step exceeded its time limit.") from None
+                label = next(step["label"] for step in task["steps"] if step["id"] == step_id)
+                raise _RejectedStepError(
+                    f"A request timed out during {label}. Use Run again to continue from saved work."
+                ) from None
             if isinstance(result, AgentWorkCheckpoint):
                 if step_id != "research":
                     raise _RejectedStepError("Only Work can save a checkpoint.")

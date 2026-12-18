@@ -277,6 +277,20 @@ async def test_claim_is_atomic_and_one_running_task_per_owner(state):
     assert (await state.store.agents.claim())["user_id"] == state.other.user_id
 
 
+async def test_an_older_backlog_yields_the_next_slot_to_another_waiting_account(state):
+    first = await _create(state)
+    state.clock.advance(1)
+    second = await _create(state, request_id="second")
+    claim = await state.store.agents.claim()
+    assert claim["id"] == first["id"]
+    state.clock.advance(1)
+    other = await _create(state, user_id=state.other.user_id)
+    state.clock.advance(1)
+    await state.store.agents.fail(**_lease(claim), error="Stopped")
+    assert (await state.store.agents.claim())["id"] == other["id"]
+    assert (await state.store.agents.claim())["id"] == second["id"]
+
+
 async def test_claim_is_atomic_between_separate_store_connections(state):
     await _create(state)
     second = ApplicationStore(state.store.path)
@@ -759,6 +773,19 @@ async def test_coding_operation_window_survives_restart_answer_resume_and_automa
     timed_out = await agents.fail(**_lease(again), error="Timed out")
     with pytest.raises(AgentTaskError, match="active execution allowance exhausted"):
         await _control(state, timed_out, "rerun", admission_limits={"max_active_seconds": 100})
+
+    # The current server explicitly disables the lifetime deadline. Run again
+    # must also work for a task saved before the setting changed.
+    await _control(state, timed_out, "rerun", admission_limits={"max_active_seconds": None})
+    renewed = await agents.claim(lease_seconds=3600)
+    assert renewed["limits"]["max_active_seconds"] is None
+    assert renewed["active_seconds"] == 10 and renewed["steps"][0]["result"] == "Saved plan"
+    state.clock.advance(2000)
+    await agents.heartbeat(**_lease(renewed))
+    await agents.reserve_operation(**_lease(renewed), step_id="research")
+    await agents.fail(**_lease(renewed), error="Retry", retry=True)
+    retry = await agents.claim()
+    assert retry["active_seconds"] == 2010 and retry["operations"] == renewed["operations"] + 1
 
 
 @pytest.mark.parametrize("scope", ["owner", "global"])
