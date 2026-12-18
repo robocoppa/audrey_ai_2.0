@@ -182,7 +182,10 @@ def configured_models(cfg: Config) -> tuple[ServedModel, ...]:
         return tuple(models)
 
     registry = ModelRegistry(cfg)
+    excluded = set(native.get("excluded_tags", ()))
     for concrete in passthrough.get("allowed_models") or ():
+        if concrete in excluded:
+            continue
         models.append(
             _direct_model(
                 str(concrete),
@@ -199,8 +202,8 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
 
     `passthrough.allowed_models` remains the explicit contract for `/v1`
     compatibility clients. The native application is different: it discovers
-    the models this Ollama instance can actually serve, then applies Audrey's
-    own enabled/audience policies. If discovery is unavailable, the configured
+    installed tags, removes excluded tags before policy overrides, then applies
+    Audrey's enabled/audience policies. If discovery is unavailable, the configured
     catalog is retained so Audrey workflows and known recovery controls remain
     usable.
     """
@@ -225,6 +228,7 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
     overrides = native.get("entries") or {}
     registry = ModelRegistry(cfg)
     tags_with_dates = _installed_tags(installed)
+    excluded = set(native.get("excluded_tags", ()))
     workflows = tuple(model for model in configured if model.kind == "workflow")
     directs = tuple(
         _direct_model(
@@ -236,8 +240,12 @@ async def discover_models(cfg: Config, ollama: Any | None) -> ModelInventory:
             digest=digest,
         )
         for concrete, modified_at, digest in tags_with_dates
+        if concrete not in excluded
     )
-    warning = "" if directs else "Ollama reported no installed models."
+    warning = ""
+    if not directs:
+        warning = ("All installed models are excluded from the catalog."
+                   if tags_with_dates else "Ollama reported no installed models.")
     return ModelInventory(workflows + directs, "ollama", warning)
 
 

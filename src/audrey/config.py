@@ -398,9 +398,16 @@ def _validate_native_models(merged: dict[str, Any]) -> None:
         "video",
     }
     errors: list[str] = []
-    unknown_native_keys = sorted(set(native) - {"direct_defaults", "entries"})
+    unknown_native_keys = sorted(set(native) - {"direct_defaults", "entries", "excluded_tags"})
     if unknown_native_keys:
         errors.append("unsupported fields: " + ", ".join(unknown_native_keys))
+    excluded = native.get("excluded_tags", [])
+    if not isinstance(excluded, list) or not all(
+        isinstance(tag, str) and tag and tag == tag.strip() for tag in excluded
+    ):
+        errors.append("excluded_tags: expected a list of exact model tags")
+    elif len(set(excluded)) != len(excluded):
+        errors.append("excluded_tags: duplicate model tag")
     passthrough = merged.get("passthrough") or {}
     if not isinstance(passthrough, dict):
         errors.append("passthrough: expected an object")

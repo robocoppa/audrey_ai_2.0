@@ -218,9 +218,10 @@ class TestConfigReading:
         pools, locations = ae.load_pools(raw)
         assert "deep_panel" in pools
         assert locations, "model_registry should give a name→location map"
-        # Cross-check the two cloud-detection paths agree on a real model.
-        assert ae.is_cloud("glm-5.2:cloud", locations) is True
-        assert ae.is_cloud("qwen3.6:35b", locations) is False
+        # Check real registry entries so suffix inference alone cannot pass.
+        assert {"deepseek-v4.1-flash:1214-cloud", "qwen4:latest"} <= locations.keys()
+        assert ae.is_cloud("deepseek-v4.1-flash:1214-cloud", locations) is True
+        assert ae.is_cloud("qwen4:latest", locations) is False
 
     def test_the_ceiling_comes_from_config_and_defaults_to_graphs_own(self):
         raw = ae.read_config(_ROOT / "config.yaml")
@@ -231,8 +232,8 @@ class TestConfigReading:
     def test_an_escalated_panel_costs_more_cloud_calls_than_the_gotcha_says(self):
         """`Standing gotchas` says "two cloud models" — it counts workers only.
 
-        The synthesizer is `glm-5.2:cloud` too, so the unit of spend was already
-        three. Pinned against the LIVE config so a pool edit surfaces here rather
+        The synthesizer is also a cloud model, bringing the count to three.
+        Pinned against the LIVE config so a pool edit surfaces here rather
         than quietly changing what an escalation costs. It has now caught the
         change in both directions: `minimax-m3:cloud` joining `code` on
         2026-08-15 (`(4, 5) != (3, 4)`), and leaving again on 2026-08-16, which

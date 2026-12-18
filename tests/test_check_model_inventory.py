@@ -115,6 +115,9 @@ class TestTheRealConfigIsFullyCovered:
         )
         # And the load-bearing ones.
         assert "router.model" in paths
+        assert "agent_tasks.model" in paths
+        assert "title_generation.model" in paths
+        assert "history_embedding.model" in paths
         assert any("tool_capable_models" in p for p in paths)
         assert "text_embedding.model" in paths
         assert any(p.startswith("model_registry.vl") for p in paths)

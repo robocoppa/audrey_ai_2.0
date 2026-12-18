@@ -176,7 +176,7 @@ USAGE
     # is the input for evals/eval_compare.py's case-by-model matrix:
     .venv/bin/python evals/eval_research.py \\
         --cases evals/cases/eval_prompts_code_models.json \\
-        --models 'audrey_passthrough/qwen3.8:latest,audrey_passthrough/kimi-k2.7-code:cloud' \\
+        --models 'audrey_passthrough/qwen4:latest,audrey_passthrough/kimi-k3.1-pro:cloud' \\
         --save-json evals/results/2026-07-10-code-sweep-results.json
 
 EXIT CODES

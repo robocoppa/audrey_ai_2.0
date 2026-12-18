@@ -49,6 +49,19 @@ def test_inventory_check_never_generates(monkeypatch, bakeoff, tmp_path, capsys)
     assert not capture.exists()
 
 
+def test_cloud_comparisons_use_current_models_without_duplicate_arms(bakeoff):
+    for preset in ("cloud-bakeoff", "qwen4-performance", "cloud-refresh-performance", "cloud-refresh-quality"):
+        tags = bakeoff._selected_models(None, preset=preset)
+        assert [tag for tag in tags if tag.startswith("deepseek-")] == ["deepseek-v4.1-flash:1214-cloud"]
+        assert [tag for tag in tags if tag.startswith("glm-")] == ["glm-5.4:cloud"]
+        assert all(tag == "kimi-k3.1-pro:cloud" for tag in tags if tag.startswith("kimi-"))
+        assert len(tags) == len(set(tags))
+    assert "ergo:cloud" in bakeoff.BASELINES
+    assert set(tag for tag in bakeoff.QWEN4_MODELS if tag.startswith("qwen")) == {
+        "qwen4:latest", "qwen3.8:latest",
+    }
+
+
 @pytest.mark.parametrize(("preset", "missing"), [
     ("cloud-bakeoff", "hy4:cloud"),
     ("cloud-refresh-performance", "ergo:cloud"),
@@ -355,9 +368,9 @@ def parse_duration(s):
         assert set(body) == {"model", "messages", "stream"}
         assert body["stream"]
         requests.append(body)
-        if body["model"] == "deepseek-v4-pro:cloud":
+        if body["model"] == "deepseek-v4.1-flash:1214-cloud":
             return httpx.Response(429)
-        answer = code.replace("3600", "360") if body["model"] == "glm-5.3:cloud" else code
+        answer = code.replace("3600", "360") if body["model"] == "glm-5.4:cloud" else code
         frames = [
             {"message": {"thinking": "private thinking"}, "done": False},
             {"message": {"content": f"```python\n{answer}```"}, "done": False},
@@ -397,16 +410,16 @@ def parse_duration(s):
     assert "| `kimi-k3.1-pro:cloud` | Candidate | 2/2 | 2/2 |" in comparison.read_text()
     assert "ValueError" in answers.read_text()
     assert records[0]["checks"]["code_runs"] is True
-    glm = next(record for record in records if record["model"] == "glm-5.3:cloud")
+    glm = next(record for record in records if record["model"] == "glm-5.4:cloud")
     assert glm["checks"]["code_runs"] is False
     hy4 = next(record for record in records if record["model"] == "hy4:cloud")
     assert hy4["checks"]["not_truncated"] is False
     assert hy4["ollama"]["output_tokens"] == 90
-    deepseek = next(record for record in records if record["model"] == "deepseek-v4-pro:cloud")
+    deepseek = next(record for record in records if record["model"] == "deepseek-v4.1-flash:1214-cloud")
     assert deepseek["error"] == "HTTP 429 from Ollama"
     minimax = next(record for record in records if record["model"] == "minimax-m3.1-flash:cloud")
     assert minimax["error"] == "Ollama stream ended before its done frame"
-    assert "| `deepseek-v4-pro:cloud` | Baseline | 0/2 |" in comparison.read_text()
+    assert "| `deepseek-v4.1-flash:1214-cloud` | Baseline | 0/2 |" in comparison.read_text()
 
     capture.write_text("\n".join(capture.read_text().splitlines()[:-1]) + "\n")
     with pytest.raises(ValueError, match="capture is incomplete"):

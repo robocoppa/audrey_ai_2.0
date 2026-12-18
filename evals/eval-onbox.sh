@@ -45,7 +45,7 @@
 #   # Per-model sweep (MODELS= adds --models + a results JSON next to the
 #   # answers file; feed that JSON to evals/eval_compare.py afterwards):
 #   CASES=eval_prompts_code_models.json LABEL=code-sweep \
-#     MODELS='audrey_passthrough/qwen3.8:latest,audrey_passthrough/kimi-k2.7-code:cloud' \
+#     MODELS='audrey_passthrough/qwen4:latest,audrey_passthrough/kimi-k3.1-pro:cloud' \
 #     evals/eval-onbox.sh
 #
 # NOTE: harness + case files are MOUNTED from ./evals at run time, so editing

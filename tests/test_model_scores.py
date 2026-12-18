@@ -224,6 +224,16 @@ def test_large_catalog_preserves_requested_model_and_report_in_advice_budget():
     assert "## Model picker scores" in content
 
 
+def test_replacement_guidance_fits_advice_excerpt_without_offering_retired_models():
+    content = model_advice_message("What replaced DeepSeek V4 Pro?", configured_models(CFG))["content"]
+    choices, report = content.split("Language model field report excerpts:")
+    assert "DeepSeek V4.1 Flash 1214" in report
+    assert "Kimi K3.1 Pro" in report
+    assert "GLM 5.4" in report
+    assert "## The useful findings" in report
+    assert "direct/deepseek-v4-pro:cloud" not in choices
+
+
 def test_supplemental_scores_match_saved_checks_and_exclude_unmeasured_results():
     entries = json.loads((EVALS / "model-scorecards.json").read_text())
     for report in ("2026-12-17-picker-skills.json", "2026-12-17-picker-vision.json"):

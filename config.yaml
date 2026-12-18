@@ -43,7 +43,7 @@ router:
   # happens in EVERY arm, thinking or not, so thinking never bought it.
   #
   # ⚠️⚠️ And that expensive one is worth knowing generally: **`reasoning` is
-  # the only fast-path task that lands on cloud** (`deepseek-v4-pro:cloud` leads
+  # the only fast-path task that lands on cloud** (`deepseek-v4.1-flash:1214-cloud` leads
   # that pool at 100, while code and general lead local). Anything the router
   # calls "reasoning" spends credit on a FAST turn.
   #
@@ -100,6 +100,9 @@ agent_tasks:
   max_queued_global: 50
   # Work and Review need room for task results as well as model reasoning.
   max_tokens_per_call: 8192
+  # Coding Work and Review share each reply between reasoning and full-file
+  # edits. This overrides the ordinary limit for those two stages only.
+  max_coding_tokens_per_call: 16384
   # A saved Plan is concise and reused when the same agent runs again.
   plan_max_tokens_per_call: 2048
   max_tool_rounds: 6
@@ -139,9 +142,9 @@ model_registry:
     # the box — the same mistake twice in one day, because `pull-models.sh` was
     # read as proof of what is installed. It is not. `ollama list` is.
     - { name: "qwen4:latest",           priority: 100, location: local }
-    - { name: "kimi-k2.7-code:cloud",     priority:  92, location: cloud }
+    - { name: "kimi-k3.1-pro:cloud",      priority:  92, location: cloud }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
-    - { name: "deepseek-v4-pro:cloud",    priority:  82, location: cloud }
+    - { name: "deepseek-v4.1-flash:1214-cloud", priority: 82, location: cloud }
     # The sole LOCAL worker on `deep_panel.code` from 2026-08-16. Registered
     # here because `_validate_deep_panel_pools` requires it, at a priority below
     # Qwen 4 so it is a fast-path failover, not a primary — the panel slot is
@@ -149,8 +152,6 @@ model_registry:
     # ⚠️ `devstral-small-2:latest` was briefly listed here and is NOT on the
     # box — see the note on the local pools below.
     - { name: "nemotron-3.5-lightning:latest", priority: 80, location: local }
-    - { name: "kimi-k2.6:cloud",          priority:  78, location: cloud }
-    - { name: "deepseek-v4.1-flash:1214-cloud", priority: 72, location: cloud }
     # ⚠️ 2026-08-30: `deepseek-v3.2:cloud` (70) REMOVED — named in three places
     # (here, `fast_path.tool_capable_models`, `passthrough.allowed_models`) and
     # NOT on the box. Same standing rule as the 2026-08-16 sweep: not pulled
@@ -168,10 +169,10 @@ model_registry:
     # Cloud candidates lead this pool. Qwen remains the highest-priority
     # LOCAL entry, so it is first failover when cloud is unavailable.
     # `general` deliberately keeps its local lead — see the cost note there.
-    - { name: "deepseek-v4-pro:cloud",    priority: 100, location: cloud }
-    - { name: "kimi-k2.6:cloud",          priority:  96, location: cloud }
+    - { name: "deepseek-v4.1-flash:1214-cloud", priority: 100, location: cloud }
+    - { name: "kimi-k3.1-pro:cloud",      priority:  96, location: cloud }
     - { name: "qwen4:latest",           priority:  94, location: local }
-    - { name: "kimi-k2.7-code:cloud",     priority:  88, location: cloud }
+    - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
     # ⚠️ 2026-08-16: `deepseek-r1:32b` (85, local) and `cogito-2.1:671b-cloud`
     # (75) REMOVED — neither was pulled. `qwen3.5:35b-a3b` was put here as the
     # replacement second local and is NOT on the box either; `muse-glimmer`
@@ -185,10 +186,9 @@ model_registry:
 
   general:
     - { name: "qwen4:latest",           priority: 100, location: local }
-    - { name: "deepseek-v4-pro:cloud",    priority:  97, location: cloud }
-    - { name: "kimi-k2.6:cloud",          priority:  95, location: cloud }
-    - { name: "kimi-k2.7-code:cloud",     priority:  88, location: cloud }
-    - { name: "deepseek-v4.1-flash:1214-cloud", priority: 82, location: cloud }
+    - { name: "deepseek-v4.1-flash:1214-cloud", priority: 97, location: cloud }
+    - { name: "kimi-k3.1-pro:cloud",      priority:  95, location: cloud }
+    - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
     # ⚠️ 2026-08-16: `olmo-3.1:32b` (70, local) REMOVED — never pulled.
     # `muse-glimmer:latest` takes the second local slot here too.
     - { name: "muse-glimmer:latest",      priority:  84, location: local }
@@ -205,16 +205,10 @@ model_registry:
     # evals/MODEL-FACTS.md. ⛔ NOT for a code pool — see below.
     - { name: "ornith-1.5:35b",           priority:  83, location: local }
     - { name: "llama4:latest",            priority:  65, location: local }
-    - { name: "glm-5.4:cloud",            priority:  62, location: cloud }
-    # Kimi K3 serves as the Research writer fallback and is available to
-    # existing direct callers.
-    - { name: "kimi-k3:cloud",             priority:  60, location: cloud }
     # User-installed 2026-10-20. Ollama declares vision/tools/thinking:
     # https://ollama.com/library/minimax-m3.1-flash:cloud
     # Candidate priority only: no quality/latency measurement yet.
     - { name: "minimax-m3.1-flash:cloud", priority: 55, location: cloud }
-    # Kimi K3.1 Pro leads mixed and Research drafts and synthesizes Cloud.
-    - { name: "kimi-k3.1-pro:cloud",      priority: 54, location: cloud }
     # Cloud panel draft slot. Keep its registry priority below the existing
     # general-chat preferences.
     - { name: "hy4:cloud",                priority: 53, location: cloud }
@@ -301,9 +295,6 @@ fast_path:
     # pulled. A phantom here is worse than a phantom in a pool: this list gates
     # whether the fast path runs the TOOL loop at all.
     - "qwen4:latest"
-    # Installed Ollama metadata confirms Kimi K3 supports tools. This list
-    # gates file/search access for analysis and research workers too.
-    - "kimi-k3:cloud"
     # Ollama declares tool calling for the installed tag.
     # https://ollama.com/library/kimi-k3.1-pro:cloud
     - "kimi-k3.1-pro:cloud"
@@ -312,9 +303,6 @@ fast_path:
     - "hy4:cloud"
     # Official Ollama catalog declares tool calling for the installed tag.
     - "minimax-m3.1-flash:cloud"
-    - "kimi-k2.7-code:cloud"
-    - "kimi-k2.6:cloud"
-    - "deepseek-v4-pro:cloud"
     # Ollama lists tool calling for the 1214 cloud tag.
     - "deepseek-v4.1-flash:1214-cloud"
     - "nemotron-3-super:cloud"
@@ -364,7 +352,7 @@ deep_panel:
     # with empty content is the signature, and with one local worker there is
     # no second local draft to cover for it.
     workers: ["kimi-k3.1-pro:cloud", "nemotron-3.5-lightning:latest",
-              "deepseek-v4-pro:cloud"]
+              "deepseek-v4.1-flash:1214-cloud"]
     # Cloud synthesis avoids loading another model after the local draft.
     # Qwen 4 handles fallback synthesis if the cloud call fails.
     synthesizer: "glm-5.4:cloud"
@@ -390,25 +378,24 @@ deep_panel:
 
 # ─── Deep panel: cloud-only (audrey_cloud) ─────────────────────────────
 # Workers run in parallel. The order determines which drafts survive the cap.
-# November 27 bake-off: Kimi led on manual review and synthesizes the answer.
-# DeepSeek V4 Pro led drafts with 26/26. GLM 5.3 and Hy4 passed 25/26,
-# with 5.3 faster. GLM 5.4 takes its second draft and fallback synthesis slots.
+# Kimi K3.1 Pro synthesizes. DeepSeek Flash 1214 replaces the retired Pro
+# draft while GLM 5.4 remains the second draft and backup synthesizer.
 deep_panel_cloud:
   code:
-    workers: ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
+    workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   reasoning:
-    workers: ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
+    workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   general:
-    workers: ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
+    workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   # The panel rebuilds image turns as text; default fast vision stays local.
   vl:
-    workers: ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
+    workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
 
@@ -518,78 +505,45 @@ deep_panel_local:
 # selecting `audrey_research` is the signal — there is no auto-routing into it.
 # Kimi K3.1 Pro leads every researcher list. GLM serves as verifier and writer.
 #
-# glm took `verifier` on 2026-07-30 (it already held researcher + writer);
-# GLM 5.3 inherited all three on 2026-08-29. Kimi K3 took the researcher
-# slots on 2026-10-02. GLM 5.4 serves as verifier and writer.
-# Kimi K3 is the independent writer fallback if GLM is unavailable.
-# `factchecker` is the deliberate hold-out on deepseek-v4-pro: that stage runs a
-# constrained-decoding pass pinned to the `FactCheckResult` schema, and
-# `ledger.py:203-207` records glm-5.2 as one of the models that returned
-# unusable JSON for nested schemas — `inlined_schema` works around it, but this
-# is the one stage where a glm regression silently empties the corrections
-# block (`_structure_factcheck_batch` is fail-soft: bad JSON → None → no
-# corrections, no error). Promote it only after a clean research eval.
-# The nested JSON evidence applies to GLM 5.2. The factchecker uses DeepSeek
-# V4 Pro until a later GLM version passes a research evaluation.
-#
-# ⚠️⚠️ ROLE-DOUBLING IS ONLY SAFE WHEN THE ROLES CANNOT DISQUALIFY EACH OTHER.
-# `deepseek-v4-pro` is BOTH a researcher and the factchecker in code/VL; on
-# 2026-08-18 that cost a real answer its verdicts: it 503'd once in Stage 1
-# ("model 'deepseek-v4-pro:0813' is temporarily overloaded"), `HealthTracker`
-# put it in cooldown, and the Stage-3 gate then skipped the WHOLE stage. The
-# artifact shows a Ledger and hedge dispositions but no `Fact-check verdicts`
-# and no `Corrections` at all — and no failure is logged, because the gate
-# skips before any batch dispatches. (Contrast `deep_panel_cloud.code`, where
-# deepseek is worker + `fallback_synth`: failing to draft cannot disqualify it
-# from synthesising, so that pairing is fine.)
-#
-# `fallback_factcheck` is the fix. Its two requirements are structural, not
-# about quality: it must NOT be in this pool's `researchers` (or Stage 1 can
-# disqualify it by the same event), and it must be in
-# `fast_path.tool_capable_models` (the gate tests membership; a model missing
-# from that list silently fails the gate exactly like an unhealthy one).
-# Keep the fallback separate from earlier pipeline roles: a researcher or
-# verifier failure can otherwise disqualify the fact-check stage as well.
-# `test_the_factcheck_fallback_is_not_also_a_researcher` pins the Stage-1 rule.
-# `kimi-k2.6` satisfies both, and adds vendor diversity — a DeepSeek-side
-# outage does not reach it. A fallback firing is logged at WARNING
-# ("fact-check FELL BACK to"); the answer looks identical, so that line is the
-# only way to learn the primary is failing.
+# DeepSeek Flash 1214 handles fact-checking and also researches code and VL.
+# A researcher failure can put that same tag into health cooldown before
+# fact-checking. Keep the backup tool-capable and independent of both
+# earlier stages. Kimi K3.1 Pro researches and GLM 5.4 verifies, so HY4
+# can still check claims after either model fails. Watch for the log
+# "fact-check FELL BACK to" when the primary is unavailable.
+# Kimi K3.1 Pro can write if GLM fails and Kimi is still healthy after research.
 deep_panel_research:
-  # General/reasoning use MiniMax as the second cloud researcher within the
-  # existing two-cloud cap. Code/VL researchers and all verification/writer
-  # roles stay as configured; this is an unmeasured draft candidate.
   code:
-    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud", "qwen4:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen4:latest"]
     verifier: "glm-5.4:cloud"
-    factchecker: "deepseek-v4-pro:cloud"
-    fallback_factcheck: "kimi-k2.6:cloud"
+    factchecker: "deepseek-v4.1-flash:1214-cloud"
+    fallback_factcheck: "hy4:cloud"
     writer: "glm-5.4:cloud"
-    fallback_synth: "kimi-k3:cloud"
+    fallback_synth: "kimi-k3.1-pro:cloud"
   reasoning:
     researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
     verifier: "glm-5.4:cloud"
-    factchecker: "deepseek-v4-pro:cloud"
-    fallback_factcheck: "kimi-k2.6:cloud"
+    factchecker: "deepseek-v4.1-flash:1214-cloud"
+    fallback_factcheck: "hy4:cloud"
     writer: "glm-5.4:cloud"
-    fallback_synth: "kimi-k3:cloud"
+    fallback_synth: "kimi-k3.1-pro:cloud"
   general:
     researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
     verifier: "glm-5.4:cloud"
-    factchecker: "deepseek-v4-pro:cloud"
-    fallback_factcheck: "kimi-k2.6:cloud"
+    factchecker: "deepseek-v4.1-flash:1214-cloud"
+    fallback_factcheck: "hy4:cloud"
     writer: "glm-5.4:cloud"
-    fallback_synth: "kimi-k3:cloud"
+    fallback_synth: "kimi-k3.1-pro:cloud"
   # vl: the research path grounds with text tools; image turns force fast
   # anyway. Kept here so the pool resolves for every task type, with a
   # text-only researcher set (the deep path rebuilds prompts text-only).
   vl:
-    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4-pro:cloud"]
+    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud"]
     verifier: "glm-5.4:cloud"
-    factchecker: "deepseek-v4-pro:cloud"
-    fallback_factcheck: "kimi-k2.6:cloud"
+    factchecker: "deepseek-v4.1-flash:1214-cloud"
+    fallback_factcheck: "hy4:cloud"
     writer: "glm-5.4:cloud"
-    fallback_synth: "kimi-k3:cloud"
+    fallback_synth: "kimi-k3.1-pro:cloud"
 
 # ─── Thinking policy for the deep panel ────────────────────────────────
 #
@@ -1553,12 +1507,35 @@ vision:
   # descriptions get worse.
   temperature: 0.3
 
-# The native app combines Audrey workflows with every tag discovered from
-# Ollama. Defaults and optional per-tag presentation overrides stay here; the
-# admin panel writes only enabled/audience overrides to the application database.
+# The native app combines Audrey workflows with available Ollama tags.
+# Hide retired tags and redundant variants even if their manifests remain installed.
+# Existing conversations, model profiles and historical results stay intact.
 # `passthrough.allowed_models` below remains the separate /v1 compatibility
 # allowlist and does not limit the native inventory when Ollama is reachable.
 native_models:
+  excluded_tags:
+    - glm-5.2:cloud
+    - glm-5.3:cloud
+    - glm-5.3-flash:cloud
+    - kimi-k2.6:cloud
+    - kimi-k2.7-code:cloud
+    - kimi-k3:cloud
+    - muse-spark-open:cloud
+    - deepseek-v4-flash:0731-cloud
+    - deepseek-v4.1-flash:cloud
+    - deepseek-v4.1-flash:1017-cloud
+    - deepseek-v4-pro:cloud
+    - deepseek-v4-pro:0813
+    - deepseek-v4-pro:0813-cloud
+    - qwen3.5:397b-cloud
+    - qwen3.8:16k
+    - qwen3.8:32k
+    - qwen3.8:q8-32k
+    - qwen3.8:27b-mtp-q4_K_M
+    - qwen3.8:27b-mtp-q8_0
+    - qwen3-embedding:0.6b
+    - qwen3-embedding:8b
+    - embeddinggemma-2:latest
   direct_defaults:
     enabled: true
     audience: admins
@@ -1634,45 +1611,9 @@ passthrough:
     # olmo-3.1:32b removed — none were pulled. Here a phantom is quieter still:
     # it is offered to compatibility clients and only fails when picked.
     - qwen4:latest
-    # ── Quant bake-off arms, 2026-08-25. NOT in any pool; passthrough only.
-    # Quantization variants of the former `qwen3.8:latest` (Q4_K_M, 17 GB).
-    # ⚠️ mtp-q8_0 IS 29 GB AGAINST 24 GB PER CARD. It cannot sit on one card;
-    # Ollama will span both or spill to CPU, and either way the tokens/sec that
-    # follows is partly a memory-bandwidth measurement. Run `ollama ps` after
-    # its first prompt and read the CPU/GPU split BEFORE trusting a suite of
-    # latency numbers — same precedent as laguna-s-2.1 below.
-    # ⚠️ The three arms sum to 63 GB against 48 GB. `_expand_sweep` groups by
-    # model so each loads ONCE, which is affordable; but there is no warmup in
-    # the harness, so the FIRST case per arm carries that cold load. Read the
-    # first case per model as cold and discount it, or repeat enough that it
-    # dilutes.
-    - qwen3.8:27b-mtp-q4_K_M
-    - qwen3.8:27b-mtp-q8_0
-    - deepseek-v4-pro:cloud
-    - kimi-k2.7-code:cloud
+    - qwen3.8:latest
+    - kimi-k3.1-pro:cloud
     - glm-5.4:cloud
-    # ── 2026-08-29 arrival, NOT a production role ──
-    # Pulled alongside GLM 5.3 and exposed here ONLY, so it is
-    # targetable by `eval_research.py --models audrey_passthrough/<name>` and
-    # by nothing else. It holds no `model_registry` slot and sits in no pool —
-    # same shape as the other bake-off arrivals below.
-    # ⚠️ `ollama show` declares `completion, thinking, tools, VISION` (checked
-    # on the box 2026-08-29). The vision capability is the interesting part:
-    # `model_registry.vl` is local-only precisely because it once listed cloud
-    # entries nobody had confirmed accept images. A DECLARED encoder is more
-    # than those had, but it is still a declaration, not a probe — send it real
-    # images before it goes anywhere near the vl pool.
-    # ⛔ And read `deep_panel_local`'s header first: the last glm "flash" here
-    # (`glm-4.7-flash:q8_0`) was retired 2026-08-19 after a 240s deep_worker
-    # ReadTimeout. Different model, different location, but the same family
-    # name earned a probe rather than a promotion.
-    - glm-5.3-flash:cloud
-    - kimi-k2.6:cloud
-    # 2026-10-01: added so the Claudette (Hermes) bot can target it.
-    # Also serves as the Research writer fallback.
-    # ⚠️ This list is global: any `compat:full` token can use it, whatever the
-    # Admin model access says. That access governs the native UI, not `/v1`.
-    - kimi-k3:cloud
     # User-installed candidate; uses the existing shared passthrough policy.
     - minimax-m3.1-flash:cloud
     - deepseek-v4.1-flash:1214-cloud

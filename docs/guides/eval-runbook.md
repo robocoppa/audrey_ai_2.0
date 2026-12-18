@@ -97,12 +97,12 @@ nohup env CASES=eval_prompts_local_models.json LABEL=local-bakeoff \
 
 # coding lineup
 nohup env CASES=eval_prompts_code_models.json LABEL=code-sweep \
-  MODELS='audrey_passthrough/qwen3.8:latest,audrey_passthrough/nemotron-3.5-lightning:latest,audrey_passthrough/kimi-k2.7-code:cloud,audrey_passthrough/deepseek-v4-pro:cloud' \
+  MODELS='audrey_passthrough/qwen4:latest,audrey_passthrough/nemotron-3.5-lightning:latest,audrey_passthrough/kimi-k3.1-pro:cloud,audrey_passthrough/deepseek-v4.1-flash:1214-cloud' \
   evals/eval-onbox.sh > testing-out/last-code-sweep.log 2>&1 &
 
 # general lineup A-B
 nohup env CASES=eval_prompts_models_ab.json LABEL=models-ab \
-  MODELS='audrey_passthrough/qwen3.8:latest,audrey_passthrough/muse-glimmer:latest,audrey_passthrough/deepseek-v4-pro:cloud,audrey_passthrough/kimi-k2.6:cloud,audrey_passthrough/glm-5.4:cloud' \
+  MODELS='audrey_passthrough/qwen4:latest,audrey_passthrough/muse-glimmer:latest,audrey_passthrough/deepseek-v4.1-flash:1214-cloud,audrey_passthrough/kimi-k3.1-pro:cloud,audrey_passthrough/glm-5.4:cloud' \
   evals/eval-onbox.sh > testing-out/last-models-ab-run.log 2>&1 &
 
 # virtual-model A-B (task role on vs off)
@@ -160,7 +160,12 @@ nohup env CASES=eval_prompts_code_hard_models.json LABEL=cap-hard-base \
 ⚠️ **A model that cannot be resident gets its OWN run, never a sweep.**
 
 
-### Quant bake-off — same weights, different quantization
+### Historical Qwen 3.8 quantization comparison
+
+The commands in this section document the August experiment. The MTP and
+custom context aliases were retired on December 18. For a current comparison
+of `qwen3.8:latest` and `qwen4:latest`, use the
+[performance preset](../../evals/HARNESS-COMMANDS.md).
 
 Added 2026-08-25 for `qwen3.8`. The arms are the SAME 27.3B weights, so this
 asks a narrower question than the capability battery: not "is this model any

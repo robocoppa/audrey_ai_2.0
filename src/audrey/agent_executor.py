@@ -558,14 +558,17 @@ class AgentSettings(BaseModel):
     max_queued_per_user: int = Field(default=5, ge=1, le=20)
     max_queued_global: int = Field(default=50, ge=1, le=1000)
     max_tokens_per_call: int = Field(default=8192, ge=128, le=8192)
+    max_coding_tokens_per_call: int | None = Field(default=None, ge=128, le=32768)
     plan_max_tokens_per_call: int = Field(default=2048, ge=128, le=8192)
     max_tool_rounds: int = Field(default=6, ge=1, le=12)
     max_coding_tool_rounds: int | None = Field(default=None, ge=1, le=12)
     max_work_checkpoints: int = Field(default=DEFAULT_WORK_CHECKPOINTS, ge=0, le=MAX_WORK_CHECKPOINTS)
 
-    def tokens_for_step(self, step_id: str) -> int:
+    def tokens_for_step(self, step_id: str, *, coding_workspace: bool = False) -> int:
         if step_id == "plan":
             return min(self.plan_max_tokens_per_call, self.max_tokens_per_call)
+        if coding_workspace and step_id in {"research", "review"} and self.max_coding_tokens_per_call is not None:
+            return self.max_coding_tokens_per_call
         return self.max_tokens_per_call
 
     def task_limits(self) -> dict[str, int]:
@@ -760,8 +763,8 @@ class _LocalOnlyClient:
 
 
 @dataclass(slots=True)
-class _CodingReviewClient:
-    """Retry one cut-off generation, keeping the completed tool history in ReAct."""
+class _CodingStageClient:
+    """Retry one cut-off generation per Work segment or Review, retaining completed tools."""
 
     local: _LocalOnlyClient
     gate: BackgroundGenerationGate
@@ -769,14 +772,17 @@ class _CodingReviewClient:
     retried: bool = False
 
     async def chat(self, *, model, messages, **kwargs):
+        stage = "Work" if self.local.step_id == "research" else "Review"
         while True:
             if self.retried:
                 # The discarded response, including partial tool arguments,
                 # was never added to messages. Stay concise on later rounds.
                 kwargs["think"] = False
                 messages = [{"role": "system", "content": (
-                    "A previous Review reply hit its output limit. Continue from the completed tool results. "
-                    "Keep the next action small. Avoid repeating saved edits or printing the source tree. "
+                    f"A previous {stage} reply hit its output limit. It was discarded. "
+                    "Continue from the completed tool results. Do not repeat saved edits. "
+                    "When editing, apply one complete file per call and use the returned revision for the next. "
+                    "Do not print the source tree. "
                     "Finish with a concise result, identifying any missing work and unexecuted tests."
                 )}, *messages]
             try:
@@ -786,12 +792,13 @@ class _CodingReviewClient:
                     return await self.local.chat(model=model, messages=messages, **kwargs)
             except _AgentOutputLimitError:
                 if self.retried:
+                    saved = "The Plan and saved edits are retained." if stage == "Work" else "Plan and Work are saved."
                     raise _AgentOutputLimitError(
-                        "Review reached Audrey's per-reply output limit twice. "
-                        "Plan and Work are saved. Use Run again to retry Review."
+                        f"{stage} reached Audrey's per-reply output limit twice. "
+                        f"{saved} Use Run again to retry {stage}."
                     ) from None
                 self.retried = True
-                logger.info("Retrying truncated coding Review call task=%s", self.local.task_id)
+                logger.info("Retrying truncated coding %s call task=%s", stage, self.local.task_id)
 
 
 async def _check_coding_progress(
@@ -816,7 +823,7 @@ async def _check_coding_progress(
                 {"role": "system", "content": _CODING_CHECK_SYSTEM},
                 {"role": "user", "content": json.dumps(inputs, ensure_ascii=False)},
             ],
-            think=False, options={"temperature": 0, "num_predict": 32}, timeout_s=timeout_s,
+            think=False, options={"temperature": 0, "num_predict": 128}, timeout_s=timeout_s,
             format={
                 "type": "object", "required": ["status"], "additionalProperties": False,
                 "properties": {"status": {"type": "string", "enum": ["ready", *_CODING_REMAINING]}},
@@ -946,7 +953,6 @@ class ResearchAgentExecutor:
         }
         if step_id not in prompts:
             raise AgentDispatchStoppedError("Unsupported agent step.")
-        max_tokens = settings.tokens_for_step(step_id)
         from audrey.agent_files import agent_file_scope, agent_files_available
         from audrey.tools.agent_coding_workspace import (
             AGENT_TOOL_RESULT_CHARS,
@@ -957,6 +963,7 @@ class ResearchAgentExecutor:
         native_step = step_id in {"research", "review"}
         coding_workspace = bool(task.get("coding_workspace"))
         native_workspace = native_step and coding_workspace
+        max_tokens = settings.tokens_for_step(step_id, coding_workspace=coding_workspace)
         tool_rounds = settings.max_tool_rounds
         if native_workspace and settings.max_coding_tool_rounds is not None:
             tool_rounds = settings.max_coding_tool_rounds
@@ -1045,7 +1052,8 @@ class ResearchAgentExecutor:
                             f"This stage has up to {tool_rounds} tool rounds. List the current revision once. "
                             "Group independent reads of that revision in one turn. Follow next_offset only as needed. "
                             "When changes are requested, start applying them as soon as you understand the affected paths. "
-                            "Keep each edit small. Use the inspected revision for the first apply and its returned "
+                            "Split large changes across calls, saving one complete file at a time. "
+                            "Use the inspected revision for the first apply and its returned "
                             "revision for the next. Run dependent edits and exports in separate turns. "
                             "Resume from saved changes after interruptions. Finish missing work even if a prior "
                             "report only described the source. Respect inspection-only requests. "
@@ -1221,29 +1229,44 @@ class ResearchAgentExecutor:
                  if native_workspace else nullcontext()) as workspace,
             ):
                 if native_step:
-                    # Coding Review handles admission per transport, including
-                    # the single retry. All other steps keep ReAct admission.
-                    review_client = _CodingReviewClient(
+                    # Coding acquires admission for every transport, including
+                    # a retry. Never acquire a second slot around the same call.
+                    coding_client = _CodingStageClient(
                         local, generation_gate, principal.storage_namespace,
-                    ) if native_workspace and step_id == "review" else None
-                    report = await (self.react_runner or run_react)(
-                        review_client or local,
-                        self.app.state.health,
-                        tools,
-                        model=settings.model,
-                        messages=messages,
-                        options=options,
-                        timeout_s=settings.step_timeout_seconds,
-                        max_rounds=tool_rounds,
-                        compress_after_round=tool_rounds + 1,
-                        compress_keep_last=20,
-                        max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,
-                        tool_dispatch_timeout_s=30,
-                        user_id=principal.storage_namespace,
-                        gate=None if review_client else generation_gate,
-                        location="local",
-                        max_web_searches=4,
-                    )
+                    ) if native_workspace else None
+                    try:
+                        report = await (self.react_runner or run_react)(
+                            coding_client or local,
+                            self.app.state.health,
+                            tools,
+                            model=settings.model,
+                            messages=messages,
+                            options=options,
+                            timeout_s=settings.step_timeout_seconds,
+                            max_rounds=tool_rounds,
+                            compress_after_round=tool_rounds + 1,
+                            compress_keep_last=20,
+                            max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,
+                            tool_dispatch_timeout_s=30,
+                            user_id=principal.storage_namespace,
+                            gate=None if coding_client else generation_gate,
+                            location="local",
+                            max_web_searches=4,
+                        )
+                    except _AgentOutputLimitError:
+                        # A fresh segment can shed a long tool history only after
+                        # a real commit. Never checkpoint the truncated reply.
+                        if (step_id != "research" or workspace is None or workspace.edited_revision is None
+                                or saved_checkpoint_count >= work_checkpoint_limit):
+                            raise
+                        await authorize()
+                        return AgentWorkCheckpoint(
+                            label="Coding changes saved",
+                            summary=f"Saved workspace revision {workspace.edited_revision}. "
+                                    "The last reply reached the output limit and was discarded.",
+                            next_step="Check the latest revision and saved downloads. Continue unfinished changes "
+                                      "one file at a time, then complete any requested export.",
+                        )
                     result, reason, retrieved = (
                         report.content,
                         report.done_reason,
@@ -1300,12 +1323,18 @@ class ResearchAgentExecutor:
                         repository.fence_execution(**lease)
                         current = repository._lease(**lease)
                         downloads = [item["filename"] for item in current["outputs"] if item.get("current") is True]
-                    with generation_budget(check_generation, record_generation):
-                        pending = await _check_coding_progress(
-                            local, generation_gate, user_id=principal.storage_namespace,
-                            context=task_context, report=result, edited_revision=workspace.edited_revision,
-                            downloads=downloads, timeout_s=settings.step_timeout_seconds,
-                        )
+                    try:
+                        with generation_budget(check_generation, record_generation):
+                            pending = await _check_coding_progress(
+                                local, generation_gate, user_id=principal.storage_namespace,
+                                context=task_context, report=result, edited_revision=workspace.edited_revision,
+                                downloads=downloads, timeout_s=settings.step_timeout_seconds,
+                            )
+                    except _AgentOutputLimitError:
+                        raise AgentDispatchStoppedError(
+                            "The coding completion check reached its output limit. "
+                            "Saved changes are retained in the Project."
+                        ) from None
                     await authorize()
                     if pending:
                         logger.info("Coding work unfinished task=%s stage=%s rounds=%d at_limit=%s",

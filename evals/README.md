@@ -203,7 +203,7 @@ names):
 ```bash
 .venv/bin/python evals/eval_research.py \
   --cases evals/cases/eval_prompts_code_hard_models.json \
-  --models 'audrey_passthrough/qwen2.5-coder:32b,audrey_passthrough/qwen3-coder-next:latest,audrey_passthrough/kimi-k2.7-code:cloud,audrey_passthrough/deepseek-v4-pro:cloud' \
+  --models 'audrey_passthrough/qwen4:latest,audrey_passthrough/nemotron-3.5-lightning:latest,audrey_passthrough/kimi-k3.1-pro:cloud,audrey_passthrough/deepseek-v4.1-flash:1214-cloud' \
   --save-file evals/results/$(date +%F)-code-hard-sweep-answers.md \
   --save-json evals/results/$(date +%F)-code-hard-sweep-results.json
 ```
@@ -232,8 +232,8 @@ Select individual models with `MODELS`/`--models`, using `audrey_passthrough/<ex
 
 Run from `/mnt/user/appdata/audrey_ai_2.0` on Tower. The preset runs the
 26-case cloud suite against `kimi-k3.1-pro:cloud` and `hy4:cloud`. The baselines
-are `kimi-k3:cloud` (previous generation), `glm-5.3:cloud`,
-`deepseek-v4-pro:cloud`, and `minimax-m3.1-flash:cloud`. One full pass sends
+are `ergo:cloud`, `glm-5.4:cloud`,
+`deepseek-v4.1-flash:1214-cloud`, and `minimax-m3.1-flash:cloud`. One full pass sends
 156 text requests sequentially. Each arm uses native Ollama chat and its
 provider defaults. The run needs a signed-in Ollama daemon and the existing
 `audrey-eval` image. The live-mounted harness requires no Audrey PAT, model

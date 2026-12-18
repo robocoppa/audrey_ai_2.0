@@ -78,6 +78,8 @@ _MODEL_SECTIONS: tuple[tuple[str, ...], ...] = (
     ("deep_panel_local",),
     ("deep_panel_research",),
     ("router", "model"),
+    ("title_generation", "model"),
+    ("agent_tasks", "model"),
     ("fast_path", "tool_capable_models"),
     ("passthrough", "allowed_models"),
     ("kb", "text_embedder"),  # legacy configs

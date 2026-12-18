@@ -25,6 +25,8 @@ LOCAL_MODELS=(
   "qwen3.5:4b"
   # Primary Qwen generation tag for Chat, Agents, panels and summaries.
   "qwen4:latest"
+  # Mainline 3.8 for direct clients and comparisons with Qwen 4.
+  "qwen3.8:latest"
   # The two local panel workers. nemotron is the sole local draft on
   # deep_panel.code and the second worker on deep_panel_local.code; muse-glimmer
   # is the second worker on deep_panel_local.reasoning + .general. Both have
@@ -51,34 +53,18 @@ LOCAL_MODELS=(
   "laguna-s-2.1:latest"
   "laguna-xs-2.1:latest"
   "ornith-1.5:35b"
-  # ── 2026-08-25 quant bake-off, NOT production roles ──
-  # Alternate quantizations of the SAME 27.3B weights already served as
-  # `qwen3.8:latest` (Q4_K_M, 17 GB), pulled for quantization and multi-token
-  # prediction comparisons. These remain separately selectable eval tags.
-  # ⚠️ `27b-mtp-q8_0` is 29 GB against 24 GB per card: it cannot sit on one
-  # card. Confirm the CPU/GPU split with `ollama ps` before trusting its
-  # latency numbers.
-  "qwen3.8:27b-mtp-q4_K_M"
-  "qwen3.8:27b-mtp-q8_0"
 )
 
 CLOUD_MODELS=(
-  "deepseek-v4-pro:cloud"
-  "kimi-k2.6:cloud"
-  "kimi-k2.7-code:cloud"
-  # Research writer fallback and existing direct callers.
-  "kimi-k3:cloud"
   # Cloud synthesizer and lead worker in mixed and Research panels.
   "kimi-k3.1-pro:cloud"
-  # Third draft in the cloud-only panels.
+  # Third Cloud draft and backup Research fact-checker.
   "hy4:cloud"
   # User-installed cloud draft/research candidate, 2026-10-20.
   "minimax-m3.1-flash:cloud"
   "deepseek-v4.1-flash:1214-cloud"
   "nemotron-3-super:cloud"
   "glm-5.4:cloud"
-  # Separate benchmark candidate exposed through passthrough.
-  "glm-5.3-flash:cloud"
 )
 
 pull_model() {

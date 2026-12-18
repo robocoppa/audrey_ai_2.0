@@ -591,6 +591,20 @@ async def test_native_inventory_falls_back_to_configuration_when_ollama_is_down(
     assert f"direct/{_DIRECT_MODEL}" in {model.id for model in inventory.models}
 
 
+async def test_native_inventory_excludes_retired_manifests_but_keeps_other_tags():
+    cfg = _cfg()
+    retired = ["deepseek-v4-pro:cloud", "deepseek-v4-pro:0813", "deepseek-v4-pro:0813-cloud"]
+    keep = ["deepseek-v4.1-flash:1214-cloud", "deepseek-v4-pro:local", "new:cloud"]
+    cfg.raw["native_models"]["excluded_tags"] = retired
+    cfg.raw["passthrough"]["allowed_models"] = [*retired, *keep]
+    for source in (_OllamaInventory(*retired, *keep), _UnavailableOllama()):
+        inventory = await discover_models(cfg, source)
+        assert {m.concrete_model for m in inventory.models if m.kind == "direct"} == set(keep)
+    empty = await discover_models(cfg, _OllamaInventory(*retired))
+    assert empty.source == "ollama" and "excluded" in empty.warning
+    assert empty.models and all(m.kind == "workflow" for m in empty.models)
+
+
 def test_admin_can_manage_a_dynamically_discovered_model(tmp_path):
     store = ApplicationStore(tmp_path / "app.sqlite")
     admin = asyncio.run(
@@ -629,6 +643,14 @@ def test_admin_can_manage_a_dynamically_discovered_model(tmp_path):
             assert changed.status_code == 200
             assert changed.json()["audience"] == "bots"
             assert changed.json()["policy_overridden"] is True
+
+            # A saved policy must not republish a tag after it is retired.
+            app.state.cfg.raw["native_models"]["excluded_tags"] = ["newly-pulled:latest"]
+            retired = client.get("/api/admin/models")
+            assert retired.status_code == 200
+            assert "direct/newly-pulled:latest" not in {
+                item["id"] for item in retired.json()["items"]
+            }
     finally:
         store.close()
 

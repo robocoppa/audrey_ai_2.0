@@ -132,8 +132,8 @@ def test_kimi_k31_pro_leads_mixed_and_research_drafts(cfg):
                 )
 
 
-def test_cloud_only_panels_follow_the_bakeoff_draft_order(cfg):
-    expected_workers = ["deepseek-v4-pro:cloud", "glm-5.4:cloud", "hy4:cloud"]
+def test_cloud_only_panels_keep_draft_order_and_kimi_synthesis(cfg):
+    expected_workers = ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
     for task, pool in cfg["deep_panel_cloud"].items():
         assert pool["workers"] == expected_workers, task
         assert pool["synthesizer"] == "kimi-k3.1-pro:cloud", task
@@ -247,7 +247,16 @@ def test_retired_models_are_absent_from_runtime_config_and_pull_script(cfg):
     panel worker, passthrough option, and pull target. Checking both parsed
     authorities prevents a partial removal from recreating that failure.
     """
-    retired = {"qwen3.5:397b-cloud"}
+    retired = {
+        "glm-5.2:cloud", "glm-5.3:cloud", "glm-5.3-flash:cloud",
+        "kimi-k2.6:cloud", "kimi-k2.7-code:cloud", "kimi-k3:cloud", "muse-spark-open:cloud",
+        "deepseek-v4-pro:cloud", "deepseek-v4-pro:0813", "deepseek-v4-pro:0813-cloud",
+        "deepseek-v4.1-flash:cloud", "deepseek-v4.1-flash:1017-cloud", "deepseek-v4-flash:0731-cloud",
+        "qwen3.5:397b-cloud", "qwen3.8:16k", "qwen3.8:32k", "qwen3.8:q8-32k",
+        "qwen3.8:27b-mtp-q4_K_M", "qwen3.8:27b-mtp-q8_0",
+        "qwen3-embedding:0.6b", "qwen3-embedding:8b", "embeddinggemma-2:latest",
+    }
+    assert retired <= set(cfg["native_models"]["excluded_tags"])
     configured = _config_model_names(cfg)
     pulled = _pull_script_models()
 
@@ -257,6 +266,34 @@ def test_retired_models_are_absent_from_runtime_config_and_pull_script(cfg):
     assert retired.isdisjoint(pulled), (
         f"retired models remain in pull-models.sh: {sorted(retired & pulled)}"
     )
+
+
+def test_cloud_replacements_are_distinct_and_available_to_direct_clients(cfg):
+    replacements = {"deepseek-v4.1-flash:1214-cloud", "kimi-k3.1-pro:cloud", "glm-5.4:cloud"}
+    assert replacements <= set(cfg["passthrough"]["allowed_models"])
+    assert replacements <= set(cfg["fast_path"]["tool_capable_models"])
+    for pool in cfg["deep_panel_research"].values():
+        assert pool["writer"] == "glm-5.4:cloud"
+        assert pool["fallback_synth"] == "kimi-k3.1-pro:cloud"
+    assert set(cfg["native_models"]["excluded_tags"]).isdisjoint(_config_model_names(cfg))
+    for task in ("general", "code", "reasoning"):
+        candidates = cfg["model_registry"][task]
+        names = [entry["name"] for entry in candidates]
+        assert len(names) == len(set(names)), task
+        assert replacements <= {entry["name"] for entry in candidates if entry["location"] == "cloud"}
+        expected = "deepseek-v4.1-flash:1214-cloud" if task == "reasoning" else "qwen4:latest"
+        assert _leader(candidates)["name"] == expected
+
+
+def test_cleanup_retains_mainline_qwen_and_current_specialists(cfg):
+    assert cfg["router"]["model"] == cfg["title_generation"]["model"] == "qwen3.5:4b"
+    assert cfg["agent_tasks"]["model"] == "qwen4:latest"
+    assert _leader(cfg["model_registry"]["vl"])["name"] == "qwen3-vl:32b"
+    assert cfg["text_embedding"]["model"] == "qwen3-embedding:4b"
+    assert cfg["history_embedding"]["model"] == "nomic-embed-text:latest"
+    assert {tag for tag in cfg["passthrough"]["allowed_models"] if tag.startswith("qwen")} == {
+        "qwen3.8:latest", "qwen4:latest", "qwen3-vl:32b",
+    }
 
 
 # ─── Thinking policy ───────────────────────────────────────────────────
@@ -324,10 +361,7 @@ def test_every_factcheck_model_is_tool_capable(cfg):
     config reads perfectly: the role is filled, the model is registered, the
     model is pulled.
 
-    ⚠️ This docstring used to cite glm as the example of a model excluded by
-    THIS rule. That was stale — glm has been in `tool_capable_models` for some
-    time, so what actually keeps it out of the fallback is the next test:
-    it is a `researcher` in every one of these pools. Corrected 2026-08-29.
+    The backup also needs to be independent of earlier stages.
     """
     capable = {str(m) for m in (cfg.get("fast_path", {}).get("tool_capable_models") or [])}
     bad = [
@@ -342,8 +376,8 @@ def test_every_factcheck_model_is_tool_capable(cfg):
     )
 
 
-def test_the_factcheck_fallback_is_not_also_a_researcher(cfg):
-    """A fallback that Stage 1 can disqualify is not a fallback.
+def test_factcheck_backup_is_independent_of_earlier_calls(cfg):
+    """A researcher or verifier failure must leave a working backup.
 
     `HealthTracker` cools a model down on ANY failure, so a model that
     researches and then fact-checks can be knocked out of the second role by a
@@ -352,17 +386,11 @@ def test_the_factcheck_fallback_is_not_also_a_researcher(cfg):
     deleted a whole answer's verdicts. Naming a researcher here reintroduces it
     while looking like the fix.
     """
-    bad = [
-        (pool, body["fallback_factcheck"])
-        for pool, body in _research_pools(cfg)
-        if body.get("fallback_factcheck")
-        and str(body["fallback_factcheck"]) in {str(r) for r in (body.get("researchers") or [])}
-    ]
-    assert not bad, (
-        f"`fallback_factcheck` is also a `researcher` in the same pool: {bad}. "
-        "One Stage-1 failure would cool down BOTH fact-check candidates and "
-        "skip the stage exactly as before."
-    )
+    for pool, body in _research_pools(cfg):
+        assert body["factchecker"] == "deepseek-v4.1-flash:1214-cloud", pool
+        assert body["fallback_factcheck"] not in {
+            *body["researchers"], body["verifier"], body["factchecker"],
+        }, pool
 
 
 # ─── The YAML that reads one way and looks another ─────────────────────

@@ -791,6 +791,12 @@ def test_native_model_catalog_accepts_the_committed_config():
     _validate_native_models(_load_yaml(_REPO_ROOT / "config.yaml"))
 
 
+@pytest.mark.parametrize("tags", ["model:cloud", None, [1], [" "], [" model:cloud"], ["m:cloud", "m:cloud"]])
+def test_native_model_exclusions_require_a_list_of_unique_tags(tags):
+    with pytest.raises(ValueError, match="excluded_tags"):
+        _validate_native_models({"native_models": {"excluded_tags": tags}})
+
+
 def test_native_model_catalog_accepts_the_bots_audience():
     _validate_native_models(
         {

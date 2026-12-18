@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 17, 2026 · Measurements collected July–December 2026
+Updated December 18, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -11,32 +11,44 @@ conclusion. It is a small practical study, not a general leaderboard.
 
 ## The useful findings
 
+- **December 18 replacements.** Audrey uses DeepSeek V4.1 Flash 1214 in place of V4 Pro
+  (including 0813), GLM 5.4 for GLM 5.2 and 5.3, and Kimi K3.1 Pro for
+  K2.6, K2.7 Code and K3. Earlier model and workflow results are historical.
+
 - **Qwen 4 matched Qwen 3.8 on eight local benchmark tasks** and took a
   median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
   unsupported conclusions in its synthesis that the automated checks missed.
+
 - **Muse Glimmer had the strongest repeated local answer results**, but was
   slower than the alternatives with comparable warm timings.
+
 - **Qwen 3.8 combined good executable-code results with reliable tool selection
   in a narrow test.** It still made arithmetic, attribution, and source-handling
   mistakes. Higher precision weights did not establish better quality.
+
 - **Nemotron Lightning was fast with thinking disabled**, but invented numbers
   missing from a source. Its promising code-formatting result does not make it
   safe for factual answers under the same setting.
+
 - **Qwen 3.5 4B remains the best fit for request routing on Tower.** AutoTrust
   JEV matched all 69 model-reached decisions but used 3.7 times the GPU memory
   and took more than twice as long on its first cold request.
+
 - **Qwen3 Embedding 4B ranked document evidence better than Nomic.** A matched
   follow-up confirmed this with both page-based and upload-style chunks; 8B
   added cost without improving earlier headline counts. Nomic ranked one real
   conversation exchange higher on four matched lookups, supporting separate
   choices for documents and history. Gemma's early synthetic advantage narrowed
   on real documents. No model reliably rejected unsupported details.
+
 - **Kimi K3.1 Pro and Hy4 both solved the harder cloud cases.** Each passed all
   six coding assertions and both challenging reasoning tasks. Hy4's observed
   median coding request took about 176s versus 13.4s for Kimi K3.1 Pro.
+
 - **DeepSeek 1214 was fastest in the three-model cloud benchmark.** It finished
   in a median 0.96s, compared with 2.11s for GLM 5.4 and 2.46s for Ergo. A
   scorer false negative accounted for Ergo's only flagged answer.
+
 - **Output budgets and supplied evidence often mattered as much as model
   choice.** Hidden thinking could consume the answer budget; a broken document
   reader could make a capable model appear unable to answer.
@@ -52,6 +64,12 @@ comparisons used **0.40.4**. Ollama serves models locally and through hosted tag
 Exact tested tags are retained because `latest` can change over time.
 Immutable weight identifiers were not consistently recorded, which limits
 exact reproduction of older runs.
+
+**Current local models, December 18.** Qwen 4 and Qwen 3.8 use the mainline
+`:latest` tags. The extra Qwen 3.8 quantization and context tags were retired.
+Qwen 3.5 4B still classifies requests and titles chats. Qwen3-VL 32B handles
+images and video frames. Document search uses Qwen3 Embedding 4B and
+conversation search uses Nomic Embed Text.
 
 **Qwen 4 rollout, December 6.** `qwen4:latest` replaces `qwen3.8:latest` in
 Audrey's active generation slots. Ollama lists tools, vision and thinking for
@@ -263,6 +281,18 @@ In four separate structured decisions Qwen recognized missing edits, a
 claimed export without a saved download, an inspection-only request and
 finished edits with unexecuted tests. These small checks cover continuation
 and packaging. Larger code changes and game behavior still need verification.
+
+### Coding Work output and recovery, December 18
+
+The updated laptop worker used Tower's local `qwen4:latest` passthrough
+and a disposable Project. After the workspace list call, the test forced
+an eight-token cutoff. Work retried against the same list result with
+thinking disabled and a 16,384-token allowance. Qwen generated a complete
+14,131-token workspace edit in 88.84 seconds. All 740 ordered pairs in
+the Python fixture matched exactly, with one saved revision. The final
+report used seven tokens. The earlier 8,192-token allowance would have cut
+off that edit. This measures one structured file write and recovery.
+The deployed game milestone and its tests still need separate verification.
 
 ### Q4, Q8, and multi-token prediction
 
@@ -578,6 +608,13 @@ not just recovery of missed tasks.
 
 ## 4. Hosted models: keep version and task separate
 
+As of December 18, Kimi K3.1 Pro replaces Kimi K3 as the backup Research
+writer. If its earlier research call failed, it can still be in cooldown.
+The cloud comparison now includes Ergo in the former K3 slot. The provider
+also suggested GLM 5.4 for the K2 retirements and Inkling 2 Small for
+Muse Spark Open. Neither Inkling nor Spark had a configured role.
+Local Muse Glimmer is a separate model.
+
 ### Kimi K3.1 Pro and Hy4
 
 The November 27 Tower bake-off sent 26 text prompts to each of six Ollama cloud
@@ -634,7 +671,7 @@ was faster. Kimi K3.1 Pro synthesized the answer, with GLM 5.3 as its
 fallback. The configured order matters when fewer than three draft slots
 are available.
 
-### DeepSeek V4 Pro
+### DeepSeek V4 Pro (historical)
 
 After a document-reader repair, DeepSeek passed **six comparison/extraction
 answers across two tasks × three repeats**. It attributed measurements to the
@@ -727,6 +764,13 @@ Neither advertised `medium`; GLM did not advertise an off value. Repeated prose,
 coding, research, and vision comparisons for these versions remain absent.
 
 ### DeepSeek V4.1 Flash 1214
+
+On December 18 Audrey switched the reasoning lead, mixed code draft,
+first Cloud draft and Research fact-checker to `deepseek-v4.1-flash:1214-cloud`.
+Kimi K3.1 Pro still synthesizes Cloud answers. HY4 backs up fact-checking
+because Kimi K3.1 Pro and GLM 5.4 already participate in earlier stages.
+The December 16 benchmark measured direct answers. It did not exercise
+the new panel lineup or the Research fallback.
 
 On December 16, 2026, Ollama listed `deepseek-v4.1-flash:cloud` and
 `:1017-cloud` under digest `567966df89fe`, with the 1214 release under

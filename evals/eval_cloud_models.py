@@ -28,25 +28,27 @@ from eval_research import (
 )
 
 SUITE = Path(__file__).with_name("cases") / "eval_prompts_cloud_models.json"
+_DEEPSEEK_FLASH = "deepseek-v4.1-flash:1214-cloud"
+_GLM = "glm-5.4:cloud"
 CANDIDATES = ("kimi-k3.1-pro:cloud", "hy4:cloud")
 BASELINES = (
-    "kimi-k3:cloud",
-    "glm-5.3:cloud",
-    "deepseek-v4-pro:cloud",
+    "ergo:cloud",
+    _GLM,
+    _DEEPSEEK_FLASH,
     "minimax-m3.1-flash:cloud",
 )
 MODELS = CANDIDATES + BASELINES
 QWEN4_PRESET = "qwen4-performance"
 CLOUD_REFRESH_PRESET = "cloud-refresh-performance"
 CLOUD_QUALITY_PRESET = "cloud-refresh-quality"
-_CLOUD_REFRESH_MODELS = ("deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "ergo:cloud")
+_CLOUD_REFRESH_MODELS = (_DEEPSEEK_FLASH, _GLM, "ergo:cloud")
 QWEN4_MODELS = (
     "qwen4:latest",
     "qwen3.8:latest",
     "muse-glimmer:latest",
     "kimi-k3.1-pro:cloud",
-    "deepseek-v4-pro:cloud",
-    "glm-5.3:cloud",
+    _DEEPSEEK_FLASH,
+    _GLM,
     "minimax-m3.1-flash:cloud",
     "hy4:cloud",
 )
