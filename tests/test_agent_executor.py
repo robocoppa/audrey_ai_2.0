@@ -929,6 +929,158 @@ async def test_coding_check_spends_an_operation_and_never_renews_exhausted_work(
     assert not state.app.state.inflight.pressure_snapshot()["in_use"]
 
 
+def _save_module(revision):
+    return _coding_call(action="apply", expected_revision=revision - 1,
+                        changes=[{"path": "module.py", "content": f"VERSION = {revision}\n"}])
+
+
+async def _coding_export_task(s, *, private=False):
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Save the library, correct it in Review and supply a ZIP.",
+        project_id=project.project_id, coding_workspace=True, request_id="review-package",
+    )
+    s.responses.extend([
+        _answer("Build the library and check the contents."),
+        _save_module(1), _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=1),
+    ])
+    return task
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("last_round", [False, True])
+async def test_coding_review_refreshes_zip_even_on_last_round(file_state, private, last_round):
+    s = file_state
+    task = await _coding_export_task(s, private=private)
+    if last_round:
+        s.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 3
+    s.responses.extend([
+        _answer("Saved the first revision."), _coding_call(action="list"), _save_module(2), _save_module(3),
+        _answer("Corrected the module."), _coding_status(),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses, saved
+    old, new = saved["outputs"]
+    assert not old["current"] and new["current"] and old["filename"] == new["filename"]
+    assert old["download_url"] not in saved["result"] and new["download_url"] in saved["result"]
+    assert "pending_zip" not in json.dumps(saved)
+    final, check = _content_requests(s)[-2:]
+    if last_round:
+        assert not final.get("tools") and "refreshed the saved ZIP from workspace revision 3" in final["messages"][0]["content"]
+    else:
+        assert "download contains workspace revision 3" in saved["result"]
+    assert json.loads(check["messages"][-1]["content"])["saved_downloads"] == ["library.zip"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        for output, version in [(old, 1), (new, 3)]:
+            download = await client.get(output["download_url"])
+            assert download.status_code == 200
+            assert json.loads(read_code_snapshot(download.content))["files"] == [
+                {"path": "module.py", "content": f"VERSION = {version}\n"},
+            ]
+    creates = [(e["stage"], e["state"]) for e in await _activity(s, saved) if e["tool"] == "create_file"]
+    assert creates == [("research", "completed"), ("review", "completed")]
+    assert not s.tool_requests
+
+
+@pytest.mark.parametrize("filename", ["library.zip", "corrected.zip"])
+async def test_coding_review_explicit_replacement_needs_no_automatic_export(file_state, filename):
+    s = file_state
+    task = await _coding_export_task(s)
+    s.responses.extend([
+        _answer("Saved the first revision."), _save_module(2),
+        _coding_call("create_file", format="zip", filename=filename, workspace_revision=2),
+        _coding_call(action="apply", expected_revision=2, changes=[{"path": "module.py", "content": "VERSION = 2\n"}]),
+        _answer("Saved the updated ZIP."), _coding_status(),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["result"].startswith("Saved the updated ZIP."), saved
+    old, new = saved["outputs"]
+    assert not old["current"] and old["download_url"] not in saved["result"]
+    assert new["current"] and new["filename"] == filename and new["download_url"] in saved["result"]
+    assert len([e for e in await _activity(s, saved) if e["tool"] == "create_file"]) == 2
+
+
+async def test_coding_work_edit_refreshes_only_the_last_zip_and_suppresses_its_old_link(file_state):
+    s = file_state
+    task = await _coding_export_task(s)
+    s.responses.extend([
+        _coding_call("create_file", format="zip", filename="final.zip", workspace_revision=1),
+        _save_module(2), _answer("Updated the source after export."),
+    ])
+
+    async def review_prior_output(current, stage):
+        if stage == "review":
+            earlier = next(item for item in current["outputs"] if item["filename"] == "final.zip")
+            assert earlier["current"] is False
+            s.responses.extend([_answer(f"[ZIP]({earlier['download_url']})"), _coding_status()])
+        return await s.executor(current, stage)
+
+    assert await AgentRuntime(s.store.agents, review_prior_output).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses, saved
+    original, stale, latest = saved["outputs"]
+    assert not original["current"] and original["filename"] == "library.zip"
+    assert original["download_url"] not in saved["result"]
+    assert stale["filename"] == latest["filename"] == "final.zip"
+    assert stale["download_url"] not in saved["result"] and latest["download_url"] in saved["result"]
+    context = _task_context(_content_requests(s)[-2])
+    assert context["pending_workspace_zip"] == "final.zip"
+    assert context["current_output_files"] == []
+
+
+async def test_coding_refresh_never_republishes_an_export_deleted_during_review(file_state):
+    s = file_state
+    task = await _coding_export_task(s)
+    s.responses.extend([_answer("Exported revision one."), _save_module(2), _answer("Updated the module.")])
+
+    async def delete_export(current, stage):
+        if stage == "review":
+            assert await s.files_db.request_file_deletion(
+                current["outputs"][0]["file_id"], user=s.owner.storage_namespace,
+                requested_at="2026-12-18T00:00:00+00:00",
+            )
+        return await s.executor(current, stage)
+
+    assert await AgentRuntime(s.store.agents, delete_export).run_once()
+    failed = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert failed["status"] == "failed" and "ZIP could not be updated" in failed["error"], failed
+    previous, = failed["outputs"]
+    assert previous["current"] is False and failed["result"] == ""
+    assert (await s.files_db.get_upload(previous["file_id"]))["status"] == "deleting"
+    assert s.files_db._conn.execute("SELECT COUNT(*) FROM uploads").fetchone()[0] == 1
+
+
+async def test_coding_zip_refresh_quota_failure_retains_pending_edit_for_review_retry(file_state):
+    s = file_state
+    task = await _coding_export_task(s)
+    agents = s.store.agents
+    s.responses.extend([_answer("Saved revision one."), _save_module(2), _answer("Review complete.")])
+
+    async def restrict_storage(current, stage):
+        if stage == "review":
+            s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1
+        return await s.executor(current, stage)
+
+    assert await AgentRuntime(agents, restrict_storage).run_once()
+    failed = await agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert failed["status"] == "failed" and "ZIP could not be updated" in failed["error"], failed
+    assert not failed["outputs"][0]["current"] and "pending_zip" not in json.dumps(failed)
+    assert any(e["tool"] == "create_file" and e["state"] == "failed" for e in await _activity(s, failed))
+    assert not failed["result"] and len(await s.files_db.list_user(s.owner.storage_namespace)) == 1
+    await agents.control(user_id=s.owner.user_id, task_id=task["id"], action="rerun", expected_revision=failed["revision"])
+    s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1_000_000
+    s.responses.extend([_answer("Reviewed the correction."), _coding_status()])
+    assert await AgentRuntime(agents, s.executor).run_once()
+    saved = await agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["steps"][:2] == failed["steps"][:2], saved
+    assert [out["current"] for out in saved["outputs"]] == [False, True]
+    assert "workspace revision 2" in saved["result"]
+
+
 async def test_configured_coding_run_can_use_four_work_passes_and_review_the_export(file_state):
     s = file_state
     config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())

@@ -253,6 +253,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
     storage = uploads._get_storage_lifecycle(request)
     reservation = None
     paths: list[Path] = []
+    pending = store.agents.pending_workspace_zip(record) if workspace_revision is not None else None
     try:
         await store.agents.reserve_output(**_lease(task), file_id=file_id, filename=body.filename,
                                          identity_sha256=identity, stage=task["current_step"])
@@ -308,6 +309,19 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                     if workspace_revision is not None:
                         # A different Agent can edit this Project while the archive is staged.
                         _workspace_files_locked(store, record, workspace_revision)
+                        # The replacement has a different content ID. Its own
+                        # tombstone check cannot detect deletion of the original.
+                        if pending and pending["filename"] == body.filename:
+                            if not db._conn.execute(
+                                "SELECT 1 FROM uploads u WHERE u.file_id=? AND u.user=? AND u.filename=? "
+                                "AND u.status='ready' AND u.origin='generated' AND u.private_required=? "
+                                "AND NOT EXISTS (SELECT 1 FROM file_deletions d "
+                                "WHERE d.file_id=u.file_id AND d.user=u.user)",
+                                (pending["file_id"], principal.storage_namespace, body.filename, int(private_required)),
+                            ).fetchone():
+                                raise GeneratedFileError(
+                                    "generated_file_deleted", "The previous ZIP is unavailable. Choose a new filename.",
+                                )
                     receipt = store._conn.execute(
                         "SELECT * FROM app_agent_outputs WHERE file_id=? AND task_id=? AND user_id=?",
                         (file_id, task["id"], principal.user_id),

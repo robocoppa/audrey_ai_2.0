@@ -155,6 +155,10 @@ def _operations_left(record: dict) -> int:
     return record["limits"]["max_operations"] - (record["operations"] - record["operation_base"])
 
 
+def _review_step(steps: list[dict]) -> dict:
+    return next(step for step in steps if step["id"] == "review")
+
+
 def _stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.UTC).isoformat()
 
@@ -269,7 +273,7 @@ class AgentsRepository:
                 item["answer"] is None for item in record["input_requests"]
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
-                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints"}}
+                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -564,6 +568,39 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
+    def record_workspace_edit(self, record: dict, revision: int) -> None:
+        """Retire older snapshots in the same transaction as the edit.
+
+        Publication order is per step. A reused immutable file can have an older
+        creation time. Only this run's exports qualify, never other Project files.
+        """
+        if not self._conn.in_transaction or not record["coding_workspace"]:
+            raise RuntimeError("Workspace changes require a coding task transaction.")
+        review = _review_step(record["steps"])
+        last_id = review.get("pending_zip", {}).get("file_id")
+        archives = {item["file_id"] for item in record["outputs"] if item["filename"].lower().endswith(".zip")}
+        for step in record["steps"]:
+            ids = step.get("output_ids", [])
+            retired = [file_id for file_id in ids if file_id in archives]
+            if retired:
+                last_id = retired[-1]
+                # All coding ZIPs contain the entire tree. A renamed export
+                # must not bring a previous snapshot back as a current file.
+                step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
+        if last_id:
+            review["pending_zip"] = {"file_id": last_id, "revision": revision}
+            self._save(record)
+
+    @staticmethod
+    def pending_workspace_zip(record: dict) -> dict | None:
+        pending = _review_step(record["steps"]).get("pending_zip")
+        if pending is None:
+            return None
+        for output in record["outputs"]:
+            if output["file_id"] == pending["file_id"]:
+                return {**pending, "filename": output["filename"]}
+        raise AgentTaskLimitError("The previous workspace ZIP is unavailable.")
+
     def record_output(self, record: dict, *, file_id: str, stage: str) -> None:
         """Publish current-version metadata inside the native publication transaction.
 
@@ -590,6 +627,9 @@ class AgentsRepository:
         ).fetchall()}
         step["output_ids"] = [item for item in step["output_ids"] if versions.get(item) != row["filename"]]
         step["output_ids"].append(file_id)
+        if record["coding_workspace"] and row["filename"].lower().endswith(".zip"):
+            # Publication already checked the workspace head under this transaction.
+            _review_step(record["steps"]).pop("pending_zip", None)
         self._save(record)
 
     def _queue_capacity(self, user_id: str, limits: dict, *, exclude_task_id: str | None = None) -> None:
@@ -1029,6 +1069,8 @@ class AgentsRepository:
             self._context(record)
             self._account(record)
             self._budget(record)
+            if step_id == "review" and self.pending_workspace_zip(record):
+                raise AgentTaskLimitError("The ZIP needs the latest saved edits. Use Run again to retry Review.")
             saved_result = _output_links(result, record["outputs"]) if step_id in {"research", "review"} else result
             step = next((item for item in record["steps"] if item["id"] == step_id), None)
             if step is not None and step["status"] == "completed" and step["result"] == saved_result:
@@ -1357,6 +1399,7 @@ class AgentsRepository:
                             step.pop("output_history_unknown", None)
                             step.pop("progress", None)
                             step.pop("work_checkpoints", None)
+                            step.pop("pending_zip", None)
                 record.update(result="", error="")
                 if not record["title"]:
                     record["title_attempted"] = 0

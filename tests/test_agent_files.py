@@ -25,6 +25,7 @@ from audrey.agent_files import (
     recover_agent_output_staging_for_startup,
 )
 from audrey.app_state import ApplicationStore
+from audrey.app_state.agents import AgentTaskLimitError
 from audrey.app_state.transactions import write_transaction
 from audrey.auth import require_principal
 from audrey.file_rendering import CreateFileRequest
@@ -35,6 +36,7 @@ from audrey.kb.uploads_db import UploadsDB
 from audrey.processing_policy import ProcessingPolicy, processing_scope
 from audrey.routes import files as uploads
 from audrey.routes.app import router
+from audrey.tools.agent_coding_workspace import coding_workspace_handler, coding_workspace_scope
 from audrey.tools.native_files import create_file_spec
 
 
@@ -139,6 +141,32 @@ async def test_workspace_zip_downloads_complete_saved_revision_and_deduplicates(
         assert all(archive.read(path) == content.encode() for path, content in sources.items())
     state.current[0] = state.other
     assert (await state.client.get(one["download_url"])).status_code == 404
+
+
+async def test_pending_workspace_zip_survives_restart_and_blocks_a_stale_review(state):
+    task, project = await work(state, project=True, coding_workspace=True, stage="review")
+    edit_workspace(state, project, 0, {"main.py": "# first"})
+    args = {"format": "zip", "filename": "library.zip", "workspace_revision": 1}
+    original = await create_agent_file(state.app, state.owner, task, args)
+    await state.store.agents.reserve_operation(**lease(task), step_id="review")
+    with coding_workspace_scope(app=state.app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        result = await edit({"action": "apply", "expected_revision": 1,
+                             "changes": [{"path": "main.py", "content": "# corrected"}]})
+        assert result["revision"] == 2
+    state.store.close()
+    state.store = state.app.state.application_store = ApplicationStore(state.store.path)
+    record = state.store.agents._lease(**lease(task))
+    assert state.store.agents.pending_workspace_zip(record) == {
+        "file_id": original["file_id"], "filename": "library.zip", "revision": 2,
+    }
+    assert record["outputs"][0]["current"] is False
+    edit_workspace(state, project, 2, {"main.py": "# different agent"})
+    blocked = await create_agent_file(state.app, state.owner, task, {**args, "workspace_revision": 2})
+    assert blocked["error"] == "workspace_changed"
+    with pytest.raises(AgentTaskLimitError, match="ZIP needs the latest saved edits"):
+        await state.store.agents.checkpoint(**lease(task), step_id="review", result="The ZIP is complete.")
+    assert len(receipts(state)) == 1
 
 
 async def test_workspace_zip_requires_current_nonempty_tree_and_only_revision(state):

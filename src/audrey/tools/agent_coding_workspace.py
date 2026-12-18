@@ -81,7 +81,7 @@ def _guard(binding: _Binding, user_id: str | None) -> None:
         raise AgentDispatchStoppedError(_UNAVAILABLE)
 
 
-def _project(binding: _Binding, user_id: str | None) -> str:
+def _workspace_task(binding: _Binding, user_id: str | None) -> dict:
     _guard(binding, user_id)
     record = require_agent_tool_authority(
         binding.app, binding.principal, binding.task, stages=_STAGES, unavailable_message=_UNAVAILABLE,
@@ -89,7 +89,7 @@ def _project(binding: _Binding, user_id: str | None) -> str:
     project = record.get("project_context")
     if not record.get("coding_workspace") or not project:
         raise AgentDispatchStoppedError(_UNAVAILABLE)
-    return project["project_id"]
+    return record
 
 
 @contextmanager
@@ -100,7 +100,7 @@ def coding_workspace_scope(*, app: Any, principal: Principal, task: dict) -> Ite
     binding = _Binding(app, principal, dict(task), current_processing_policy())
     token = _BINDING.set(binding)
     try:
-        _project(binding, principal.storage_namespace)
+        _workspace_task(binding, principal.storage_namespace)
         yield binding
     finally:
         binding.active = False
@@ -167,14 +167,16 @@ def coding_workspace_handler(*, user_id: str | None):
         def run() -> dict:
             owner = {"user_id": binding.principal.user_id}
             with store._lock:
-                owner["project_id"] = _project(binding, user_id)
+                owner["project_id"] = _workspace_task(binding, user_id)["project_context"]["project_id"]
                 if request.action == "apply":
                     with write_transaction(store._conn):
                         snapshot = store.coding_workspaces.apply_locked(
                             **owner, expected_revision=request.expected_revision,
                             changes={entry.path: entry.content for entry in request.changes},
                         )
-                        _project(binding, user_id)
+                        record = _workspace_task(binding, user_id)
+                        if snapshot["revision"] != request.expected_revision:
+                            store.agents.record_workspace_edit(record, snapshot["revision"])
                     if snapshot["revision"] != request.expected_revision:
                         binding.edited_revision = snapshot["revision"]
                     return {"revision": snapshot["revision"], "file_count": len(snapshot["files"])}

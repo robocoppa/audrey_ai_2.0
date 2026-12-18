@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -68,8 +69,9 @@ _CODING_CHECK_SYSTEM = (
     "Return edits_missing if requested source or test changes remain undone. Reading or describing "
     "existing files cannot substitute for implementing a requested change. Changes may already have "
     "been made in saved Work or an earlier segment. Respect requests to inspect without editing. "
-    "Return zip_missing if a requested ZIP is missing from saved_downloads, even if the report claims "
-    "it was created. Return inspection_incomplete for unfinished requested inspection. "
+    "Return zip_missing if a requested ZIP is absent from both saved_downloads and pending_workspace_zip, "
+    "even if the report claims it was created. A pending ZIP will be refreshed in Review. "
+    "Return inspection_incomplete for unfinished requested inspection. "
     "Otherwise return ready. Do not require a ZIP, additional changes, optional reading or future "
     "milestones the user did not request. Test execution is unavailable and is not a missing edit. "
     'Reply only with a JSON object such as {"status":"ready"}.'
@@ -774,9 +776,19 @@ class _CodingStageClient:
     gate: BackgroundGenerationGate
     user_id: str
     retried: bool = False
+    finish_export: Callable[[], Awaitable[int | None]] | None = None
 
     async def chat(self, *, model, messages, **kwargs):
         stage = "Work" if self.local.step_id == "research" else "Review"
+        # ReAct's last round offers no tools. Reconcile before the model
+        # writes its report and before holding a generation slot.
+        if self.finish_export and kwargs.get("tools") is None:
+            revision = await self.finish_export()
+            if revision is not None:
+                messages = [{"role": "system", "content": (
+                    f"Audrey just refreshed the saved ZIP from workspace revision {revision}. "
+                    "This supersedes earlier packaging details. Audrey will attach the current download link."
+                )}, *messages]
         while True:
             if self.retried:
                 # The discarded response, including partial tool arguments,
@@ -808,6 +820,7 @@ class _CodingStageClient:
 async def _check_coding_progress(
     local: _LocalOnlyClient, gate: BackgroundGenerationGate, *, user_id: str, context: dict,
     report: str, edited_revision: int | None, downloads: list[str], timeout_s: float,
+    pending_zip: str | None = None,
 ) -> str | None:
     """Check an ambiguous finish locally, without granting a new tool round."""
     def excerpt(text: str) -> str:
@@ -820,6 +833,8 @@ async def _check_coding_progress(
         "revision_written_this_segment": edited_revision,
         "saved_downloads": downloads, "report": excerpt(report),
     }
+    if pending_zip:
+        inputs["pending_workspace_zip"] = pending_zip
     async with gate.acquire(local.model, location="local", user_id=user_id):
         response = await local.chat(
             model=local.model,
@@ -1026,6 +1041,8 @@ class ResearchAgentExecutor:
                     {key: output[key] for key in ("file_id", "filename", "download_url", "created_at")}
                     for output in current["outputs"] if output.get("current") is True
                 ]
+                if native_workspace and (pending := repository.pending_workspace_zip(current)):
+                    task_context["pending_workspace_zip"] = pending["filename"]
                 if step_id == "review":
                     work = next(step for step in current["steps"] if step["id"] == "research")
                     if checkpoints := work.get("work_checkpoints"):
@@ -1065,6 +1082,7 @@ class ResearchAgentExecutor:
                             "pass only format=zip, filename and workspace_revision from the latest list or apply. "
                             "Audrey packages that revision directly. Never copy file bodies into a ZIP call. "
                             "Finish edits before exporting and use the saved filename again if a correction is needed. "
+                            "If this Agent edits after exporting, Audrey refreshes its last ZIP during Review. "
                             "Keep the report brief unless the user requests detail. Include remaining limitations. "
                             "Saving or reading source and tests does not execute them."),
             })
@@ -1165,6 +1183,40 @@ class ResearchAgentExecutor:
                 **lease, seq=seq, state="failed" if failed else "completed", duration_ms=duration_ms,
             )
 
+        async def finish_export() -> int | None:
+            """Allow one native publication after the last edit, never another model tool round."""
+            import httpx
+
+            from audrey.tools.dispatch import dispatch_one
+
+            with store._lock:
+                pending = repository.pending_workspace_zip(repository._lease(**lease))
+            if pending is None:
+                return None
+            if not native_files:
+                raise AgentDispatchStoppedError("The workspace ZIP needs updating. File storage is unavailable.")
+            # Use the same scoped tool as an explicit export, including the
+            # operation charge, live authorization, activity and storage limits.
+            arguments = {"format": "zip", "filename": pending["filename"], "workspace_revision": pending["revision"]}
+            async with httpx.AsyncClient(trust_env=False) as http:
+                published = await dispatch_one(
+                    http, tools, {"function": {"name": "create_file", "arguments": arguments}},
+                    max_result_chars=AGENT_TOOL_RESULT_CHARS, timeout_s=30, user_id=principal.storage_namespace,
+                )
+            if published.is_error:
+                reason = json.loads(published.content).get("error")
+                advice = {
+                    "file_quota_exceeded": "Free space in My Files, then use Run again.",
+                    "generated_file_limit": "This Agent reached its file limit. Start a new Agent in this Project.",
+                    "generated_file_deleted": "The original ZIP was deleted. Request a new filename in this Project.",
+                    "workspace_changed": "The Project changed. Review the latest source before exporting again.",
+                    "workspace_empty": "The workspace is empty.",
+                }.get(reason, "Check the Project and file storage before retrying Review.")
+                raise AgentDispatchStoppedError(
+                    "The workspace edits are saved, but the ZIP could not be updated. " + advice
+                )
+            return pending["revision"]
+
         options = {"num_predict": max_tokens}
         generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
         retrieved = []
@@ -1217,6 +1269,7 @@ class ResearchAgentExecutor:
                     ),
                 )
 
+        late_export = None
         with local.scope():
             with (
                 generation_budget(check_generation, record_generation),
@@ -1237,6 +1290,7 @@ class ResearchAgentExecutor:
                     # a retry. Never acquire a second slot around the same call.
                     coding_client = _CodingStageClient(
                         local, generation_gate, principal.storage_namespace,
+                        finish_export=finish_export if step_id == "review" else None,
                     ) if native_workspace else None
                     try:
                         report = await (self.react_runner or run_react)(
@@ -1276,6 +1330,9 @@ class ResearchAgentExecutor:
                         report.done_reason,
                         report.retrieved,
                     )
+                    # An early final reply can skip ReAct's forced last round.
+                    if native_workspace and step_id == "review":
+                        late_export = await finish_export()
                 else:
                     async with generation_gate.acquire(
                         settings.model, location="local", user_id=principal.storage_namespace
@@ -1318,6 +1375,11 @@ class ResearchAgentExecutor:
                 logger.info("Agent recovered a Work input request task=%s", task["id"])
                 return recovered
             if workspace is not None:
+                if late_export is not None:
+                    result = (
+                        f"**ZIP updated after Review.** The download contains workspace revision {late_export}. "
+                        "This replaces any earlier packaging details below.\n\n" + result
+                    )
                 # A forced report at the round limit or a read-only Work pass
                 # may leave edits for another segment. Always check final Review,
                 # even if an earlier stage published a download.
@@ -1327,12 +1389,14 @@ class ResearchAgentExecutor:
                         repository.fence_execution(**lease)
                         current = repository._lease(**lease)
                         downloads = [item["filename"] for item in current["outputs"] if item.get("current") is True]
+                        pending_zip = repository.pending_workspace_zip(current)
                     try:
                         with generation_budget(check_generation, record_generation):
                             pending = await _check_coding_progress(
                                 local, generation_gate, user_id=principal.storage_namespace,
                                 context=task_context, report=result, edited_revision=workspace.edited_revision,
                                 downloads=downloads, timeout_s=settings.step_timeout_seconds,
+                                pending_zip=pending_zip["filename"] if pending_zip else None,
                             )
                     except _AgentOutputLimitError:
                         raise AgentDispatchStoppedError(
