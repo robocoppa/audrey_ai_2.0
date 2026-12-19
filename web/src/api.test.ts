@@ -563,7 +563,21 @@ describe("saved agent task requests", () => {
     expect((await createAgentTask("Prepare a checklist", "new-task")).outputs).toEqual([savedOutput]);
   });
 
+  it("retains the recorded workspace revision of each ZIP without inferring it for old downloads", async () => {
+    const archive = { ...output, filename: "library.zip" };
+    const outputs = [
+      { ...archive, current: true, workspace_revision: 12 },
+      { ...archive, file_id: "old", download_url: "/api/files/old/download", current: false, workspace_revision: 9 },
+      { ...archive, file_id: "legacy", download_url: "/api/files/legacy/download", current: false },
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ coding_workspace: true, outputs })));
+    expect((await getAgentTask("owned")).outputs).toStrictEqual(outputs);
+  });
+
   it.each([
+    ...[0, -1, 1.5, "18", null, true, Number.MAX_SAFE_INTEGER + 1].map((workspace_revision) =>
+      ({ ...output, filename: "library.zip", workspace_revision })),
+    { ...output, workspace_revision: 18 },
     { ...output, download_url: "https://outside.example/api/files/file_owned-1/download" },
     { ...output, download_url: "//outside.example/api/files/file_owned-1/download" },
     { ...output, download_url: "/api/files/another/download" },

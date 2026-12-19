@@ -129,6 +129,7 @@ class AgentOutputResponse(BaseModel):
     download_url: str
     created_at: str
     current: bool | None = None
+    workspace_revision: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class AgentFileInputResponse(BaseModel):

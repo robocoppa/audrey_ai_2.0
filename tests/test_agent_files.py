@@ -143,6 +143,24 @@ async def test_workspace_zip_downloads_complete_saved_revision_and_deduplicates(
     assert (await state.client.get(one["download_url"])).status_code == 404
 
 
+async def test_workspace_zip_revision_follows_proven_publications_including_reused_bytes(state):
+    task, project = await work(state, project=True, coding_workspace=True)
+    published = []
+    for revision, text in enumerate(["original", "replacement", "original"], start=1):
+        edit_workspace(state, project, revision - 1, {"main.py": text})
+        published.append(await create_agent_file(state.app, state.owner, task, {
+            "format": "zip", "filename": "library.zip", "workspace_revision": revision,
+        }))
+    assert published[0]["file_id"] == published[2]["file_id"] and not published[2]["created"]
+    edit_workspace(state, project, 3, {"main.py": "unpublished"})
+    detail = await state.client.get(f"/api/agents/{task['id']}")
+    assert detail.status_code == 200
+    assert {item["file_id"]: (item["workspace_revision"], item["current"]) for item in detail.json()["outputs"]} == {
+        published[0]["file_id"]: (3, True), published[1]["file_id"]: (2, False),
+    }
+    assert "zip_revisions" not in detail.text
+
+
 async def test_pending_workspace_zip_survives_restart_and_blocks_a_stale_review(state):
     task, project = await work(state, project=True, coding_workspace=True, stage="review")
     edit_workspace(state, project, 0, {"main.py": "# first"})
@@ -161,6 +179,7 @@ async def test_pending_workspace_zip_survives_restart_and_blocks_a_stale_review(
         "file_id": original["file_id"], "filename": "library.zip", "revision": 2,
     }
     assert record["outputs"][0]["current"] is False
+    assert record["outputs"][0]["workspace_revision"] == 1
     edit_workspace(state, project, 2, {"main.py": "# different agent"})
     blocked = await create_agent_file(state.app, state.owner, task, {**args, "workspace_revision": 2})
     assert blocked["error"] == "workspace_changed"

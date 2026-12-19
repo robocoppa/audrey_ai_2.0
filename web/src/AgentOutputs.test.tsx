@@ -97,6 +97,24 @@ describe("AgentOutputs", () => {
     expect(fetchMock.mock.calls[1][0]).toBe(previous.download_url);
   });
 
+  it("labels each workspace ZIP with its recorded revision, including previous downloads", () => {
+    const archive = { ...output, filename: "library.zip" };
+    render(<AgentOutputs outputs={[
+      { ...archive, current: true, workspace_revision: 12 },
+      { ...archive, current: false, workspace_revision: 9, file_id: "old", download_url: "/api/files/old/download" },
+      { ...archive, current: false, file_id: "legacy", download_url: "/api/files/legacy/download" },
+    ]} />);
+    const current = within(screen.getByRole("list", { name: "Current files" })).getByRole("button");
+    expect(current).toHaveTextContent("Current · Revision 12");
+    expect(current).toHaveAccessibleName(/revision 12/i);
+    fireEvent.click(screen.getByText(/^Previous files/, { selector: "summary" }));
+    const [previous, legacy] = within(screen.getByRole("list", { name: "Previous files" })).getAllByRole("button");
+    expect(previous).toHaveTextContent("Previous · Revision 9");
+    expect(previous).toHaveAccessibleName(/revision 9/i);
+    expect(legacy).not.toHaveTextContent("Revision");
+    expect(legacy).not.toHaveAccessibleName(/revision/i);
+  });
+
   it("keeps legacy files unclassified and distinguishes same-name downloads without guessing from dates", () => {
     const other = { ...output, current: null, file_id: "file_legacy", download_url: "/api/files/file_legacy/download", created_at: "2026-11-09T10:00:00Z" };
     render(<AgentOutputs outputs={[output, other]} />);

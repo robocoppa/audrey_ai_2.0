@@ -352,7 +352,9 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                     linked, notice = _project_link(store, record, file_id, now)
                     if receipt["status"] != "ready":
                         store._conn.execute("UPDATE app_agent_outputs SET status='ready',committed_at=? WHERE file_id=?", (now, file_id))
-                    store.agents.record_output(record, file_id=file_id, stage=task["current_step"])
+                    store.agents.record_output(
+                        record, file_id=file_id, stage=task["current_step"], workspace_revision=workspace_revision,
+                    )
                     return {"file_id": file_id, "filename": body.filename,
                             "download_url": f"/api/files/{file_id}/download", "created_at": receipt["created_at"],
                             "created": created, "project_id": linked, "notice": notice, "origin": "generated",

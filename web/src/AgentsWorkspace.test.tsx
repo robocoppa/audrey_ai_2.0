@@ -1463,6 +1463,32 @@ describe("AgentsWorkspace", () => {
     expect(count).toHaveBeenLastCalledWith(0);
   });
 
+  it.each([false, true])("keeps Refresh steady during a delayed poll and usable for manual refresh (compact %s)", async (compact) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: compact, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    const saved = task();
+    const list = vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    render(<AgentsWorkspace />);
+    await act(async () => { await Promise.resolve(); });
+    if (compact) fireEvent.click(screen.getByRole("button", { name: "Agent controls" }));
+    const refresh = screen.getByRole("button", { name: "Refresh agents" });
+    const before = list.mock.calls.length;
+    let finish!: () => void;
+    list.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ items: [saved] }); }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(list).toHaveBeenCalledTimes(before + 1);
+    expect(refresh).toHaveTextContent(/^Refresh$/);
+    expect(refresh).toBeEnabled();
+    const poll = list.mock.calls.at(-1)?.[0];
+    fireEvent.click(refresh);
+    expect(list).toHaveBeenCalledTimes(before + 2);
+    expect(poll?.aborted).toBe(true);
+    expect(refresh).toHaveTextContent(/^Refresh$/);
+    expect(refresh).toBeDisabled();
+    await act(async () => finish());
+    expect(refresh).toBeEnabled();
+  });
+
   it("polls active tasks, reports the active count, and stops polling on unmount", async () => {
     vi.useFakeTimers();
     let current = task();

@@ -303,7 +303,7 @@ function AgentTasksWorkspace({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [objective, setObjective] = useState("");
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [manualRefreshPending, setManualRefreshPending] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [error, setError] = useState("");
@@ -528,10 +528,10 @@ function AgentTasksWorkspace({
       if (inFlight || controller.signal.aborted || document.visibilityState === "hidden") return;
       window.clearTimeout(retryTimer);
       inFlight = true;
-      setRefreshing(true);
       const generation = mutationGeneration.current;
       const manual = manualRefresh.current;
       manualRefresh.current = false;
+      setManualRefreshPending(manual);
       try {
         const { items } = await listAgentTasks(controller.signal);
         if (controller.signal.aborted) return;
@@ -559,7 +559,7 @@ function AgentTasksWorkspace({
         inFlight = false;
         if (!controller.signal.aborted) {
           setLoading(false);
-          setRefreshing(false);
+          setManualRefreshPending(false);
         }
       }
     }
@@ -829,6 +829,10 @@ function AgentTasksWorkspace({
   const composerProjects = composerProject && !projects.some((project) => project.id === composerProject.id) ? [composerProject, ...projects] : projects;
   const shownTasks = tasks.filter((task) => filter === "all"
     || (filter === "finished" ? isFinished(task) : !isFinished(task)));
+  const refreshButton = (
+    <button type="button" className="agents-refresh" onClick={refreshAgents} disabled={manualRefreshPending}
+      aria-label="Refresh agents" aria-busy={manualRefreshPending}>Refresh</button>
+  );
 
   return (
     <section className="agents-workspace" aria-labelledby="agents-title" data-sidebar-open={sidebarOpen}>
@@ -866,7 +870,7 @@ function AgentTasksWorkspace({
             onMainModeChange("new");
             focusComposer(Boolean(pendingKnowledgeRequest));
           }}>New agent</SidebarCreateButton>}>{sidebarTabs}</SidebarHeader>
-          {!compactNavigation ? <SidebarHeading id="agents-title" level={1} action={<button type="button" className="agents-refresh" onClick={refreshAgents} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button>}>
+          {!compactNavigation ? <SidebarHeading id="agents-title" level={1} action={refreshButton}>
             Agents
           </SidebarHeading> : null}
           <div className="agents-sidebar-scroll">
@@ -877,7 +881,7 @@ function AgentTasksWorkspace({
                   <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
                 ))}
               </div>
-              {compactNavigation ? <button type="button" className="agents-refresh" onClick={refreshAgents} disabled={refreshing} aria-label="Refresh agents">{refreshing ? "Refreshing…" : "Refresh"}</button> : null}
+              {compactNavigation ? refreshButton : null}
             </div>
             {refreshIssue?.quiet ? <p className="agents-empty" role="status">Showing saved agents. Retrying refresh…</p> : null}
             {loading ? <p className="agents-empty" role="status">Loading your agents…</p> : !shownTasks.length ? (

@@ -1069,15 +1069,21 @@ async def test_coding_review_refreshes_zip_even_on_last_round(file_state, privat
     assert saved["status"] == "completed" and not s.responses, saved
     old, new = saved["outputs"]
     assert not old["current"] and new["current"] and old["filename"] == new["filename"]
-    assert old["download_url"] not in saved["result"] and new["download_url"] in saved["result"]
-    assert "pending_zip" not in json.dumps(saved)
+    assert (old["workspace_revision"], new["workspace_revision"]) == (1, 3)
+    assert old["download_url"] not in saved["result"] and saved["result"].count(new["download_url"]) == 1
+    assert "pending_zip" not in json.dumps(saved) and "zip_revisions" not in json.dumps(saved)
+    assert "download contains workspace revision 3" in saved["result"]
+    assert "Workspace revision 3" in saved["result"]
+    assert _task_context(_content_requests(s)[4])["current_output_files"][0]["workspace_revision"] == 1
     final, check = _content_requests(s)[-2:]
     if last_round:
         assert not final.get("tools") and "refreshed the saved ZIP from workspace revision 3" in final["messages"][0]["content"]
-    else:
-        assert "download contains workspace revision 3" in saved["result"]
+        assert new["file_id"] in final["messages"][0]["content"]
+        assert old["file_id"] not in final["messages"][0]["content"]
     assert json.loads(check["messages"][-1]["content"])["saved_downloads"] == ["library.zip"]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        detail = await client.get(f"/api/agents/{task['id']}")
+        assert detail.json()["outputs"] == [old, new]
         for output, version in [(old, 1), (new, 3)]:
             download = await client.get(output["download_url"])
             assert download.status_code == 200
@@ -1120,7 +1126,11 @@ async def test_coding_work_edit_refreshes_only_the_last_zip_and_suppresses_its_o
         if stage == "review":
             earlier = next(item for item in current["outputs"] if item["filename"] == "final.zip")
             assert earlier["current"] is False
-            s.responses.extend([_answer(f"[ZIP]({earlier['download_url']})"), _coding_status()])
+            s.responses.extend([_answer(
+                f"Inspected revision 1. Earlier file ID `{earlier['file_id']}`. "
+                f"[ZIP]({earlier['download_url']}) and `{earlier['download_url']}` "
+                f"and https://example.com{earlier['download_url']}. Tests were not run."
+            ), _coding_status()])
         return await s.executor(current, stage)
 
     assert await AgentRuntime(s.store.agents, review_prior_output).run_once()
@@ -1130,9 +1140,12 @@ async def test_coding_work_edit_refreshes_only_the_last_zip_and_suppresses_its_o
     assert not original["current"] and original["filename"] == "library.zip"
     assert original["download_url"] not in saved["result"]
     assert stale["filename"] == latest["filename"] == "final.zip"
-    assert stale["download_url"] not in saved["result"] and latest["download_url"] in saved["result"]
+    assert stale["file_id"] not in saved["result"] and saved["result"].count(latest["download_url"]) == 1
+    assert "Inspected revision 1" in saved["result"] and "Tests were not run." in saved["result"]
+    assert "Workspace revision 2" in saved["result"]
     context = _task_context(_content_requests(s)[-2])
     assert context["pending_workspace_zip"] == "final.zip"
+    assert context["pending_workspace_revision"] == 2
     assert context["current_output_files"] == []
 
 

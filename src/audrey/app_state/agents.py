@@ -103,6 +103,17 @@ def _output_links(result: str, outputs: list[dict]) -> str:
             r"\[((?:\\.|[^\]\\\n])*)\]\((?:https?://[^/\s)]+)?" + path + r"\)",
             r"\1 (earlier version; see Files)", result,
         )
+        # A coding review can quote the former archive as a literal URL
+        # or UUID. Never redirect a claim about that file to newer bytes.
+        if item["filename"].lower().endswith(".zip"):
+            result = re.sub(
+                r"(?:https?://[^/\s)]+)?" + path + r"\b", "previous ZIP in Files", result,
+                flags=re.IGNORECASE,
+            )
+            result = re.sub(
+                r"\b" + re.escape(item["file_id"]) + r"\b", "previous ZIP in Files", result,
+                flags=re.IGNORECASE,
+            )
     links = []
     for item in outputs:
         if item.get("current") is not True:
@@ -111,7 +122,9 @@ def _output_links(result: str, outputs: list[dict]) -> str:
         if re.search(r"\]\(" + re.escape(url) + r"\)", result):
             continue
         filename = item["filename"].replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-        links.append(f"[Download {filename}]({url})")
+        revision = item.get("workspace_revision")
+        suffix = f" · Workspace revision {revision}" if revision is not None else ""
+        links.append(f"[Download {filename}]({url}){suffix}")
     if not links:
         return result
     suffix = "\n\n" + "\n\n".join(links)
@@ -256,10 +269,12 @@ class AgentsRepository:
             (task_id, user_id),
         ).fetchall()
         filenames = {row["file_id"]: row["filename"] for row in rows}
+        revisions = {}
         current, unknown = {}, False
         for step in steps:
             if step["id"] not in {"research", "review"}:
                 continue
+            revisions.update(step.get("zip_revisions", {}))
             unknown |= "output_ids" not in step or bool(step.get("output_history_unknown"))
             # Review publications supersede Work versions with the same name.
             for file_id in step.get("output_ids", []):
@@ -267,6 +282,7 @@ class AgentsRepository:
                     current[filenames[file_id]] = file_id
         return [{"file_id": row["file_id"], "filename": row["filename"],
                  "download_url": f"/api/files/{row['file_id']}/download", "created_at": row["created_at"],
+                 **({"workspace_revision": revisions[row["file_id"]]} if row["file_id"] in revisions else {}),
                  "current": (current[row["filename"]] == row["file_id"] if row["filename"] in current
                              else None if unknown else False)} for row in rows]
 
@@ -280,7 +296,7 @@ class AgentsRepository:
                 item["answer"] is None for item in record["input_requests"]
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
-                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip"}}
+                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip", "zip_revisions"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -608,7 +624,9 @@ class AgentsRepository:
                 return {**pending, "filename": output["filename"]}
         raise AgentTaskLimitError("The previous workspace ZIP is unavailable.")
 
-    def record_output(self, record: dict, *, file_id: str, stage: str) -> None:
+    def record_output(
+        self, record: dict, *, file_id: str, stage: str, workspace_revision: int | None = None,
+    ) -> None:
         """Publish current-version metadata inside the native publication transaction.
 
         The caller holds both catalog locks and has just checked the live lease,
@@ -635,8 +653,13 @@ class AgentsRepository:
         step["output_ids"] = [item for item in step["output_ids"] if versions.get(item) != row["filename"]]
         step["output_ids"].append(file_id)
         if record["coding_workspace"] and row["filename"].lower().endswith(".zip"):
-            # Publication already checked the workspace head under this transaction.
-            _review_step(record["steps"]).pop("pending_zip", None)
+            # Publication validated the head in this transaction. Keep the
+            # last proven revision per immutable archive across edits/reruns.
+            # Never infer an older archive's revision from the current Project.
+            _integer(workspace_revision, 1, 2**63 - 1)
+            review = _review_step(record["steps"])
+            review.setdefault("zip_revisions", {})[file_id] = workspace_revision
+            review.pop("pending_zip", None)
         self._save(record)
 
     def _queue_capacity(self, user_id: str, limits: dict, *, exclude_task_id: str | None = None) -> None:

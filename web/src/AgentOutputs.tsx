@@ -41,8 +41,10 @@ function AgentOutputDownload({ output, distinguish }: { output: AgentOutput; dis
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const version = output.current === true ? "Current" : output.current === false ? "Previous" : "Saved";
+  const revision = output.workspace_revision === undefined ? "" : `Revision ${output.workspace_revision}`;
   const savedAt = new Date(output.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
   const downloadLabel = `${downloading ? "Downloading" : "Download"} ${output.filename}`
+    + (revision ? `, ${revision}` : "")
     + (distinguish ? `, ${version.toLowerCase()} file, saved ${savedAt}, file ${output.file_id}` : "");
   useEffect(() => () => request.current?.abort(), []);
   async function download() {
@@ -68,6 +70,7 @@ function AgentOutputDownload({ output, distinguish }: { output: AgentOutput; dis
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg>
       <span className="agents-output-name">{output.filename}<span className="agents-output-version">
         <span className={output.current === true ? "agents-output-current" : undefined}>{version}</span>
+        {revision ? <><span aria-hidden="true"> · </span>{revision}</> : null}
         <span aria-hidden="true"> · </span><time dateTime={output.created_at}>{savedAt}</time>
       </span></span>
       <span className="agents-output-action">{downloading ? "Downloading…" : "Download"}</span>

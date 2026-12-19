@@ -785,18 +785,20 @@ class _CodingStageClient:
     gate: BackgroundGenerationGate
     user_id: str
     retried: bool = False
-    finish_export: Callable[[], Awaitable[int | None]] | None = None
+    finish_export: Callable[[], Awaitable[dict | None]] | None = None
 
     async def chat(self, *, model, messages, **kwargs):
         stage = "Work" if self.local.step_id == "research" else "Review"
         # ReAct's last round offers no tools. Reconcile before the model
         # writes its report and before holding a generation slot.
         if self.finish_export and kwargs.get("tools") is None:
-            revision = await self.finish_export()
-            if revision is not None:
+            receipt = await self.finish_export()
+            if receipt is not None:
                 messages = [{"role": "system", "content": (
-                    f"Audrey just refreshed the saved ZIP from workspace revision {revision}. "
-                    "This supersedes earlier packaging details. Audrey will attach the current download link."
+                    f"Audrey just refreshed the saved ZIP from workspace revision {receipt['workspace_revision']}. "
+                    "The new archive is saved. Older files keep their original content. "
+                    "Omit file IDs, URLs and export instructions. Audrey attaches the confirmed download. "
+                    "The replacement receipt is " + json.dumps(receipt)
                 )}, *messages]
         while True:
             if self.retried:
@@ -1064,11 +1066,13 @@ class ResearchAgentExecutor:
                 repository.fence_execution(**lease)
                 current = repository._lease(**lease)
                 task_context["current_output_files"] = [
-                    {key: output[key] for key in ("file_id", "filename", "download_url", "created_at")}
+                    {key: output[key] for key in ("file_id", "filename", "download_url", "created_at", "workspace_revision")
+                     if key in output}
                     for output in current["outputs"] if output.get("current") is True
                 ]
                 if native_workspace and (pending := repository.pending_workspace_zip(current)):
                     task_context["pending_workspace_zip"] = pending["filename"]
+                    task_context["pending_workspace_revision"] = pending["revision"]
                 if step_id == "review":
                     work = next(step for step in current["steps"] if step["id"] == "research")
                     if checkpoints := work.get("work_checkpoints"):
@@ -1109,6 +1113,10 @@ class ResearchAgentExecutor:
                             "Audrey packages that revision directly. Never copy file bodies into a ZIP call. "
                             "Finish edits before exporting and use the saved filename again if a correction is needed. "
                             "If this Agent edits after exporting, Audrey refreshes its last ZIP during Review. "
+                            "Each changed ZIP gets its own download. Omit ZIP IDs and URLs from your report. "
+                            "Audrey attaches the current download and revision. "
+                            "Trace behavior through the actual call sites. Distinguish a test's assertions from "
+                            "its name or comments. Do not claim a fix without checking the saved implementation. "
                             "Keep the report brief unless the user requests detail. Include remaining limitations. "
                             "Saving or reading source and tests does not execute them."),
             })
@@ -1211,12 +1219,15 @@ class ResearchAgentExecutor:
             if not failed and (timer := task.get("_step_timer")):
                 timer.progress()
 
-        async def finish_export() -> int | None:
+        refreshed_zip = None
+
+        async def finish_export() -> dict | None:
             """Allow one native publication after the last edit, never another model tool round."""
             import httpx
 
             from audrey.tools.dispatch import dispatch_one
 
+            nonlocal refreshed_zip
             with store._lock:
                 pending = repository.pending_workspace_zip(repository._lease(**lease))
             if pending is None:
@@ -1243,7 +1254,10 @@ class ResearchAgentExecutor:
                 raise AgentDispatchStoppedError(
                     "The workspace edits are saved, but the ZIP could not be updated. " + advice
                 )
-            return pending["revision"]
+            receipt = json.loads(published.content)
+            # Only server-issued values belong in the final system message.
+            refreshed_zip = {key: receipt[key] for key in ("file_id", "download_url", "workspace_revision")}
+            return refreshed_zip
 
         options = {"num_predict": max_tokens}
         generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
@@ -1297,7 +1311,6 @@ class ResearchAgentExecutor:
                     ),
                 )
 
-        late_export = None
         with local.scope():
             with (
                 generation_budget(check_generation, record_generation),
@@ -1360,7 +1373,7 @@ class ResearchAgentExecutor:
                     )
                     # An early final reply can skip ReAct's forced last round.
                     if native_workspace and step_id == "review":
-                        late_export = await finish_export()
+                        await finish_export()
                 else:
                     async with generation_gate.acquire(
                         settings.model, location="local", user_id=principal.storage_namespace
@@ -1403,10 +1416,10 @@ class ResearchAgentExecutor:
                 logger.info("Agent recovered a Work input request task=%s", task["id"])
                 return recovered
             if workspace is not None:
-                if late_export is not None:
+                if refreshed_zip is not None:
                     result = (
-                        f"**ZIP updated after Review.** The download contains workspace revision {late_export}. "
-                        "This replaces any earlier packaging details below.\n\n" + result
+                        f"**ZIP updated.** The current download contains workspace revision {refreshed_zip['workspace_revision']}. "
+                        "Earlier downloads keep their original content.\n\n" + result
                     )
                 # A forced report at the round limit or a read-only Work pass
                 # may leave edits for another segment. Always check final Review,
