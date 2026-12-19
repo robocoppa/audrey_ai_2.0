@@ -226,10 +226,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                     raise ValueError
                 with store._lock:
                     files = _workspace_files_locked(store, _authority(app, principal, task, scope_guard), workspace_revision)
-                body = CodeSnapshotRequest.model_validate({
-                    "format": "zip", "filename": arguments["filename"],
-                    "files": [{"path": path, "content": content} for path, content in files.items()],
-                })
+                body = CodeSnapshotRequest.from_workspace(files, filename=arguments["filename"])
             else:
                 body = CodeSnapshotRequest.model_validate(arguments)
         else:

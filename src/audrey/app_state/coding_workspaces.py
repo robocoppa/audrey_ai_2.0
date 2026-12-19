@@ -65,6 +65,26 @@ class CodingWorkspacesRepository:
             return {"revision": 0, "files": {}}
         return {"revision": row["revision"], "files": json.loads(row["files_json"])}
 
+    def recovery_snapshot_locked(self, *, user_id: str, task_id: str, expected_revision: int) -> dict:
+        """Read the failed Agent's authority and current Project head in one SQLite snapshot."""
+        row = self._conn.execute(
+            "SELECT t.status,t.revision AS task_revision,t.private_required,p.project_id,w.revision,w.files_json "
+            "FROM app_agent_tasks t JOIN app_users u ON u.user_id=t.user_id "
+            "JOIN app_agent_project_contexts c ON c.task_id=t.task_id AND c.user_id=t.user_id "
+            "JOIN app_projects p ON p.project_id=c.project_id AND p.user_id=t.user_id "
+            "AND p.private_required=t.private_required "
+            "LEFT JOIN app_coding_workspace_revisions w ON w.project_id=p.project_id AND w.user_id=t.user_id "
+            "WHERE t.user_id=? AND t.task_id=? AND t.coding_workspace=1 AND u.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.user_id) "
+            "ORDER BY w.revision DESC LIMIT 1", (user_id, task_id),
+        ).fetchone()
+        if row is None:
+            raise AgentTaskAccessError("The coding workspace is unavailable.")
+        if row["status"] != "failed" or row["task_revision"] != expected_revision:
+            raise AgentTaskConflictError("Agent task changed. Refresh before trying again.")
+        return {"project_id": row["project_id"], "private_required": bool(row["private_required"]),
+                "revision": row["revision"] or 0, "files": json.loads(row["files_json"] or "{}")}
+
     def apply_locked(
         self, *, user_id: str, project_id: str, expected_revision: int, changes: dict[str, str | None],
     ) -> dict:
@@ -88,10 +108,7 @@ class CodingWorkspacesRepository:
                 else:
                     files[path] = content
             if files:
-                request = CodeSnapshotRequest.model_validate({
-                    "format": "zip", "filename": "workspace.zip",
-                    "files": [{"path": path, "content": content} for path, content in files.items()],
-                })
+                request = CodeSnapshotRequest.from_workspace(files)
                 files = {member.path: member.content for member in request.files}
         except (TypeError, ValueError):
             raise AgentTaskError("Source changes contain invalid paths, contents, or sizes.") from None

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, isAgentOutput, type AgentOutput } from "./api";
-import { downloadOwnedFile } from "./fileDownloads";
+import { ApiError, isAgentOutput, type AgentOutput, type AgentTask } from "./api";
+import { downloadAgentWorkspace, downloadOwnedFile } from "./fileDownloads";
 
 export function AgentOutputs({ outputs }: { outputs?: AgentOutput[] }) {
   const seen = new Set<string>();
@@ -36,27 +36,19 @@ export function AgentOutputs({ outputs }: { outputs?: AgentOutput[] }) {
   </section>;
 }
 
-function AgentOutputDownload({ output, distinguish }: { output: AgentOutput; distinguish: boolean }) {
+function useAgentDownload(fetchFile: (signal: AbortSignal) => Promise<void>, errorFor: (status?: number) => string) {
   const request = useRef<AbortController | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
-  const version = output.current === true ? "Current" : output.current === false ? "Previous" : "Saved";
-  const revision = output.workspace_revision === undefined ? "" : `Revision ${output.workspace_revision}`;
-  const savedAt = new Date(output.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
-  const downloadLabel = `${downloading ? "Downloading" : "Download"} ${output.filename}`
-    + (revision ? `, ${revision}` : "")
-    + (distinguish ? `, ${version.toLowerCase()} file, saved ${savedAt}, file ${output.file_id}` : "");
   useEffect(() => () => request.current?.abort(), []);
   async function download() {
     if (request.current && !request.current.signal.aborted) return;
     const controller = new AbortController();
     request.current = controller;
     setDownloading(true); setError("");
-    try { await downloadOwnedFile(output.download_url, controller.signal); }
+    try { await fetchFile(controller.signal); }
     catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof ApiError && reason.status === 404
-        ? "This file is no longer available. Check My Files."
-        : "Could not download this file. Try again.");
+      if (!controller.signal.aborted) setError(errorFor(reason instanceof ApiError ? reason.status : undefined));
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -64,6 +56,42 @@ function AgentOutputDownload({ output, distinguish }: { output: AgentOutput; dis
       }
     }
   }
+  return { download, downloading, error };
+}
+
+export function AgentWorkspaceDownload({ task }: { task: AgentTask }) {
+  const { download, downloading, error } = useAgentDownload(
+    (signal) => downloadAgentWorkspace(task.id, task.revision, signal),
+    (status) => {
+      if (status === 404) return "This workspace is empty or no longer available.";
+      if (status === 409) return "The agent or workspace changed. Refresh and try again.";
+      return "Could not download the workspace ZIP. Try again.";
+    },
+  );
+  return <div className="agents-error agents-workspace-recovery">
+    <div>
+      {task.error ? <div role="alert">{task.error}</div> : null}
+      <small id="workspace-download-help">Get the Project’s latest saved source, including any later edits, without rerunning the agent.</small>
+      {error ? <div role="alert">{error}</div> : null}
+    </div>
+    <button className="agents-secondary" type="button" disabled={downloading}
+      aria-describedby="workspace-download-help" onClick={() => void download()}>
+      {downloading ? "Downloading…" : "Download workspace ZIP"}
+    </button>
+  </div>;
+}
+
+function AgentOutputDownload({ output, distinguish }: { output: AgentOutput; distinguish: boolean }) {
+  const { download, downloading, error } = useAgentDownload(
+    (signal) => downloadOwnedFile(output.download_url, signal),
+    (status) => status === 404 ? "This file is no longer available. Check My Files." : "Could not download this file. Try again.",
+  );
+  const version = output.current === true ? "Current" : output.current === false ? "Previous" : "Saved";
+  const revision = output.workspace_revision === undefined ? "" : `Revision ${output.workspace_revision}`;
+  const savedAt = new Date(output.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  const downloadLabel = `${downloading ? "Downloading" : "Download"} ${output.filename}`
+    + (revision ? `, ${revision}` : "")
+    + (distinguish ? `, ${version.toLowerCase()} file, saved ${savedAt}, file ${output.file_id}` : "");
   return <li>
     <button className="agents-secondary agents-output-download" type="button" disabled={downloading}
       aria-label={downloadLabel} onClick={() => void download()}>

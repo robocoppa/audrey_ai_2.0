@@ -23,7 +23,7 @@ import {
   type ProjectLimits,
 } from "./api";
 import "./AgentsWorkspace.css";
-import { AgentOutputs } from "./AgentOutputs";
+import { AgentOutputs, AgentWorkspaceDownload } from "./AgentOutputs";
 import { AgentRecentActivity } from "./AgentRecentActivity";
 import { AgentFileInputsView, AgentFilePicker } from "./AgentFileInputs";
 import { WatchesWorkspace } from "./WatchesWorkspace";
@@ -1067,7 +1067,9 @@ function AgentTasksWorkspace({
                       {!selected.project_context.available ? "This Project is no longer available. Continuing or running this agent again is unavailable." : "The Project context has changed. Start a new agent to use its current instructions and knowledge."}
                     </p> : null}
                     <AgentFileInputsView inputs={selected.file_inputs} />
-                    {selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
+                    {selected.status === "failed" && selected.coding_workspace === true && selected.project_context?.available === true
+                      ? <AgentWorkspaceDownload key={`${selected.id}:${selected.revision}:${visible}`} task={selected} />
+                      : selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
                     {selected.status === "waiting_for_input" ? selectedInput && selectedInputDraft ? <AgentInputPanel request={selectedInput} revision={selected.revision} draft={selectedInputDraft} busy={busy} contextBlocked={agentContextBlocked(selected)}
                       onChange={(text) => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text, revision: current[selectedInputKey]?.revision ?? selected.revision } }))}
                       onUseLatest={() => setAnswerDrafts((current) => ({ ...current, [selectedInputKey]: { text: current[selectedInputKey]?.text ?? "", revision: selected.revision } }))}

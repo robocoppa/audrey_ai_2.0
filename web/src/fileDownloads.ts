@@ -13,7 +13,30 @@ export async function downloadOwnedFile(path: string, signal?: AbortSignal): Pro
   let filename = /filename="([^"]+)"/iu.exec(disposition)?.[1] ?? "download";
   if (encoded) { try { filename = decodeURIComponent(encoded); } catch { /* Use plain name. */ } }
   filename = filename.split(/[\\/]/u).pop()!.replace(/\p{Cc}/gu, "") || "download";
+  saveBlob(await response.blob(), filename, signal);
+}
+
+export async function downloadAgentWorkspace(taskId: string, taskRevision: number, signal?: AbortSignal): Promise<void> {
+  if (typeof taskId !== "string" || !/^[a-zA-Z0-9_-]+$/u.test(taskId) || !Number.isSafeInteger(taskRevision) || taskRevision < 1) {
+    throw new Error("Invalid workspace download request.");
+  }
+  const response = await apiResponse(`/api/agents/${taskId}/workspace.zip?expected_revision=${taskRevision}`, {
+    signal, cache: "no-store", redirect: "error", headers: { Accept: "application/zip" },
+  });
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const filename = /^attachment;\s*filename="(workspace-r[1-9]\d*\.zip)"$/iu.exec(disposition)?.[1];
+  if (!filename || response.status !== 200 || response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/zip") {
+    throw new Error("Invalid workspace ZIP response.");
+  }
   const blob = await response.blob();
+  // Nonempty source archives start with a ZIP local file header.
+  if (blob.size < 4 || new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0) !== 0x504b0304) {
+    throw new Error("Invalid workspace ZIP.");
+  }
+  saveBlob(blob, filename, signal);
+}
+
+function saveBlob(blob: Blob, filename: string, signal?: AbortSignal) {
   if (signal?.aborted) return;
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");

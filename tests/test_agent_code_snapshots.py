@@ -16,12 +16,37 @@ from audrey.agent_code_snapshots import (
     CodeSnapshotRequest,
     read_code_snapshot,
     render_code_snapshot,
+    requested_workspace_zip,
 )
 
 
 def _request(*members: tuple[str, str], filename: str = "library.zip") -> CodeSnapshotRequest:
     return CodeSnapshotRequest(format="zip", filename=filename,
                                files=[{"path": path, "content": content} for path, content in members])
+
+
+@pytest.mark.parametrize("objective,answers,expected", [
+    ("Export all sources as `library-v1.2.zip`.", [], "library-v1.2.zip"),
+    ('Package the workspace as "Source files.ZIP".', [], "Source files.ZIP"),
+    ("Create a downloadable ZIP.", ["library.zip"], "library.zip"),
+    ("Export the workspace as a ZIP without edits.", [], ""),
+    ("Use create_file with format=zip and filename=source.zip.", [], "source.zip"),
+    ("Zip it as library.zip.", [], "library.zip"),
+    ("Inspect library.zip.", [], None),
+    ("Is existing.zip the correct version?", [], None),
+    ("Describe the library.", [], None),
+    ("Do not create any ZIP.", [], None),
+    ("Export this ZIP if tests pass.", [], None),
+    ("Save only tests.py as checks.zip.", [], None),
+    ("Save a ZIP excluding draft.py.", [], None),
+    ("Export old.zip and new.zip.", [], None),
+    ("Export as ../escape.zip.", [], None),
+    ("Provide `other/folder.zip`.", [], None),
+    ("Export as CON.zip.", [], None),
+    ("Export a ZIP.", ["Don't create a ZIP."], None),
+])
+def test_workspace_zip_recovery_uses_only_a_clear_user_request(objective, answers, expected):
+    assert requested_workspace_zip(objective, answers) == expected
 
 
 def test_render_and_read_source_is_deterministic_and_preserves_utf8(monkeypatch):

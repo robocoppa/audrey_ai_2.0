@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentOutputs } from "./AgentOutputs";
 import { type AgentOutput } from "./api";
+import { downloadAgentWorkspace } from "./fileDownloads";
 
 const output: AgentOutput = { file_id: "file_owned-1", filename: "checklist.md", download_url: "/api/files/file_owned-1/download", created_at: "2026-11-02T10:00:00Z" };
 
@@ -17,6 +18,22 @@ function mockDownload() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("AgentOutputs", () => {
+  it("refuses unsafe workspace paths, non-ZIP bodies and mismatched attachments", async () => {
+    const download = mockDownload();
+    const headers = { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="workspace-r4.zip"' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("PK\x03\x04", { headers: { ...headers, "Content-Type": "text/html" } }))
+      .mockResolvedValueOnce(new Response("PK\x03\x04", { headers: { ...headers, "Content-Disposition": 'attachment; filename="../other.zip"' } }))
+      .mockResolvedValueOnce(new Response("<html>Sign in</html>", { headers }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(downloadAgentWorkspace("../other", 2)).rejects.toThrow();
+    await expect(downloadAgentWorkspace("agt_a", 0)).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (let index = 0; index < 3; index++) await expect(downloadAgentWorkspace("agt_a", 2)).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(download.createObjectURL).not.toHaveBeenCalled();
+  });
+
   it("downloads only on demand through the authenticated file path and the server filename", async () => {
     const download = mockDownload();
     const fetchMock = vi.fn().mockResolvedValue(new Response("saved output bytes", { headers: { "Content-Disposition": 'attachment; filename="canonical-checklist.md"' } }));

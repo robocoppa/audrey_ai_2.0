@@ -21,6 +21,44 @@ _SOURCE_SUFFIXES = frozenset({".py", ".pyi", ".toml", ".md", ".txt", ".rst", ".j
                               ".html", ".css", ".js", ".mjs"})
 _INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
+# Only used when the local completion check identifies a missing full-workspace
+# export. Never turn a name in a tool response, source file or report into a write.
+_ZIP_NAME = re.compile(
+    r"""(?P<quote>[`"']) (?P<quoted>[^\n`"']{1,176}\.zip) (?P=quote)"""
+    r"""|(?:^|[\s(*:=]) (?P<plain>\w[\w.-]{0,175}\.zip) (?=$|[\s)*,;:!?]|\.(?:\s|$))""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_EXPORT = re.compile(
+    r"\b(?:export|package|save|create(?:_file)?|generate|provide|supply|produce|deliver(?:ables?)?|attach|return|make|give|build)\b"
+    r"[^\n!?;]{0,200}?\bzip\b|(?<!\.)\bzip (?:up|it|the|this|all)\b", re.IGNORECASE,
+)
+_RESTRICTED_EXPORT = re.compile(
+    r"\b(?:no|not|never|without(?! edit| chang| modif)|unless|if|exclude|except|excluding|omit|subset|only|"
+    r"don['’]t|can['’]t|shouldn['’]t)\b", re.IGNORECASE,
+)
+
+
+def requested_workspace_zip(objective: str, answers: list[str]) -> str | None:
+    """Bound automatic recovery to a single clear user request. Empty means unnamed."""
+    text = "\n".join([objective, *answers])
+    instructions = [s for s in re.split(r"(?<=[.!?])\s+|[\n;]", text) if re.search(r"\bzip\b", s, re.I)]
+    if not any(_EXPORT.search(s) for s in instructions) or any(_RESTRICTED_EXPORT.search(s) for s in instructions):
+        return None
+    matches = list(_ZIP_NAME.finditer(text))
+    # Reject paths, invalid basenames and competing versions instead of
+    # guessing a name or silently substituting the default.
+    if len(matches) != len(re.findall(r"\.zip\b", text, re.I)):
+        return None
+    names = {match["quoted"] or match["plain"] for match in matches}
+    if not names:
+        return ""
+    if len(names) != 1:
+        return None
+    try:
+        return CodeSnapshotRequest.check_filename(names.pop())
+    except ValueError:
+        return None
+
 
 def _check_path(path: str) -> None:
     components = path.split("/")
@@ -69,6 +107,13 @@ class CodeSnapshotRequest(BaseModel):
     format: Literal["zip"]
     filename: str = Field(min_length=1, max_length=180)
     files: list[CodeSnapshotMember] = Field(min_length=1, max_length=MAX_CODE_SNAPSHOT_FILES)
+
+    @classmethod
+    def from_workspace(cls, files: dict[str, str], *, filename: str = "workspace.zip") -> Self:
+        return cls.model_validate({
+            "format": "zip", "filename": filename,
+            "files": [{"path": path, "content": content} for path, content in files.items()],
+        })
 
     @field_validator("filename")
     @classmethod

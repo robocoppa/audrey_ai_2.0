@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
+import zipfile
 from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from test_coding_workspaces import _edit
 
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
 from audrey.agent_runtime import AgentRuntime
@@ -410,6 +413,90 @@ async def test_new_agents_take_their_operation_limit_from_server_settings(agents
     assert created.status_code == 201, created.text
     task = await agents.store.agents.claim()
     assert task["limits"]["max_operations"] == expected
+
+
+async def _failed_project_agent(agents, *, private=False, coding=True):
+    user_id = agents.owners[0].user_id
+    if private:
+        agents.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await agents.store.projects.create(user_id=user_id, name="Library", private_required=private)
+    created = await _create(agents, project_id=project.project_id, coding_workspace=coding)
+    assert created.status_code == 201, created.text
+    task = await agents.store.agents.claim()
+    failed = await agents.store.agents.fail(
+        task_id=task["id"], lease_token=task["lease_token"], fence=task["fence"], error="Export failed.",
+    )
+    return failed, {"user_id": user_id, "project_id": project.project_id}
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_workspace_download_is_current_owned_and_read_only(agents, private):
+    failed, owner = await _failed_project_agent(agents, private=private)
+    url = f"/api/agents/{failed['id']}/workspace.zip"
+    params = {"expected_revision": failed["revision"]}
+    assert (await agents.client.get(url, params=params)).status_code == 404
+    _edit(agents.store, **owner, expected_revision=0, changes={"pkg/main.py": "# initial\n"})
+    files = {"pkg/main.py": "# café\r\n", "README.md": "# Library\n"}
+    _edit(agents.store, **owner, expected_revision=1, changes=files)
+    await agents.store.projects.update(**owner, instructions="New instructions for later runs.")
+    assert (await agents.client.get(url)).status_code == 422
+    assert (await agents.client.get(url, params={"expected_revision": failed["revision"] - 1})).status_code == 409
+    changes = agents.store._conn.total_changes
+    response = await agents.client.get(url, params=params)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert response.headers["content-disposition"] == 'attachment; filename="workspace-r2.zip"'
+    assert response.headers["cache-control"] == "private, no-store"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert {name: archive.read(name) for name in archive.namelist()} == {
+            path: text.encode() for path, text in files.items()
+        }
+    assert agents.store._conn.total_changes == changes and len(agents.wakes) == 1
+    agents.current[0] = agents.owners[1]
+    assert (await agents.client.get(url, params=params)).status_code == 404
+
+
+async def test_workspace_download_requires_a_failed_coding_agent(agents):
+    failed, owner = await _failed_project_agent(agents, coding=False)
+    _edit(agents.store, **owner, expected_revision=0, changes={"code.py": "pass"})
+    url = f"/api/agents/{failed['id']}/workspace.zip"
+    assert (await agents.client.get(url, params={"expected_revision": failed["revision"]})).status_code == 404
+    queued = (await _create(agents, request_id="new", project_id=owner["project_id"], coding_workspace=True)).json()
+    url = f"/api/agents/{queued['id']}/workspace.zip"
+    assert (await agents.client.get(url, params={"expected_revision": queued["revision"]})).status_code == 409
+
+
+@pytest.mark.parametrize("change,status", [
+    ("head", 409), ("task", 409), ("privacy", 404), ("account", 404), ("project", 404),
+])
+async def test_workspace_download_fences_changes_during_render(agents, monkeypatch, change, status):
+    from audrey.routes.app import agents as routes
+
+    failed, owner = await _failed_project_agent(agents)
+    store = agents.store
+    _edit(store, **owner, expected_revision=0, changes={"code.py": "# private marker"})
+    render = routes.render_code_snapshot
+
+    def interrupted(snapshot):
+        archive = render(snapshot)
+        if change == "head":
+            _edit(store, **owner, expected_revision=1, changes={"code.py": None})
+        else:
+            with store._lock, store._conn:
+                sql, value = {
+                    "task": ("UPDATE app_agent_tasks SET revision=revision+1 WHERE task_id=?", failed["id"]),
+                    "privacy": ("UPDATE app_projects SET private_required=1 WHERE project_id=?", owner["project_id"]),
+                    "account": ("UPDATE app_users SET status='disabled' WHERE user_id=?", owner["user_id"]),
+                    "project": ("DELETE FROM app_projects WHERE project_id=?", owner["project_id"]),
+                }[change]
+                store._conn.execute(sql, (value,))
+        return archive
+
+    monkeypatch.setattr(routes, "render_code_snapshot", interrupted)
+    response = await agents.client.get(
+        f"/api/agents/{failed['id']}/workspace.zip", params={"expected_revision": failed["revision"]},
+    )
+    assert response.status_code == status and b"private marker" not in response.content
 
 
 @pytest.mark.parametrize("cap", ["max_queued_per_user", "max_queued_global"])

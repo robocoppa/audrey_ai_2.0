@@ -23,6 +23,11 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from audrey.agent_code_snapshots import (
+    CodeSnapshotRequest,
+    render_code_snapshot,
+    requested_workspace_zip,
+)
 from audrey.agent_coding_context import coding_messages
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
@@ -78,16 +83,18 @@ _CODING_CHECK_SYSTEM = (
     "Return edits_missing if requested source or test changes remain undone. Reading or describing "
     "existing files cannot substitute for implementing a requested change. Changes may already have "
     "been made in saved Work or an earlier segment. Respect requests to inspect without editing. "
-    "Return zip_missing if a requested ZIP is absent from both saved_downloads and pending_workspace_zip, "
-    "even if the report claims it was created. A pending ZIP will be refreshed in Review. "
-    "Return inspection_incomplete for unfinished requested inspection. "
+    "Return inspection_incomplete for unfinished requested inspection. These two checks take priority. "
+    "Return zip_missing only if the sole remaining action is to export the whole saved workspace as a ZIP "
+    "explicitly requested by the user and absent from both saved_downloads and pending_workspace_zip. "
+    "Use these server records over any claims in the reports. A pending ZIP will be refreshed in Review. "
+    "Do not infer an export from a mention of a ZIP, a prior download, or an unmet condition. "
     "Otherwise return ready. Do not require a ZIP, additional changes, optional reading or future "
     "milestones the user did not request. Test execution is unavailable and is not a missing edit. "
     'Reply only with a JSON object such as {"status":"ready"}.'
 )
 _CODING_REMAINING = {
     "edits_missing": "Requested source changes are unfinished.",
-    "zip_missing": "The requested ZIP is missing.",
+    "zip_missing": "Audrey could not confirm the requested ZIP.",
     "inspection_incomplete": "The requested inspection is unfinished.",
 }
 
@@ -877,7 +884,7 @@ async def _check_coding_progress(
                 if status == "ready":
                     return None
                 if status in _CODING_REMAINING:
-                    return _CODING_REMAINING[status]
+                    return status
     raise AgentDispatchStoppedError("Audrey could not confirm that the coding work finished. Saved changes are retained.")
 
 
@@ -1066,6 +1073,7 @@ class ResearchAgentExecutor:
                     task_context["next_work_step"] = checkpoints[-1]["next_step"]
                 task_context["work_checkpoint_limit"] = work_checkpoint_limit
                 task_context["remaining_work_checkpoints"] = max(0, work_checkpoint_limit - saved_checkpoint_count)
+        starting_revision = 0
         if native_step:
             # Work can restart after a question/pause with files already saved.
             # Take canonical metadata under the live lease rather than trusting
@@ -1078,9 +1086,15 @@ class ResearchAgentExecutor:
                      if key in output}
                     for output in current["outputs"] if output.get("current") is True
                 ]
-                if native_workspace and (pending := repository.pending_workspace_zip(current)):
-                    task_context["pending_workspace_zip"] = pending["filename"]
-                    task_context["pending_workspace_revision"] = pending["revision"]
+                if native_workspace:
+                    # A later completion check must never implicitly select
+                    # changes made by another Agent while this one was running.
+                    starting_revision = store.coding_workspaces.snapshot_locked(
+                        user_id=current["user_id"], project_id=current["project_context"]["project_id"],
+                    )["revision"]
+                    if pending := repository.pending_workspace_zip(current):
+                        task_context["pending_workspace_zip"] = pending["filename"]
+                        task_context["pending_workspace_revision"] = pending["revision"]
                 if step_id == "review":
                     work = next(step for step in current["steps"] if step["id"] == "research")
                     if checkpoints := work.get("work_checkpoints"):
@@ -1231,43 +1245,94 @@ class ResearchAgentExecutor:
 
         refreshed_zip = None
 
-        async def finish_export() -> dict | None:
-            """Allow one native publication after the last edit, never another model tool round."""
+        async def zip_tool(name: str, arguments: dict) -> dict:
+            """Use the same scoped dispatch, metering and storage fences as explicit calls."""
             import httpx
 
             from audrey.tools.dispatch import dispatch_one
 
+            if not native_files:
+                raise AgentDispatchStoppedError("The workspace ZIP needs file storage, which is unavailable.")
+            async with httpx.AsyncClient(trust_env=False) as http:
+                reply = await dispatch_one(
+                    http, tools, {"function": {"name": name, "arguments": arguments}},
+                    max_result_chars=AGENT_TOOL_RESULT_CHARS, timeout_s=30, user_id=principal.storage_namespace,
+                )
+            receipt = json.loads(reply.content)
+            if reply.is_error:
+                reason = receipt.get("error")
+                advice = {
+                    "file_quota_exceeded": "Free space in My Files, then use Run again.",
+                    "generated_file_limit": "This Agent reached its file limit. Start a new Agent in this Project.",
+                    "generated_file_deleted": "The original ZIP was deleted. Request a new filename in this Project.",
+                    "output_unavailable": "The saved ZIP is unavailable. Request a new filename in this Project.",
+                    "output_changed": "The ZIP contents differ from the saved workspace.",
+                    "workspace_changed": "The Project changed. Review the latest source before exporting again.",
+                    "workspace_empty": "The workspace is empty.",
+                }.get(reason, "Check the Project and file storage before trying again.")
+                action = "verified" if name == "read_output_file" else "updated"
+                raise AgentDispatchStoppedError(f"The workspace edits are saved, but the ZIP could not be {action}. " + advice)
+            return receipt
+
+        async def finish_export() -> dict | None:
+            """Allow one native publication after the last edit, never another model tool round."""
             nonlocal refreshed_zip
             with store._lock:
                 pending = repository.pending_workspace_zip(repository._lease(**lease))
             if pending is None:
                 return None
-            if not native_files:
-                raise AgentDispatchStoppedError("The workspace ZIP needs updating. File storage is unavailable.")
-            # Use the same scoped tool as an explicit export, including the
-            # operation charge, live authorization, activity and storage limits.
-            arguments = {"format": "zip", "filename": pending["filename"], "workspace_revision": pending["revision"]}
-            async with httpx.AsyncClient(trust_env=False) as http:
-                published = await dispatch_one(
-                    http, tools, {"function": {"name": "create_file", "arguments": arguments}},
-                    max_result_chars=AGENT_TOOL_RESULT_CHARS, timeout_s=30, user_id=principal.storage_namespace,
-                )
-            if published.is_error:
-                reason = json.loads(published.content).get("error")
-                advice = {
-                    "file_quota_exceeded": "Free space in My Files, then use Run again.",
-                    "generated_file_limit": "This Agent reached its file limit. Start a new Agent in this Project.",
-                    "generated_file_deleted": "The original ZIP was deleted. Request a new filename in this Project.",
-                    "workspace_changed": "The Project changed. Review the latest source before exporting again.",
-                    "workspace_empty": "The workspace is empty.",
-                }.get(reason, "Check the Project and file storage before retrying Review.")
-                raise AgentDispatchStoppedError(
-                    "The workspace edits are saved, but the ZIP could not be updated. " + advice
-                )
-            receipt = json.loads(published.content)
+            receipt = await zip_tool("create_file", {
+                "format": "zip", "filename": pending["filename"], "workspace_revision": pending["revision"],
+            })
             # Only server-issued values belong in the final system message.
             refreshed_zip = {key: receipt[key] for key in ("file_id", "download_url", "workspace_revision")}
             return refreshed_zip
+
+        async def recover_export(revision: int) -> str | None:
+            """Resolve a ZIP-only shortfall from the user's request and canonical receipts."""
+            with store._lock:
+                repository.fence_execution(**lease)
+                current = repository._lease(**lease)
+                name = requested_workspace_zip(
+                    current["objective"], [item["answer"] for item in current["input_requests"] if item["answer"]],
+                )
+                if name is None:
+                    return None
+                snapshot = store.coding_workspaces.snapshot_locked(
+                    user_id=current["user_id"], project_id=current["project_context"]["project_id"],
+                )
+                if snapshot["revision"] != revision:
+                    raise AgentDispatchStoppedError("The Project changed. Review the latest source before exporting again.")
+                if not snapshot["files"]:
+                    return None
+                pending = repository.pending_workspace_zip(current)
+                if pending:
+                    # Work retired a ZIP after another edit. Review already owns
+                    # its refresh, including validation of the old file's tombstone.
+                    if pending["revision"] == revision and (not name or name == pending["filename"]):
+                        return "Review will refresh the ZIP from the saved workspace."
+                    return None
+                archives = [item for item in current["outputs"] if item["filename"].lower().endswith(".zip")
+                            and (not name or item["filename"] == name)]
+                existing = next((item for item in archives if item["current"] is True
+                                 and item.get("workspace_revision") == revision), None)
+                if archives and not existing:
+                    # Do not resurrect a retired or deleted archive on a rerun.
+                    return None
+            with (
+                agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
+                agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs),
+            ):
+                receipt = existing or await zip_tool("create_file", {
+                    "format": "zip", "filename": name or "workspace.zip", "workspace_revision": revision,
+                })
+                # Receipts can outlive My Files. The native reader checks the
+                # entire archive digest even when we only ask for one character.
+                expected = await asyncio.to_thread(render_code_snapshot, CodeSnapshotRequest.from_workspace(snapshot["files"]))
+                await zip_tool("read_output_file", {
+                    "file_id": receipt["file_id"], "expected_revision": expected.sha256, "limit": 1,
+                })
+            return f"**ZIP saved and verified.** The current download matches workspace revision {revision}."
 
         options = {"num_predict": max_tokens}
         generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
@@ -1455,7 +1520,14 @@ class ResearchAgentExecutor:
                             "Saved changes are retained in the Project."
                         ) from None
                     await authorize()
+                    if pending == "zip_missing":
+                        notice = await recover_export(workspace.edited_revision or starting_revision)
+                        if notice:
+                            if refreshed_zip is None:
+                                result = notice + "\n\n**Agent report before ZIP verification**\n\n" + result
+                            pending = None
                     if pending:
+                        pending = _CODING_REMAINING[pending]
                         logger.info("Coding work unfinished task=%s stage=%s rounds=%d at_limit=%s",
                                     task["id"], step_id, report.tool_rounds, at_limit)
                         next_step = pending + " Continue from the saved revision and finish only what the user requested."

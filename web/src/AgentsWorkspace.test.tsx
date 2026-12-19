@@ -492,6 +492,58 @@ describe("AgentsWorkspace", () => {
     expect(screen.getByRole("heading", { name: "Result" })).toBeVisible();
   });
 
+  it("offers the latest Project source after a coding failure without starting another run", async () => {
+    const saved = task({ status: "failed", coding_workspace: true, revision: 18, error: "The requested ZIP is missing.",
+      project_context: { ...projectContext, current: false } });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const rerun = vi.spyOn(api, "actOnAgentTask");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "private info" }), { status: 404 }))
+      .mockResolvedValueOnce(new Response("", { status: 409 }))
+      .mockResolvedValueOnce(new Response("PK\x03\x04archive", { headers: {
+        "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="workspace-r23.zip"',
+      } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const createObjectURL = vi.fn().mockReturnValue("blob:workspace");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(<AgentsWorkspace />);
+    const download = await screen.findByRole("button", { name: "Download workspace ZIP" });
+    expect(download).toHaveAccessibleDescription(/latest saved source, including any later edits/);
+    expect(screen.getByRole("alert")).toHaveTextContent(saved.error);
+    expect(screen.getByRole("button", { name: "Run again" })).toBeDisabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(download);
+    expect(download).toBeDisabled();
+    expect(await screen.findByText("This workspace is empty or no longer available.")).toBeVisible();
+    expect(screen.queryByText("private info")).not.toBeInTheDocument();
+    fireEvent.click(download);
+    expect(await screen.findByText("The agent or workspace changed. Refresh and try again.")).toBeVisible();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    fireEvent.click(download);
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/agents/agt_first/workspace.zip?expected_revision=18",
+      expect.objectContaining({ credentials: "same-origin", cache: "no-store", signal: expect.any(AbortSignal) }));
+    expect(click.mock.instances[0]).toHaveAttribute("download", "workspace-r23.zip");
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:workspace"));
+    expect(screen.getByRole("alert")).toHaveTextContent(saved.error);
+    expect(rerun).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    task({ status: "failed", project_context: projectContext }),
+    task({ status: "completed", coding_workspace: true, project_context: projectContext }),
+    task({ status: "failed", coding_workspace: true, project_context: { ...projectContext, available: false } }),
+  ])("omits ZIP recovery when this agent or Project is ineligible (%#)", async (saved) => {
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    expect(await screen.findByRole("heading", { name: saved.objective })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Download workspace ZIP" })).not.toBeInTheDocument();
+  });
+
   it("keeps saved files through summaries, reloads newer detail and removes a canonically deleted file", async () => {
     const saved = task({ status: "completed", revision: 8, outputs: [savedOutput], file_inputs: { ...fileInputs, current: false } });
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); vi.mocked(api.getAgentTask).mockResolvedValue(saved);

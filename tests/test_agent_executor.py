@@ -15,7 +15,11 @@ import yaml
 from fastapi import FastAPI
 from pydantic import ValidationError
 
-from audrey.agent_code_snapshots import read_code_snapshot
+from audrey.agent_code_snapshots import (
+    CodeSnapshotRequest,
+    read_code_snapshot,
+    render_code_snapshot,
+)
 from audrey.agent_dispatch import (
     AgentDispatchStoppedError,
     AgentInputRequest,
@@ -856,6 +860,184 @@ async def test_unfinished_coding_at_round_limit_continues_work_from_checkpoint(f
     assert json.loads(check["messages"][-1]["content"])["revision_written_this_segment"] is None
     assert json.loads(verify["messages"][-1]["content"])["revision_written_this_segment"] == 1
     assert not s.tool_requests and not s.app.state.gate.pressure_snapshot()["in_use"]
+
+
+async def _assert_current_library(s, task, revision):
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses, saved
+    assert not saved["steps"][1].get("work_checkpoints")
+    current, = [output for output in saved["outputs"] if output["current"]]
+    assert current["filename"] == "library.zip" and current["workspace_revision"] == revision
+    assert saved["result"].count(current["download_url"]) == 1
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        download = await client.get(current["download_url"])
+    assert download.status_code == 200
+    assert json.loads(read_code_snapshot(download.content))["files"] == [
+        {"path": "module.py", "content": f"VERSION = {revision}\n"},
+    ]
+    events = await _activity(s, saved)
+    assert len([e for e in events if e["tool"] == "coding_workspace"]) == revision
+    creates = [(e["stage"], e["state"]) for e in events if e["tool"] == "create_file"]
+    return saved, creates
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("stage", ["research", "review"])
+async def test_coding_missing_zip_exports_first_download_without_repeating_edits(file_state, private, stage):
+    s = file_state
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Save the library and export the whole workspace as library.zip.",
+        project_id=project.project_id, coding_workspace=True, request_id="recover-library",
+    )
+    s.responses.extend([_answer("Save and export the module."), _save_module(1), _answer("Saved revision 1.")])
+    if stage == "research":
+        s.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 1
+        s.responses.append(_coding_status("zip_missing"))
+    s.responses.extend([_answer("Reviewed revision 1."), _coding_status("zip_missing" if stage == "review" else "ready")])
+    saved, creates = await _assert_current_library(s, task, 1)
+    assert creates == [(stage, "completed")]
+    assert [(e["stage"], e["state"]) for e in await _activity(s, saved)
+            if e["tool"] == "read_output_file"] == [(stage, "completed")]
+    output, = saved["outputs"]
+    row, = await s.files_db.list_user(s.owner.storage_namespace)
+    assert row["file_id"] == output["file_id"] and bool(row["private_required"]) is private
+    assert len(_content_requests(s)) == (6 if stage == "research" else 5)
+
+
+async def test_coding_false_missing_zip_check_reuses_current_download(file_state):
+    s = file_state
+    task = await _coding_export_task(s)
+    s.responses.extend([_answer("Exported revision 1."), _answer("Reviewed the module."), _coding_status("zip_missing")])
+    saved, creates = await _assert_current_library(s, task, 1)
+    assert creates == [("research", "completed")]
+    assert len(saved["outputs"]) == len(await s.files_db.list_user(s.owner.storage_namespace)) == 1
+    assert json.loads(_content_requests(s)[-1]["messages"][-1]["content"])["saved_downloads"] == ["library.zip"]
+
+
+async def test_coding_missing_zip_at_work_limit_honors_pending_refresh(file_state):
+    s = file_state
+    s.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 3
+    task = await _coding_export_task(s)
+    s.responses.extend([
+        _save_module(2), _answer("Corrected the module."), _coding_status("zip_missing"),
+        _answer("Reviewed the correction."), _coding_status(),
+    ])
+    saved, creates = await _assert_current_library(s, task, 2)
+    old, latest = saved["outputs"]
+    assert old["workspace_revision"] == 1 and old["download_url"] not in saved["result"]
+    assert latest["current"] and [state for _, state in creates] == ["completed", "completed"]
+
+
+@pytest.mark.parametrize("problem", ["changed", "quota", "deleted", "mismatch", "inspection", "unrequested"])
+async def test_coding_missing_zip_never_bypasses_source_or_publication_checks(file_state, problem):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    objective = "Save the module."
+    if problem != "unrequested":
+        objective += " Export the complete project as library.zip."
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective=objective, project_id=project.project_id,
+        coding_workspace=True, request_id="export-guard",
+    )
+    s.responses.extend([_answer("Save the library."), _save_module(1)])
+    if problem in {"deleted", "mismatch"}:
+        s.responses.append(_coding_call("create_file", format="zip", filename="library.zip", workspace_revision=1))
+    s.responses.extend([
+        _answer("Saved the module."), _answer("Export the project as library.zip."),
+        _coding_status("inspection_incomplete" if problem == "inspection" else "zip_missing"),
+    ])
+
+    async def during_review():
+        if len(s.responses) != 1:
+            return
+        if problem == "changed":
+            with s.store._lock, write_transaction(s.store._conn):
+                s.store.coding_workspaces.apply_locked(
+                    user_id=s.owner.user_id, project_id=project.project_id, expected_revision=1,
+                    changes={"other.py": "# another agent's work"},
+                )
+        elif problem == "quota":
+            s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1
+        elif problem == "mismatch":
+            output, = await s.files_db.list_user(s.owner.storage_namespace)
+            directory = Path(s.app.state.cfg.raw["kb"]["upload_root"]) / sanitize_user(s.owner.storage_namespace)
+            archive = render_code_snapshot(CodeSnapshotRequest.from_workspace({"module.py": "# other revision"}))
+            await asyncio.to_thread((directory / (output["file_id"] + ".zip")).write_bytes, archive.data)
+        elif problem == "deleted":
+            output, = await s.files_db.list_user(s.owner.storage_namespace)
+            assert await s.files_db.request_file_deletion(
+                output["file_id"], user=s.owner.storage_namespace, requested_at="2026-12-19T00:00:00+00:00",
+            )
+
+    s.on_chat = during_review
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "failed" and not saved["result"] and not s.responses, saved
+    assert saved["steps"][1]["status"] == "completed"
+    expected = {"changed": "Project changed", "quota": "Free space", "deleted": "unavailable",
+                "mismatch": "contents differ", "inspection": "inspection is unfinished", "unrequested": "ZIP"}
+    assert expected[problem] in saved["error"]
+    assert len(saved.get("outputs", [])) == int(problem in {"deleted", "mismatch"})
+    assert not [e for e in await _activity(s, saved) if e["stage"] == "review"
+                and e["tool"] == "create_file" and e["state"] == "completed"]
+
+
+async def test_coding_export_recovery_uses_requested_name_over_model_claim_and_wrong_download(file_state):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Build the library and export as release.zip.",
+        project_id=project.project_id, coding_workspace=True, request_id="named-export",
+    )
+    s.responses.extend([
+        _answer("Build the library."), _save_module(1),
+        _coding_call("create_file", format="zip", filename="draft.zip", workspace_revision=1),
+        _answer("Saved a draft."), _answer("Create final.zip instead."), _coding_status("zip_missing"),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses, saved
+    assert {item["filename"] for item in saved["outputs"]} == {"draft.zip", "release.zip"}
+    assert "ZIP saved" in saved["result"] and "workspace revision 1" in saved["result"]
+
+
+async def test_coding_failed_first_export_can_download_directly_then_retry_review(file_state):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Save the module and provide a downloadable ZIP.",
+        project_id=project.project_id, coding_workspace=True, request_id="download-after-failure",
+    )
+    s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1
+    s.responses.extend([
+        _answer("Save and package the library."), _save_module(1), _answer("Saved the module."),
+        _answer("Review complete."), _coding_status("zip_missing"),
+    ])
+    agents = s.store.agents
+    assert await AgentRuntime(agents, s.executor).run_once()
+    failed = await agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert failed["status"] == "failed" and "Free space" in failed["error"] and not failed.get("outputs")
+    calls = len(s.provider_requests)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        direct = await client.get(f"/api/agents/{task['id']}/workspace.zip", params={"expected_revision": failed["revision"]})
+        assert direct.status_code == 200 and json.loads(read_code_snapshot(direct.content))["files"] == [
+            {"path": "module.py", "content": "VERSION = 1\n"},
+        ]
+        assert await agents.get(user_id=s.owner.user_id, task_id=task["id"]) == failed
+        assert len(s.provider_requests) == calls and not await s.files_db.list_user(s.owner.storage_namespace)
+        s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1_000_000
+        await agents.control(user_id=s.owner.user_id, task_id=task["id"], action="rerun", expected_revision=failed["revision"])
+        s.responses.extend([_answer("Inspected the saved module."), _coding_status("zip_missing")])
+        assert await AgentRuntime(agents, s.executor).run_once()
+        completed = await agents.get(user_id=s.owner.user_id, task_id=task["id"])
+        assert completed["status"] == "completed" and completed["steps"][:2] == failed["steps"][:2]
+        output, = completed["outputs"]
+        assert output["filename"] == "workspace.zip" and output["current"] and output["workspace_revision"] == 1
+        assert (await client.get(output["download_url"])).content == direct.content
 
 
 async def test_read_only_coding_report_cannot_finish_an_unfulfilled_export(file_state):

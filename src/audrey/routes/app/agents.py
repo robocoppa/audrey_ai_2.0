@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from audrey.agent_code_snapshots import CodeSnapshotRequest, render_code_snapshot
 from audrey.agent_dispatch import (
     MAX_WORK_CHECKPOINTS,
     WORK_CHECKPOINT_LABEL_BYTES,
@@ -422,6 +423,45 @@ async def get_agent(task_id: str, request: Request, response: Response,
         return task
     except AgentTaskError as error:
         raise _error(error) from None
+
+
+@router.get("/agents/{task_id}/workspace.zip", response_class=Response)
+async def download_agent_workspace(
+    task_id: str, request: Request, expected_revision: int = Query(ge=1, le=2**63 - 1),
+    principal: Principal = Depends(_agents_access),
+) -> Response:
+    """Recover current Project sources without running the Agent or saving a My Files copy."""
+    store = getattr(request.app.state, "application_store", None)
+    if not hasattr(store, "coding_workspaces"):
+        raise HTTPException(503, "Coding workspaces are unavailable.")
+
+    def snapshot():
+        with store._lock:
+            return store.coding_workspaces.recovery_snapshot_locked(
+                user_id=principal.user_id, task_id=task_id, expected_revision=expected_revision,
+            )
+
+    try:
+        saved = await asyncio.to_thread(snapshot)
+        if not saved["files"]:
+            raise AgentTaskAccessError("There are no saved files in the coding workspace.")
+        # Match the workspace's storage validation budget, including the internal filename.
+        body = CodeSnapshotRequest.from_workspace(saved["files"])
+        archive = await asyncio.to_thread(render_code_snapshot, body)
+        if snapshot() != saved:
+            raise AgentTaskConflictError("The workspace changed. Download it again.")
+    except AgentTaskError as error:
+        raise _error(error) from None
+    except ValueError:
+        raise HTTPException(404, "The coding workspace is unavailable.") from None
+    except (sqlite3.Error, OSError) as error:
+        logger.warning("Agent workspace unavailable (%s)", type(error).__name__)
+        raise HTTPException(503, "Coding workspaces are temporarily unavailable.") from None
+    return Response(
+        archive.data, media_type=archive.mime_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                 "Content-Disposition": f'attachment; filename="workspace-r{saved["revision"]}.zip"'},
+    )
 
 
 @router.get("/agents/{task_id}/events", response_model=AgentEventsResponse)
