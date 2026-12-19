@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { NewProjectDialog, ProjectHome } from "./ProjectWorkspace";
 import { SidebarCreateButton } from "./SidebarCreateButton";
 import { SidebarHeader, SidebarHeading } from "./SidebarHeader";
 import { SidebarItemButton } from "./SidebarItemButton";
+import type { NavigateWorkspace, WorkspaceRouteRequest } from "./workspaceRoutes";
 import {
   getProject, listProjects, listProjectConversations, listProjectFiles,
   type AudreyModel, type AudreyProject, type AudreyProjectFile, type Conversation,
@@ -13,11 +14,13 @@ import "./ProjectsWorkspace.css";
 
 const DEFAULT_LIMITS: ProjectLimits = { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 };
 
-export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversation, onNewProjectAgent,
+export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, onNavigate, onOpenConversation, onNewProjectAgent,
   onOpenProjectAgent, onNewProjectWatch, onOpenProjectWatch }: {
   visible: boolean;
   models: AudreyModel[];
   openRequest?: { project: AudreyProject; serial: number };
+  routeRequest?: WorkspaceRouteRequest;
+  onNavigate?: NavigateWorkspace;
   onOpenConversation: (conversation: Conversation) => void;
   onNewProjectAgent: (project: AudreyProject, signal?: AbortSignal) => void | Promise<void>;
   onOpenProjectAgent: (task: AgentTask, signal?: AbortSignal) => void | Promise<void>;
@@ -25,7 +28,7 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
   onOpenProjectWatch: (watch: PublicWatch, signal?: AbortSignal) => void | Promise<void>;
 }) {
   const [projects, setProjects] = useState<AudreyProject[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(routeRequest?.id ?? null);
   const [project, setProject] = useState<AudreyProject | null>(null);
   const [files, setFiles] = useState<AudreyProjectFile[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -39,7 +42,8 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const openedRequest = useRef<number | null>(null);
-  const selection = useRef<string | null>(null);
+  const selection = useRef(selectedId);
+  const openedRoute = useRef(routeRequest?.serial);
   const listGeneration = useRef(0);
   const summaryRequest = useRef<AbortController | null>(null);
   const lifetime = useRef(0);
@@ -48,7 +52,18 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
   const selectedSummary = projects.find(({ id }) => id === selectedId);
 
   useEffect(() => { lifetime.current += 1; return () => { lifetime.current += 1; summaryRequest.current?.abort(); }; }, []);
-  useEffect(() => { active.current = visible; }, [visible]);
+  useLayoutEffect(() => { active.current = visible; }, [visible]);
+
+  const changeSelection = useCallback((id: string | null) => {
+    if (selection.current === id) return;
+    summaryRequest.current?.abort();
+    selection.current = id;
+    setSelectedId(id);
+    // A link can supply the next header before its conversations and files arrive.
+    setProject(null);
+    setConversations([]); setFiles([]); setConversationCursor(null);
+    setError(""); setDetailLoading(Boolean(id));
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -75,38 +90,53 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
       if (!active) return;
       openedRequest.current = openRequest.serial;
       const next = openRequest.project;
-      summaryRequest.current?.abort();
+      changeSelection(next.id);
       setProjects((current) => [next, ...current.filter(({ id }) => id !== next.id)]);
-      selection.current = next.id; setSelectedId(next.id); setProject(next);
+      setProject(next);
     });
     return () => { active = false; };
-  }, [visible, openRequest]);
+  }, [visible, openRequest, changeSelection]);
+
+  useEffect(() => {
+    if (!visible || !routeRequest || openedRoute.current === routeRequest.serial) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      openedRoute.current = routeRequest.serial;
+      setCreating(false);
+      changeSelection(routeRequest.id ?? null);
+    });
+    return () => { active = false; };
+  }, [visible, routeRequest, changeSelection]);
 
   useEffect(() => {
     if (!visible || !selectedId) return;
+    if (openRequest && openedRequest.current !== openRequest.serial && openRequest.project.id !== selectedId) return;
+    if (routeRequest && openedRoute.current !== routeRequest.serial && (routeRequest.id ?? null) !== selectedId) return;
     const controller = new AbortController();
     const generation = listGeneration.current;
     queueMicrotask(() => { if (!controller.signal.aborted && generation === listGeneration.current) { setDetailLoading(true); setError(""); } });
     void Promise.all([getProject(selectedId, controller.signal), listProjectConversations(selectedId), listProjectFiles(selectedId, controller.signal)])
       .then(([current, threads, linked]) => {
-        if (controller.signal.aborted || generation !== listGeneration.current) return;
+        if (controller.signal.aborted || generation !== listGeneration.current || selection.current !== selectedId) return;
+        if (current.id !== selectedId) throw new Error("This project is unavailable.");
         setProject(current); setConversations(threads.items); setConversationCursor(threads.next_cursor); setFiles(linked.items);
         if (linked.limits) setLimits(linked.limits);
-        setProjects((items) => items.map((item) => item.id === current.id ? { ...item, ...current } : item));
+        setProjects((items) => items.some(({ id }) => id === current.id)
+          ? items.map((item) => item.id === current.id ? { ...item, ...current } : item)
+          : [current, ...items]);
       }).catch((reason: unknown) => {
-        if (!controller.signal.aborted && generation === listGeneration.current) { setProject(null); setConversations([]); setFiles([]); setError(messageOf(reason)); }
+        if (controller.signal.aborted || generation !== listGeneration.current || selection.current !== selectedId) return;
+        setProject(null); setConversations([]); setFiles([]); setError(messageOf(reason));
       }).finally(() => { if (!controller.signal.aborted && generation === listGeneration.current) setDetailLoading(false); });
     return () => controller.abort();
-  }, [visible, selectedId, refresh]);
+  }, [visible, selectedId, refresh, openRequest, routeRequest]);
 
   useEffect(() => { if (!visible) queueMicrotask(() => setCreating(false)); }, [visible]);
 
-  function select(id: string) {
-    if (selection.current !== (id || null)) summaryRequest.current?.abort();
-    selection.current = id || null; setSelectedId(selection.current);
-    setError(""); setConversationCursor(null);
-    if (!id) setDetailLoading(false);
-    if (id !== project?.id) { setConversations([]); setFiles([]); }
+  function select(id: string, mode: "push" | "replace" = "push") {
+    changeSelection(id || null);
+    onNavigate?.({ page: "projects", id: id || undefined }, mode);
   }
 
   function refreshProjectSummary(id: string) {
@@ -182,14 +212,18 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
       {project && project.id === selectedId ? <ProjectHome key={project.id} visible={visible} project={project} conversations={conversations}
         files={files} filesLoading={detailLoading} limits={limits} defaultModelId={defaultModelId}
         onProjectChange={(updated) => {
-          listGeneration.current += 1; setLoading(false); setDetailLoading(false);
-          if (selection.current === updated.id) setProject(updated);
+          if (selection.current === updated.id) {
+            listGeneration.current += 1; setLoading(false); setDetailLoading(false);
+            setProject(updated);
+          }
           setProjects((current) => current.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
         }}
         onProjectDeleted={(id) => {
-          listGeneration.current += 1; setLoading(false);
+          if (selection.current === id) {
+            listGeneration.current += 1; setLoading(false);
+            select("", "replace");
+          }
           setProjects((current) => current.filter((item) => item.id !== id));
-          if (selection.current === id) { select(""); setProject(null); }
         }}
         onConversationCreated={(conversation) => {
           if (selection.current !== project.id) return;
@@ -206,12 +240,14 @@ export function ProjectsWorkspace({ visible, models, openRequest, onOpenConversa
         onNewProjectWatch={onNewProjectWatch} onOpenProjectWatch={onOpenProjectWatch} />
         : <div className="projects-workspace-empty"><h1 className="workspace-page-title">{detailLoading ? "Opening project…" : "Your projects"}</h1><p>{detailLoading ? "Loading saved conversations and files." : "Choose a project or create one to keep related work together."}</p></div>}
     </section>
-    {creating ? <NewProjectDialog limits={limits} privateAvailable={models.some(({ id }) => id === "private")}
+    {creating && visible ? <NewProjectDialog limits={limits} privateAvailable={models.some(({ id }) => id === "private")}
       onClose={() => setCreating(false)} onCreated={(created) => {
+        if (!active.current) return;
         listGeneration.current += 1;
-        setLoading(false); setCreating(false); setProject(created);
+        setLoading(false); setCreating(false);
         setProjects((current) => [created, ...current.filter(({ id }) => id !== created.id)]);
         select(created.id);
+        setProject(created);
       }} /> : null}
   </div>;
 }

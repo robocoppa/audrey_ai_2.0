@@ -33,6 +33,8 @@ import { NewProjectDialog } from "./ProjectWorkspace";
 import { SidebarCreateButton } from "./SidebarCreateButton";
 import { SidebarHeader, SidebarHeading, SidebarSectionTabs } from "./SidebarHeader";
 import { SidebarItemButton } from "./SidebarItemButton";
+import { useCatalogSelection } from "./useCatalogSelection";
+import type { NavigateWorkspace, WorkspaceRouteRequest } from "./workspaceRoutes";
 
 const STATUS_LABELS: Record<AgentTaskStatus, string> = {
   queued: "Queued", running: "Running", paused: "Paused", completed: "Completed",
@@ -115,6 +117,8 @@ function newRequestId(): string {
 
 interface AgentsWorkspaceProps {
   visible?: boolean;
+  routeRequest?: WorkspaceRouteRequest;
+  onNavigate?: NavigateWorkspace;
   timezone?: string;
   onActiveCountChange?: (count: number) => void;
   navigationOpen?: boolean;
@@ -134,6 +138,17 @@ function inputDraftKey(taskId: string, requestId: string) { return JSON.stringif
 export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [view, setView] = useState<"new" | "watches" | "agents">("agents");
   const [watchesOpened, setWatchesOpened] = useState(false);
+  const [restoredSerial, setRestoredSerial] = useState<number>();
+  const { routeRequest, onNavigate } = props;
+  if (routeRequest && routeRequest.serial !== restoredSerial) {
+    setRestoredSerial(routeRequest.serial);
+    if (routeRequest.page === "watches") {
+      setWatchesOpened(true);
+      setView("watches");
+    } else if (routeRequest.page === "agents") {
+      setView(routeRequest.id === "new" ? "new" : "agents");
+    }
+  }
   const [watchHistoryRequest, setWatchHistoryRequest] = useState(0);
   const [updatesOpened, setUpdatesOpened] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
@@ -225,8 +240,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       document.removeEventListener("visibilitychange", refreshCount);
     };
   }, [visible]);
-  function navigate(next: typeof view) {
+  function navigate(next: "agents" | "watches") {
     if (next === "watches") { setWatchesOpened(true); setWatchHistoryRequest((value) => value + 1); }
+    if (next !== view) onNavigate?.({ page: next });
     const previousFocus = document.activeElement;
     setView(next);
     window.requestAnimationFrame(() => {
@@ -249,8 +265,14 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   }}><summary>Updates{unread ? <span className="agents-active-count">{unread}</span> : null}</summary>
     {updatesOpened ? <ActivityWorkspace compact visible={visible && view !== "watches" && updatesOpen} timezone={props.timezone} onUnreadChange={receiveUnread}
       isAgentResultCurrent={(task) => (taskRevisions.current.get(task.id) ?? -1) <= task.revision}
-      onOpenAgent={(task) => { setAgentRequest({ task, serial: ++requestSerial.current }); setView("agents"); setNavigationOpen(false); }}
-      onOpenWatch={(watch, run) => { setWatchRequest({ watch, run, serial: ++requestSerial.current }); setWatchesOpened(true); setView("watches"); setNavigationOpen(false); }}
+      onOpenAgent={(task) => {
+        setAgentRequest({ task, serial: ++requestSerial.current }); setView("agents"); setNavigationOpen(false);
+        onNavigate?.({ page: "agents", id: task.id });
+      }}
+      onOpenWatch={(watch, run) => {
+        setWatchRequest({ watch, run, serial: ++requestSerial.current }); setWatchesOpened(true); setView("watches"); setNavigationOpen(false);
+        onNavigate?.({ page: "watches", id: watch.id });
+      }}
     /> : null}
   </details>;
   return <section className="agents-hub" aria-label="Agents workspace" ref={hubRef}>
@@ -260,6 +282,8 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       onMainModeChange={setView} onTasksChange={receiveTasks} openRequest={agentRequest} visible={visible && view !== "watches"} /></div>
     {watchesOpened ? <div className="agents-hub-view" hidden={view !== "watches"}><WatchesWorkspace
       visible={visible && view === "watches"}
+      routeRequest={routeRequest}
+      onNavigate={onNavigate}
       timezone={props.timezone}
       navigationOpen={navigationOpen}
       onNavigationOpenChange={setNavigationOpen}
@@ -275,6 +299,8 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
 
 function AgentTasksWorkspace({
   visible = true,
+  routeRequest,
+  onNavigate,
   timezone,
   onActiveCountChange,
   navigationOpen,
@@ -300,7 +326,6 @@ function AgentTasksWorkspace({
     window.matchMedia?.("(max-width: 760px)").matches ?? false);
   const [internalNavigationOpen, setInternalNavigationOpen] = useState(false);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [objective, setObjective] = useState("");
   const [loading, setLoading] = useState(true);
   const [manualRefreshPending, setManualRefreshPending] = useState(false);
@@ -350,10 +375,18 @@ function AgentTasksWorkspace({
   const hasActive = activeCount > 0;
   const sidebarOpen = visible && compactNavigation && (navigationOpen ?? internalNavigationOpen);
   const composing = mainMode === "new";
-  const visibleError = error || (refreshIssue && !refreshIssue.quiet ? refreshIssue.message : "");
+  const { selectedId, unavailable, restoring, serial, reconcile, select, remove } = useCatalogSelection(
+    "agents", visible && !composing, routeRequest, onNavigate,
+  );
+  if (restoring) {
+    setError(""); setNotice(null); setFilter("all");
+  }
+  const selected = tasks.find((task) => task.id === selectedId);
+  const detailId = selected?.id;
+  const visibleError = error || (unavailable ? "This agent is unavailable." : refreshIssue && !refreshIssue.quiet ? refreshIssue.message : "");
 
   // A task action can finish after the user navigates to another pane.
-  useLayoutEffect(() => { navigationGeneration.current += 1; }, [visible, mainMode]);
+  useLayoutEffect(() => { navigationGeneration.current += 1; }, [visible, mainMode, serial]);
 
   const setSidebarOpen = useCallback((open: boolean) => {
     setInternalNavigationOpen(open);
@@ -510,7 +543,7 @@ function AgentTasksWorkspace({
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       setTasks((current) => mergeTasks(current, [openRequest.task], deletedIds.current));
-      setSelectedId(openRequest.task.id); setFilter("all"); setError(""); setNotice(null);
+      select(openRequest.task.id); setFilter("all"); setError(""); setNotice(null);
       if (compactNavigation) setSidebarOpen(false);
       window.requestAnimationFrame(() => {
         if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
@@ -518,7 +551,7 @@ function AgentTasksWorkspace({
       });
     });
     return () => controller.abort();
-  }, [visible, openRequest, compactNavigation, setSidebarOpen]);
+  }, [visible, openRequest, compactNavigation, setSidebarOpen, select]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -542,7 +575,7 @@ function AgentTasksWorkspace({
           const ids = new Set(incoming.map((task) => task.id));
           knownIds.current = ids;
           setTasks((current) => mergeTasks(current.filter((task) => ids.has(task.id)), incoming, deletedIds.current));
-          setSelectedId((current) => current && ids.has(current) ? current : incoming[0]?.id ?? null);
+          reconcile(incoming);
         } else {
           setTasks((current) => mergeTasks(current, incoming, deletedIds.current));
           if (!busyRef.current) setRefreshToken((value) => value + 1);
@@ -575,7 +608,7 @@ function AgentTasksWorkspace({
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [visible, hasActive, refreshToken]);
+  }, [visible, hasActive, refreshToken, serial, reconcile]);
 
   function refreshAgents() {
     manualRefresh.current = true;
@@ -585,21 +618,21 @@ function AgentTasksWorkspace({
   }
 
   useEffect(() => {
-    if (!selectedId || !visible || composing) return;
+    if (!detailId || !visible || composing) return;
     const controller = new AbortController();
     const generation = mutationGeneration.current;
-    void getAgentTask(selectedId, controller.signal).then((task) => {
-      if (!controller.signal.aborted && (!knownIds.current || knownIds.current.has(task.id))) {
+    void getAgentTask(detailId, controller.signal).then((task) => {
+      if (!controller.signal.aborted && task.id === detailId && (!knownIds.current || knownIds.current.has(task.id))) {
         setTasks((current) => mergeTasks(current, [task], deletedIds.current));
       }
     }).catch((reason: unknown) => {
       if (!controller.signal.aborted && generation === mutationGeneration.current && !busyRef.current
-        && !deletedIds.current.has(selectedId) && (!knownIds.current || knownIds.current.has(selectedId))) {
+        && !deletedIds.current.has(detailId) && (!knownIds.current || knownIds.current.has(detailId))) {
         setError(messageOf(reason));
       }
     });
     return () => controller.abort();
-  }, [selectedId, visible, composing, detailRefreshToken]);
+  }, [detailId, visible, composing, detailRefreshToken]);
 
   const dateFormatter = useMemo(() => {
     try {
@@ -625,7 +658,8 @@ function AgentTasksWorkspace({
 
   function selectTask(id: string) {
     navigationGeneration.current += 1;
-    setSelectedId(id);
+    select(id);
+    onNavigate?.({ page: "agents", id });
     onMainModeChange("agents");
     setError("");
     setNotice(null);
@@ -696,7 +730,8 @@ function AgentTasksWorkspace({
         setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingWorkspace(false);
       }
       if (navigation === navigationGeneration.current) {
-        setSelectedId(task.id);
+        select(task.id);
+        onNavigate?.({ page: "agents", id: task.id }, "replace");
         onMainModeChange("agents");
         setError(""); setNotice(null);
         setFilter("all");
@@ -732,7 +767,7 @@ function AgentTasksWorkspace({
       if (mounted.current) {
         setTasks((current) => mergeTasks(current, [updated], deletedIds.current));
         if (action === "rerun" && navigation === navigationGeneration.current) {
-          setSelectedId(updated.id);
+          select(updated.id);
           onMainModeChange("agents");
           setFilter("all");
           showWorkflow(true);
@@ -770,7 +805,7 @@ function AgentTasksWorkspace({
       deletedIds.current.add(task.id);
       knownIds.current?.delete(task.id);
       setTasks((current) => current.filter((item) => item.id !== task.id));
-      setSelectedId((current) => current === task.id ? null : current);
+      remove(task.id);
       setAnswerDrafts((current) => Object.fromEntries(Object.entries(current).filter(([key]) => JSON.parse(key)[0] !== task.id)));
     } catch (reason) {
       if (!mounted.current) return;
@@ -822,7 +857,6 @@ function AgentTasksWorkspace({
     }
   }
 
-  const selected = tasks.find((task) => task.id === selectedId);
   const selectedInput = selected?.input_requests?.find((request) => request.answer === null);
   const selectedInputKey = selected && selectedInput ? inputDraftKey(selected.id, selectedInput.id) : "";
   const selectedInputDraft = selected ? answerDrafts[selectedInputKey] ?? { text: "", revision: selected.revision } : undefined;
@@ -868,6 +902,7 @@ function AgentTasksWorkspace({
           </header> : null}
           <SidebarHeader action={<SidebarCreateButton className="agents-new-agent" disabled={busy} onClick={() => {
             onMainModeChange("new");
+            onNavigate?.({ page: "agents", id: "new" });
             focusComposer(Boolean(pendingKnowledgeRequest));
           }}>New agent</SidebarCreateButton>}>{sidebarTabs}</SidebarHeader>
           {!compactNavigation ? <SidebarHeading id="agents-title" level={1} action={refreshButton}>

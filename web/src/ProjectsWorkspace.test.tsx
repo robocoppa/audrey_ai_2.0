@@ -20,6 +20,88 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it("restores an off-page project, follows selections, and returns to the directory without adding history", async () => {
+  const options = { ...props(), onNavigate: vi.fn() };
+  vi.mocked(api.listProjects).mockResolvedValue({ items: [project], next_cursor: "older", limits });
+  const view = render(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", id: other.id, serial: 1 }} />);
+  expect(await screen.findByRole("heading", { name: other.name })).toBeVisible();
+  expect(screen.getByRole("button", { name: other.name })).toHaveAttribute("aria-current", "page");
+  expect(options.onNavigate).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("combobox", { name: "Choose project" }), { target: { value: project.id } });
+  expect(await screen.findByRole("heading", { name: project.name })).toBeVisible();
+  expect(options.onNavigate).toHaveBeenCalledWith({ page: "projects", id: project.id }, "push");
+  view.rerender(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", serial: 2 }} />);
+  expect(await screen.findByRole("heading", { name: "Your projects" })).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Choose project" })).toHaveValue("");
+  expect(options.onNavigate).toHaveBeenCalledTimes(1);
+});
+
+it("never shows another project under an unavailable project URL", async () => {
+  render(<ProjectsWorkspace {...props()} routeRequest={{ page: "projects", id: "missing", serial: 1 }} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("This project is unavailable.");
+  expect(screen.queryByRole("heading", { name: project.name })).not.toBeInTheDocument();
+  expect(api.getProjectKnowledgeText).not.toHaveBeenCalled();
+});
+
+it("clears the previous project's conversations, cursor and files while a linked project loads", async () => {
+  let complete!: (value: api.AudreyProject) => void;
+  vi.mocked(api.getProject).mockImplementation((id) => id === other.id
+    ? new Promise((resolve) => { complete = resolve; }) : Promise.resolve(project));
+  vi.mocked(api.listProjectConversations).mockImplementation(async (id) => id === project.id
+    ? { items: [conversation], next_cursor: "older" }
+    : { items: [{ ...conversation, id: "other-thread", title: "Other chat", project_id: other.id }], next_cursor: null });
+  vi.mocked(api.listProjectFiles).mockResolvedValueOnce({ limits, items: [{
+    id: "file", filename: "garden.txt", kind: "text", bytes: 8, mime: "text/plain", status: "ready",
+    uploaded_at: project.created_at, added_at: project.created_at,
+  }] });
+  const options = props();
+  const view = render(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", id: project.id, serial: 1 }} />);
+  expect(await screen.findByText("garden.txt")).toBeVisible();
+  expect(screen.getByRole("button", { name: /Garden discussion/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: "More conversations" })).toBeVisible();
+  view.rerender(<ProjectsWorkspace {...options} visible={false} />);
+  view.rerender(<ProjectsWorkspace {...options} openRequest={{ project: other, serial: 2 }} />);
+  await screen.findByRole("heading", { name: other.name });
+  expect(screen.queryByText("garden.txt")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Garden discussion/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "More conversations" })).not.toBeInTheDocument();
+  await act(async () => complete(other));
+  expect(await screen.findByRole("button", { name: /Other chat/ })).toBeVisible();
+});
+
+it.each(["save", "delete"])("keeps a history destination loading after a late %s in the previous project", async (action) => {
+  let finishMutation!: () => void;
+  let finishDetails!: (value: api.AudreyProject) => void;
+  const pending = new Promise<void>((resolve) => { finishMutation = resolve; });
+  const renamed = { ...project, name: "Renamed garden" };
+  vi.spyOn(api, "deleteProject").mockReturnValue(pending);
+  vi.spyOn(api, "updateProject").mockReturnValue(pending.then(() => renamed));
+  vi.mocked(api.getProject).mockResolvedValueOnce(project)
+    .mockImplementationOnce(() => new Promise((resolve) => { finishDetails = resolve; }));
+  const options = { ...props(), onNavigate: vi.fn() };
+  const view = render(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", id: project.id, serial: 1 }} />);
+  await screen.findByRole("heading", { name: project.name });
+  if (action === "save") {
+    fireEvent.click(screen.getByRole("button", { name: "Edit project" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: renamed.name } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+    expect(api.updateProject).toHaveBeenCalledOnce();
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete project" }));
+    expect(api.deleteProject).toHaveBeenCalledOnce();
+  }
+  view.rerender(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", id: other.id, serial: 2 }} />);
+  await waitFor(() => expect(api.getProject).toHaveBeenCalledWith(other.id, expect.any(AbortSignal)));
+  await act(async () => finishMutation());
+  expect(screen.queryByRole("button", { name: project.name })).not.toBeInTheDocument();
+  if (action === "save") expect(screen.getByRole("button", { name: renamed.name })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Opening project…" })).toBeVisible();
+  await act(async () => finishDetails(other));
+  expect(await screen.findByRole("heading", { name: other.name })).toBeVisible();
+  expect(options.onNavigate).not.toHaveBeenCalled();
+});
+
 it("opens Projects without creating work, and uses canonical Project conversations", async () => {
   const options = props();
   const create = vi.spyOn(api, "createProjectConversation").mockResolvedValue({ ...conversation, id: "new-thread" });
@@ -242,6 +324,24 @@ it("does not navigate when a pending conversation creation completes after Proje
   view.rerender(<ProjectsWorkspace {...options} visible={false} />);
   await act(async () => finish(conversation));
   expect(options.onOpenConversation).not.toHaveBeenCalled();
+});
+
+it("keeps the selection if a new project is created while a panel covers Projects", async () => {
+  let finish!: (saved: api.AudreyProject) => void;
+  vi.spyOn(api, "createProject").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const options = { ...props(), onNavigate: vi.fn() };
+  const view = render(<ProjectsWorkspace {...options} routeRequest={{ page: "projects", id: project.id, serial: 1 }} />);
+  await screen.findByRole("heading", { name: project.name });
+  fireEvent.click(screen.getByRole("button", { name: "New project" }));
+  const dialog = within(screen.getByRole("dialog", { name: "New project" }));
+  fireEvent.change(dialog.getByRole("textbox", { name: "Project name" }), { target: { value: "New garden" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Create project" }));
+  expect(api.createProject).toHaveBeenCalledOnce();
+  view.rerender(<ProjectsWorkspace {...options} visible={false} />);
+  await act(async () => finish({ ...project, id: "created", name: "New garden" }));
+  view.rerender(<ProjectsWorkspace {...options} />);
+  expect(await screen.findByRole("heading", { name: project.name })).toBeVisible();
+  expect(options.onNavigate).not.toHaveBeenCalled();
 });
 
 it("refreshes an unavailable Project on explicit retry", async () => {

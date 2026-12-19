@@ -1450,20 +1450,20 @@ async def test_coding_retries_only_the_truncated_call_and_exports_saved_source(f
     assert not s.tool_requests and not s.responses
 
 
-async def test_coding_review_retry_is_once_per_review_and_rerun_preserves_saved_work(state):
+async def test_coding_review_retry_is_once_per_reply_and_rerun_preserves_saved_work(state):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
     task = await state.store.agents.create(
         user_id=state.owner.user_id, objective="Review the saved source.", request_id="retry-limit",
         project_id=project.project_id, coding_workspace=True,
     )
     state.responses.extend([
-        _answer("Plan ready."), _answer("Work ready."), _coding_status(), _answer("Partial review", done_reason="length"),
-        _coding_call(action="list"), _answer("Partial retry", done_reason="length"),
+        _answer("Plan ready."), _answer("Work ready."), _coding_status(), _coding_call(action="list"),
+        _answer("Partial review", done_reason="length"), _answer("Partial retry", done_reason="length"),
     ])
     runtime = AgentRuntime(state.store.agents, state.executor)
     assert await runtime.run_once()
     failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert failed["status"] == "failed" and "output limit twice" in failed["error"]
+    assert failed["status"] == "failed" and "token limit" in failed["error"]
     assert "Run again to retry Review" in failed["error"]
     assert [step["result"] for step in failed["steps"]] == ["Plan ready.", "Work ready.", ""]
     assert not failed["result"] and len(_content_requests(state)) == 6
@@ -1478,6 +1478,67 @@ async def test_coding_review_retry_is_once_per_review_and_rerun_preserves_saved_
     calls = [request for request in _content_requests(state) if not request.get("format")]
     assert [_task_context(call)["current_stage"] for call in calls] == ["Plan", "Work"] + ["Review"] * 4
     assert "think" not in calls[-1] and "Partial" not in json.dumps(calls[-1])
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_recovers_separate_cutoffs_and_a_rejected_large_export(file_state, private, caplog):
+    s = file_state
+    config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
+    s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Package", private_required=private)
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, objective="Update the library, add the version and export it.",
+        project_id=project.project_id, coding_workspace=True, request_id="separate-cutoffs",
+    )
+    # Both the committed source and the invalid export would normally be
+    # replayed as assistant tool arguments, competing with the next reply.
+    source = "".join(f"ITEM_{i} = {i}\n" for i in range(2600)) + "NAME = 'Café'\n"
+    bad_export = [{"path": "old.py", "content": "INVALID_EXPORT\n" + source}]
+    cut = {**_coding_call(action="append", path="lib.py", expected_revision=2, new_text="PARTIAL"),
+           "done_reason": "length", "prompt_eval_count": 28498, "eval_count": 4269}
+    caplog.set_level("INFO", logger="audrey.agent_files")
+    s.responses.extend([
+        _answer("Update and export the saved source."),
+        _coding_call(action="list"),
+        _answer("Truncated draft", done_reason="length"),
+        _coding_call(action="apply", expected_revision=0, changes=[{"path": "lib.py", "content": source}]),
+        _coding_call(action="replace", expected_revision=1, path="lib.py", old_text="Café", new_text="Tea"),
+        _coding_call("create_file", format="zip", filename="lib.zip", files=bad_export),
+        cut,
+        _coding_call(action="append", expected_revision=2, path="lib.py", new_text="VERSION = 3\n"),
+        _coding_call("create_file", format="zip", filename="lib.zip", workspace_revision=3),
+        _answer("Saved and exported revision 3."),
+        _answer("Source changes saved."), _coding_status(),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses, saved
+    assert not saved["steps"][1].get("work_checkpoints")
+    requests = _content_requests(s)
+    calls = [req for req in requests[:-1] if _task_context(req)["current_stage"] == "Work"]
+    assert len(calls) == 9
+    retry = calls[6]
+    assert retry["think"] is False and retry["options"]["num_predict"] == 16384
+    assert "PARTIAL" not in json.dumps(requests) and "Truncated draft" not in json.dumps(requests)
+    assert "INVALID_EXPORT" not in json.dumps(retry) and "ITEM_2599" not in json.dumps(retry)
+    outcomes = [json.loads(m["content"]) for m in retry["messages"] if m["role"] == "tool"]
+    assert outcomes[-2]["revision"] == 2 and outcomes[-1]["error"] == "arguments_invalid"
+    assert "INVALID_EXPORT" not in caplog.text
+    assert ("reason=arguments_invalid" in caplog.text) is not private
+    failed = [row for row in await _activity(s, task) if row["kind"] == "model" and row["state"] == "failed"]
+    assert len(failed) == 2 and failed[-1]["input_tokens"] == 28498 and failed[-1]["output_tokens"] == 4269
+    output, = saved["outputs"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        download = await client.get(output["download_url"])
+    assert download.status_code == 200
+    assert json.loads(read_code_snapshot(download.content))["files"] == [
+        {"path": "lib.py", "content": source.replace("Café", "Tea") + "VERSION = 3\n"},
+    ]
+    assert not s.app.state.gate.pressure_snapshot()["in_use"]
+    assert not s.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not s.tool_requests
 
 
 @pytest.mark.parametrize("private", [False, True])

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { type ComponentProps, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
+import * as api from "./api";
 import type { Conversation, ConversationMessage } from "./api";
 
 const timestamp = "2026-10-31T12:00:00Z";
@@ -173,4 +174,145 @@ it("does not let a late empty history page replace a Search selection or create 
   await waitFor(() => expect(container.querySelector('[data-message-id="user-one"]')).toHaveFocus());
   expect(screen.getByRole("heading", { name: saved.title })).toBeVisible();
   expect(api.requests.mock.calls.some(([path]) => path === "/api/conversations")).toBe(false);
+});
+
+it("opens the bookmarked chat directly from the first page without starting a draft or pushing a route", async () => {
+  const { requests } = mockApi();
+  const onNavigate = vi.fn();
+  render(<ChatWorkspace {...props()} routeRequest={{ page: "chat", id: saved.id, serial: 1 }} onNavigate={onNavigate} />);
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  expect(await screen.findByText(answerMessage.content)).toBeVisible();
+  expect(requests.mock.calls.some(([path]) => [
+    "/api/conversations", "/api/conversations/saved", "/api/conversations/draft/messages",
+  ].includes(path))).toBe(false);
+  expect(onNavigate).not.toHaveBeenCalled();
+});
+
+it("uses the canonical chat for an archived off-page bookmark even when active history is empty", async () => {
+  const { requests } = mockApi({ history: [] });
+  const read = vi.spyOn(api, "getConversation").mockResolvedValue(archived);
+  const onNavigate = vi.fn();
+  render(<ChatWorkspace {...props()} routeRequest={{ page: "chat", id: archived.id, serial: 1 }} onNavigate={onNavigate} />);
+  expect(await screen.findByRole("heading", { name: archived.title })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Archived" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Restore" })).toBeEnabled();
+  expect(read).toHaveBeenCalledWith(archived.id, expect.any(AbortSignal));
+  expect(requests.mock.calls.some(([, options]) => options?.method && options.method !== "GET")).toBe(false);
+  expect(onNavigate).not.toHaveBeenCalled();
+});
+
+it("keeps a draft mounted through Back and Forward without writing to history or replaying a search", async () => {
+  const { requests } = mockApi();
+  vi.spyOn(api, "getConversation").mockImplementation(async (id) => id === draft.id ? draft : saved);
+  const base = { ...props(), onNavigate: vi.fn() };
+  const { rerender } = render(<ChatWorkspace {...base} />);
+  const composer = await screen.findByRole("textbox", { name: "Ask Audrey" });
+  fireEvent.change(composer, { target: { value: "My unsent message" } });
+  expect(base.onNavigate).toHaveBeenCalledWith({ page: "chat", id: draft.id }, "default");
+  base.onNavigate.mockClear();
+  rerender(<ChatWorkspace {...base} routeRequest={{ page: "chat", id: saved.id, serial: 1 }} />);
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  expect(composer).not.toBeVisible();
+  rerender(<ChatWorkspace {...base} routeRequest={{ page: "chat", id: draft.id, serial: 2 }} />);
+  await waitFor(() => expect(composer).toBeVisible());
+  expect(composer).toHaveValue("My unsent message");
+  expect(base.onNavigate).not.toHaveBeenCalled();
+  expect(requests.mock.calls.some(([, options]) => options?.method && options.method !== "GET")).toBe(false);
+});
+
+it("lets a manual conversation selection cancel an older bookmark read", async () => {
+  mockApi({ history: [saved] });
+  let finish!: (conversation: Conversation) => void;
+  const read = vi.spyOn(api, "getConversation").mockImplementation(() => new Promise((done) => { finish = done; }));
+  const onNavigate = vi.fn();
+  render(<ChatWorkspace {...props()} routeRequest={{ page: "chat", id: archived.id, serial: 1 }} onNavigate={onNavigate} />);
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  expect(screen.getByRole("status", { name: "Opening conversation" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^Saved conversation/ }));
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  await act(async () => finish(archived));
+  expect(screen.getByRole("heading", { name: saved.title })).toBeVisible();
+  expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ page: "chat", id: saved.id }, "push");
+});
+
+it("recovers a missing bookmark without selecting a different chat", async () => {
+  mockApi({ history: [saved] });
+  vi.spyOn(api, "getConversation").mockRejectedValue(new api.ApiError(404, "Conversation not found."));
+  const onNavigate = vi.fn();
+  render(<ChatWorkspace {...props()} routeRequest={{ page: "chat", id: "removed", serial: 1 }} onNavigate={onNavigate} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("This conversation is unavailable.");
+  expect(screen.queryByRole("heading", { name: saved.title })).not.toBeInTheDocument();
+  expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ page: "chat" }, "replace");
+  fireEvent.click(screen.getByRole("button", { name: /^Saved conversation/ }));
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("creates the first draft only when Chat opens and routes an explicit new chat to its saved ID", async () => {
+  mockApi({ history: [] });
+  const create = vi.spyOn(api, "createConversation").mockResolvedValueOnce(draft).mockResolvedValueOnce({ ...draft, id: "second" });
+  vi.spyOn(api, "discardEmptyConversation").mockResolvedValue();
+  const base = { ...props(), onNavigate: vi.fn() };
+  const { rerender } = render(<ChatWorkspace {...base} visible={false} />);
+  await act(async () => {});
+  expect(create).not.toHaveBeenCalled();
+  rerender(<ChatWorkspace {...base} />);
+  await screen.findByRole("textbox", { name: "Ask Audrey" });
+  expect(base.onNavigate).toHaveBeenCalledWith({ page: "chat", id: draft.id }, "default");
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  await waitFor(() => expect(base.onNavigate).toHaveBeenLastCalledWith({ page: "chat", id: "second" }, "replace"));
+  expect(create).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a late new chat response after leaving and preserves the current conversation", async () => {
+  mockApi({ history: [saved] });
+  let finish!: (conversation: Conversation) => void;
+  vi.spyOn(api, "createConversation").mockImplementation(() => new Promise((done) => { finish = done; }));
+  const discard = vi.spyOn(api, "discardEmptyConversation").mockResolvedValue();
+  const base = { ...props(), onNavigate: vi.fn() };
+  const { rerender } = render(<ChatWorkspace {...base} />);
+  await screen.findByRole("heading", { name: saved.title });
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  rerender(<ChatWorkspace {...base} visible={false} />);
+  await act(async () => finish(draft));
+  expect(discard).toHaveBeenCalledExactlyOnceWith(draft.id);
+  rerender(<ChatWorkspace {...base} />);
+  expect(screen.getByRole("heading", { name: saved.title })).toBeVisible();
+  expect(base.onNavigate.mock.calls.every(([{ id }]) => id === saved.id)).toBe(true);
+});
+
+it("reloads an interrupted history list when a bookmarked chat becomes visible again", async () => {
+  mockApi();
+  let fail!: (error: Error) => void;
+  const list = vi.spyOn(api, "listConversations")
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockResolvedValue({ items: [saved], next_cursor: null });
+  const base = { ...props(), onNavigate: vi.fn(), routeRequest: { page: "chat" as const, id: saved.id, serial: 1 } };
+  const { rerender } = render(<ChatWorkspace {...base} />);
+  rerender(<ChatWorkspace {...base} visible={false} />);
+  await act(async () => fail(new Error("Hidden request failed")));
+  rerender(<ChatWorkspace {...base} />);
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(base.onNavigate).not.toHaveBeenCalled();
+});
+
+it("resumes a pending history destination and rejects late reads from earlier navigation", async () => {
+  mockApi({ history: [draft] });
+  let finish!: (conversation: Conversation) => void;
+  const read = vi.spyOn(api, "getConversation")
+    .mockImplementationOnce(() => new Promise((done) => { finish = done; }))
+    .mockResolvedValue(saved);
+  const base = { ...props(), onNavigate: vi.fn() };
+  const { rerender } = render(<ChatWorkspace {...base} routeRequest={{ page: "chat", id: archived.id, serial: 1 }} />);
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  rerender(<ChatWorkspace {...base} visible={false} />);
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  rerender(<ChatWorkspace {...base} routeRequest={{ page: "chat", id: saved.id, serial: 2 }} />);
+  expect(await screen.findByRole("heading", { name: saved.title })).toBeVisible();
+  await act(async () => finish(archived));
+  expect(screen.getByRole("heading", { name: saved.title })).toBeVisible();
+  expect(base.onNavigate).not.toHaveBeenCalled();
 });

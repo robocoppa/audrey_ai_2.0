@@ -417,7 +417,7 @@ export function AccountSettings({
             <span>Audrey account</span>
             <h2 id="account-settings-title">Settings</h2>
           </div>
-          <button ref={closeButtonRef} type="button" onClick={onClose} disabled={busy} aria-label="Close settings">×</button>
+          <button ref={closeButtonRef} type="button" data-panel-close onClick={onClose} disabled={busy} aria-label="Close settings">×</button>
         </div>
 
         {purgeStatus ? (

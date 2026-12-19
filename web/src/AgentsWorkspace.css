@@ -29,8 +29,9 @@
   background: color-mix(in srgb, var(--surface-panel) 65%, transparent);
 }
 
-.app-workspace-navigation button {
+.app-workspace-navigation :is(a, button) {
   display: inline-flex;
+  text-decoration: none;
   min-height: 2.4rem;
   align-items: center;
   gap: 0.55rem;
@@ -42,14 +43,14 @@
   font-weight: 650;
 }
 
-.app-workspace-navigation button[aria-current="page"] {
+.app-workspace-navigation :is(a, button)[aria-current="page"] {
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
   color: var(--text);
 }
 
-.app-workspace-navigation button:hover,
-.app-workspace-navigation button:focus-visible {
+.app-workspace-navigation :is(a, button):hover,
+.app-workspace-navigation :is(a, button):focus-visible {
   color: var(--text);
   outline: var(--focus-ring);
   outline-offset: var(--focus-offset);

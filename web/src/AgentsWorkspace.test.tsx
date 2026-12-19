@@ -70,6 +70,55 @@ afterEach(() => {
 });
 
 describe("AgentsWorkspace", () => {
+  it("restores the requested agent, follows explicit choices and keeps drafts through browser history", async () => {
+    const first = task({ status: "completed" });
+    const second = task({ id: "agt_second", objective: "Sort the expenses", status: "completed" });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [first, second] });
+    vi.mocked(api.getAgentTask).mockImplementation(async (id) => id === first.id ? first : second);
+    const onNavigate = vi.fn();
+    const create = vi.spyOn(api, "createAgentTask");
+    const view = render(<AgentsWorkspace routeRequest={{ page: "agents", id: second.id, serial: 1 }} onNavigate={onNavigate} />);
+    expect(await screen.findByRole("heading", { name: second.objective })).toBeVisible();
+    expect(api.getAgentTask).not.toHaveBeenCalledWith(first.id, expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: `Open agent: ${first.objective}` }));
+    expect(onNavigate).toHaveBeenCalledWith({ page: "agents", id: first.id });
+    fireEvent.click(screen.getByRole("button", { name: "New agent" }));
+    expect(onNavigate).toHaveBeenCalledWith({ page: "agents", id: "new" });
+    fireEvent.change(screen.getByLabelText("Task objective"), { target: { value: "An unsent task" } });
+    view.rerender(<AgentsWorkspace routeRequest={{ page: "agents", id: first.id, serial: 2 }} onNavigate={onNavigate} />);
+    expect(screen.getByRole("heading", { name: first.objective })).toBeVisible();
+    view.rerender(<AgentsWorkspace routeRequest={{ page: "agents", id: "new", serial: 3 }} onNavigate={onNavigate} />);
+    expect(screen.getByLabelText("Task objective")).toHaveValue("An unsent task");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("switches mounted sections on browser history and preserves the Watch draft", async () => {
+    vi.spyOn(api, "listWatches").mockResolvedValue({ items: [] });
+    vi.spyOn(api, "previewWatchSchedule").mockResolvedValue({ occurrences: [] });
+    const onNavigate = vi.fn();
+    const view = render(<AgentsWorkspace routeRequest={{ page: "watches", id: "new", serial: 1 }} onNavigate={onNavigate} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Watch my list" } });
+    agentSection("Agents");
+    expect(onNavigate).toHaveBeenCalledWith({ page: "agents" });
+    view.rerender(<AgentsWorkspace routeRequest={{ page: "watches", id: "new", serial: 2 }} onNavigate={onNavigate} />);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Watch my list");
+    view.rerender(<AgentsWorkspace routeRequest={{ page: "agents", id: "new", serial: 3 }} onNavigate={onNavigate} />);
+    expect(screen.getByLabelText("Task objective")).toBeVisible();
+    agentSection("Watches");
+    expect(await screen.findByRole("heading", { name: "Watch history" })).toBeVisible();
+    expect(onNavigate).toHaveBeenCalledWith({ page: "watches" });
+  });
+
+  it("replaces an unavailable agent link without opening any other agent or reading the missing one", async () => {
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task()] });
+    const onNavigate = vi.fn();
+    render(<AgentsWorkspace routeRequest={{ page: "agents", id: "other", serial: 1 }} onNavigate={onNavigate} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This agent is unavailable.");
+    expect(screen.queryByRole("heading", { name: task().objective })).not.toBeInTheDocument();
+    expect(api.getAgentTask).not.toHaveBeenCalled();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ page: "agents" }, "replace"));
+  });
+
   it.each(["paused", "waiting_for_input", "completed"] as const)("shows saved Work progress on a %s task without completing or replacing the Work result", async (status) => {
     const note = `${workProgress.note}\n\n[Source](https://example.com/source)\n<script>alert('unsafe')</script>\n[unsafe](javascript:alert)\n![tracking](https://example.com/tracker.png)`;
     const saved = task({ status, result: status === "completed" ? "Reviewed final result." : "",
@@ -1038,7 +1087,8 @@ describe("AgentsWorkspace", () => {
       return created;
     });
     vi.mocked(api.getAgentTask).mockResolvedValue(created);
-    render(<AgentsWorkspace />);
+    const onNavigate = vi.fn();
+    render(<AgentsWorkspace onNavigate={onNavigate} />);
     agentSection("Agents");
     expect(await screen.findByText("No agents yet. Choose New agent to start.")).toBeVisible();
     agentSection("New");
@@ -1047,6 +1097,7 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start agent" }));
     expect(await screen.findByRole("heading", { name: created.objective })).toBeVisible();
     expect(create).toHaveBeenCalledWith(created.objective, expect.any(String));
+    expect(onNavigate).toHaveBeenCalledWith({ page: "agents", id: created.id }, "replace");
     expect(within(screen.getByRole("navigation", { name: "Agent sections" })).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("heading", { name: "Plan and progress" })).toBeVisible();
     expect(screen.getByText("Work", { selector: "strong" })).toBeVisible();
@@ -1327,7 +1378,8 @@ describe("AgentsWorkspace", () => {
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     const remove = vi.spyOn(api, "deleteAgentTask").mockResolvedValue();
-    render(<AgentsWorkspace />);
+    const onNavigate = vi.fn();
+    render(<AgentsWorkspace onNavigate={onNavigate} />);
     agentSection("Agents");
     const deleteButton = await screen.findByRole("button", { name: "Delete task" });
     expect(deleteButton).toHaveClass("danger-button");
@@ -1343,6 +1395,7 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(confirmButton);
     expect(await screen.findByText("No agents yet. Choose New agent to start.")).toBeVisible();
     expect(remove).toHaveBeenCalledWith(saved.id, 8);
+    expect(onNavigate).toHaveBeenCalledWith({ page: "agents" }, "replace");
     expect(screen.queryByRole("heading", { name: saved.objective })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh agents" })).toBeEnabled());

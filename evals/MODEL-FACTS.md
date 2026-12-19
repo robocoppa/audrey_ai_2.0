@@ -294,6 +294,19 @@ report used seven tokens. The earlier 8,192-token allowance would have cut
 off that edit. This measures one structured file write and recovery.
 The deployed game milestone and its tests still need separate verification.
 
+### Coding context pressure, December 19
+
+A live Qwen 4 Work reply stopped after 28,498 input and 4,269 output
+tokens. The total of 32,767 is consistent with a 32K context filling up
+well before the configured 16,384-token reply allowance. The preceding
+reply used 23,363 input and 5,053 output tokens. A file creation failed
+between the two calls. The activity log did not identify the file error.
+
+Count previous tool arguments as well as their results when estimating
+available space. Prefer small edits to repeating a full file. A successful
+tool round between two cutoffs matters when evaluating retry behavior.
+The observed run predates those changes.
+
 ### Q4, Q8, and multi-token prediction
 
 Quantization stores model weights at lower precision to reduce memory. Q4 and

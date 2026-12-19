@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { AudreyLoader } from "./AudreyLoader";
 import { PullToRefresh } from "./PullToRefresh";
@@ -10,6 +10,7 @@ import { AgentsWorkspace } from "./AgentsWorkspace";
 import { ProjectsWorkspace } from "./ProjectsWorkspace";
 import { SearchSidebar } from "./SearchSidebar";
 import { resolveSearchWorkspace } from "./searchNavigation";
+import { useWorkspaceNavigation } from "./workspaceRoutes";
 import "./App.css";
 import "./TopbarFiles.css";
 import {
@@ -97,11 +98,9 @@ export function App() {
   const [healthUnavailable, setHealthUnavailable] = useState(false);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
   const [sessionRevision, setSessionRevision] = useState(0);
-  const [filesOpen, setFilesOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const { activeWorkspace, href, panel, routeRequest, restoreLocation, openWorkspace, onNavigate,
+    openPanel, closePanel, resetWorkspaces } = useWorkspaceNavigation();
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [activeWorkspace, setActiveWorkspace] = useState<"chat" | "agents" | "projects">("chat");
   const [searchOpen, setSearchOpen] = useState(false);
   const [compactSearch, setCompactSearch] = useState(() => window.matchMedia?.("(max-width: 1279px)").matches ?? false);
   const searchLauncher = useRef<HTMLButtonElement>(null);
@@ -159,7 +158,7 @@ export function App() {
       if (currentSignal.aborted || projectNavigation.current.serial !== serial) return;
       if (current.id !== project.id) throw new Error("Agent tasks are unavailable for this Project.");
       setComposerProjectRequest({ project: current, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "agents", id: "new" });
     }, signal);
   }
 
@@ -174,7 +173,7 @@ export function App() {
         throw new Error("This entry changed or is unavailable for an agent task. Refresh and review it before trying again.");
       }
       setComposerKnowledgeRequest({ project: currentProject, entry: currentEntry, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "agents", id: "new" });
     }, signal);
   }
 
@@ -188,7 +187,7 @@ export function App() {
         throw new Error("This saved agent is no longer available in this Project. Refresh before trying again.");
       }
       setExternalAgentRequest({ task: current, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "agents", id: current.id });
     }, signal);
   }
 
@@ -198,7 +197,7 @@ export function App() {
       if (currentSignal.aborted || projectNavigation.current.serial !== serial) return;
       if (current.id !== project.id) throw new Error("Watches are unavailable for this Project.");
       setComposerWatchProjectRequest({ project: current, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "watches", id: "new" });
     }, signal);
   }
 
@@ -216,7 +215,7 @@ export function App() {
         throw new Error("This saved Private file watch is unavailable.");
       }
       setExternalWatchRequest({ watch: current, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("agents");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "watches", id: current.id });
     }, signal);
   }
 
@@ -226,7 +225,7 @@ export function App() {
       if (signal.aborted || projectNavigation.current.serial !== serial) return;
       if (project.id !== projectId || (requireOrdinary && project.private_required)) throw new Error("This Project is unavailable.");
       setProjectOpenRequest({ project, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("projects");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "projects", id: project.id });
     });
   }
 
@@ -242,7 +241,7 @@ export function App() {
         throw new Error("This conversation changed Projects. Refresh before opening it.");
       }
       setConversationOpenRequest({ conversation: current, serial, owner: workspaceOwner });
-      setSearchOpen(false); setNavigationOpen(false); setActiveWorkspace("chat");
+      setSearchOpen(false); setNavigationOpen(false); openWorkspace({ page: "chat", id: current.id });
     });
   }
 
@@ -261,21 +260,21 @@ export function App() {
       switch (target.kind) {
         case "message":
           setConversationOpenRequest({ conversation: target.conversation, messageId: target.messageId, serial, owner: workspaceOwner });
-          setActiveWorkspace("chat");
+          openWorkspace({ page: "chat", id: target.conversation.id });
           break;
         case "file":
           setFileOpenRequest({ fileId: target.file.id, artifact: target.artifact,
             initialPdfPage: target.initialPdfPage, initialMediaSeconds: target.initialMediaSeconds, owner: workspaceOwner });
           setFileUploadRequest(undefined);
-          setFilesOpen(true);
+          openPanel("files");
           break;
         case "agent":
           setExternalAgentRequest({ task: target.task, serial, owner: workspaceOwner });
-          setActiveWorkspace("agents");
+          openWorkspace({ page: "agents", id: target.task.id });
           break;
         case "knowledge":
           setProjectOpenRequest({ project: target.project, serial, owner: workspaceOwner });
-          setActiveWorkspace("projects");
+          openWorkspace({ page: "projects", id: target.project.id });
           break;
       }
       setSearchOpen(false); setNavigationOpen(false);
@@ -328,6 +327,7 @@ export function App() {
             listSkills(),
           ]);
           if (active) {
+            restoreLocation(user.groups.includes("admins"));
             setSession({
               status: "ready",
               user,
@@ -364,9 +364,47 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [sessionRevision]);
+  }, [sessionRevision, restoreLocation]);
 
   const sessionReady = session.status === "ready";
+  const isAdmin = session.status === "ready" && session.user.groups.includes("admins");
+  const previousPanel = useRef(panel);
+  useEffect(() => {
+    const closed = previousPanel.current;
+    previousPanel.current = panel;
+    // Close may traverse history asynchronously. Restore focus only after
+    // the dialog has gone and the header is interactive again.
+    if (closed && !panel && sessionReady) restoreHeaderActionFocus(closed);
+  }, [panel, sessionReady]);
+
+  useEffect(() => {
+    if (!sessionReady) return;
+    function restore() {
+      // Back must honor the same locks as Escape and Close (e.g. a one-time
+      // token awaiting acknowledgement or a file upload in progress).
+      if (panel && document.querySelector("[data-panel-close]:disabled")) {
+        openPanel(panel);
+        return;
+      }
+      cancelProjectNavigation();
+      setProjectLinkError("");
+      setNavigationOpen(false);
+      setSearchOpen(false);
+      setFileOpenRequest(undefined);
+      setFileUploadRequest(undefined);
+      setComposerProjectRequest(undefined);
+      setComposerKnowledgeRequest(undefined);
+      setExternalAgentRequest(undefined);
+      setComposerWatchProjectRequest(undefined);
+      setExternalWatchRequest(undefined);
+      setProjectOpenRequest(undefined);
+      setConversationOpenRequest(undefined);
+      restoreLocation(isAdmin);
+    }
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [cancelProjectNavigation, isAdmin, restoreLocation, sessionReady, panel, openPanel]);
+
   useEffect(() => {
     if (!sessionReady) return;
     let active = true;
@@ -424,7 +462,21 @@ export function App() {
     return <SessionTimeout session={session} onRetry={retrySession} />;
   }
 
+  function switchWorkspace(workspace: typeof activeWorkspace) {
+    cancelProjectNavigation();
+    setProjectLinkError("");
+    setNavigationOpen(false);
+    openWorkspace(workspace);
+  }
+
+  function followLink(event: MouseEvent<HTMLAnchorElement>, workspace: typeof activeWorkspace) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    switchWorkspace(workspace);
+  }
+
   const selectedFileRequest = fileOpenRequest?.owner === workspaceOwner ? fileOpenRequest : undefined;
+  const workspaceVisible = !panel && !(searchOpen && compactSearch);
   const sessionActions = {
     user: session.user,
     capabilityHealth,
@@ -434,17 +486,17 @@ export function App() {
       setSearchOpen(false);
       setFileOpenRequest(undefined);
       setFileUploadRequest(files?.length ? { files, owner: workspaceOwner } : undefined);
-      setFilesOpen(true);
+      openPanel("files");
     },
     onOpenSettings: () => {
       setNavigationOpen(false);
       setSearchOpen(false);
-      setSettingsOpen(true);
+      openPanel("settings");
     },
     onOpenAdministration: () => {
       setNavigationOpen(false);
       setSearchOpen(false);
-      setAdminOpen(true);
+      openPanel("admin");
     },
     onNavigate: () => setNavigationOpen(false),
   };
@@ -459,11 +511,16 @@ export function App() {
           />
         </filter>
       </svg>
-      <header className="topbar" inert={navigationOpen || searchOpen && compactSearch ? true : undefined}>
+      <header className="topbar" inert={navigationOpen || !workspaceVisible ? true : undefined}>
         <div className="topbar-mobile-menu" ref={setMobileMenuHost}>
-          {activeWorkspace !== "chat" ? <button className="workspace-header-button" type="button" onClick={() => setActiveWorkspace("chat")} aria-label="Back to Chat">←</button> : null}
+          {activeWorkspace !== "chat" ? <button className="workspace-header-button" type="button" onClick={() => switchWorkspace("chat")} aria-label="Back to Chat">←</button> : null}
         </div>
-        <a className="brand" href="/" aria-label="Audrey home">
+        <a className="brand" href="/" aria-label="Audrey home" onClick={(event) => {
+          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          setSearchOpen(false);
+          switchWorkspace("chat");
+        }}>
           <span className="brand-wordmark" aria-hidden="true">
             <img src={builtryteWordmark} alt="" />
           </span>
@@ -472,11 +529,11 @@ export function App() {
           </span>
         </a>
         <nav className="app-workspace-navigation" aria-label="Workspaces">
-          <button type="button" aria-current={activeWorkspace === "chat" ? "page" : undefined} onClick={() => { cancelProjectNavigation(); setProjectLinkError(""); setNavigationOpen(false); setActiveWorkspace("chat"); }}>Chat</button>
-          <button type="button" aria-current={activeWorkspace === "agents" ? "page" : undefined} onClick={() => { cancelProjectNavigation(); setProjectLinkError(""); setNavigationOpen(false); setActiveWorkspace("agents"); }}>
+          <a href={href.chat} aria-current={activeWorkspace === "chat" ? "page" : undefined} onClick={(event) => followLink(event, "chat")}>Chat</a>
+          <a href={href.agents} aria-current={activeWorkspace === "agents" ? "page" : undefined} onClick={(event) => followLink(event, "agents")}>
             Agents{activeAgentCount > 0 ? <span className="agents-active-count" aria-label={`${activeAgentCount} active agent tasks`}>{activeAgentCount}</span> : null}
-          </button>
-          <button type="button" aria-current={activeWorkspace === "projects" ? "page" : undefined} onClick={() => { cancelProjectNavigation(); setProjectLinkError(""); setNavigationOpen(false); setActiveWorkspace("projects"); }}>Projects</button>
+          </a>
+          <a href={href.projects} aria-current={activeWorkspace === "projects" ? "page" : undefined} onClick={(event) => followLink(event, "projects")}>Projects</a>
           <button type="button" ref={searchLauncher} aria-label={searchOpen ? "Collapse Search" : "Open Search"} aria-expanded={searchOpen} aria-controls="app-search-sidebar" title="Search saved content" onClick={() => {
             if (searchOpen) { closeSearch(); return; }
             setNavigationOpen(false);
@@ -490,16 +547,16 @@ export function App() {
         </div>
       </header>
 
-      {activeWorkspace === "chat" && !navigationOpen && !filesOpen && !settingsOpen && !adminOpen && !searchOpen ? <PullToRefresh /> : null}
+      {activeWorkspace === "chat" && !navigationOpen && !panel && !searchOpen ? <PullToRefresh /> : null}
 
-      <main className="native-main app-main-with-search">
+      <main className="native-main app-main-with-search" inert={panel ? true : undefined}>
         {projectLinkError ? <div className="app-project-link-error" role="alert"><p>{projectLinkError}</p><button type="button" aria-label="Dismiss Project link error" onClick={() => setProjectLinkError("")}>×</button></div> : null}
         <div className="app-primary-workspaces" inert={searchOpen && compactSearch ? true : undefined}>
         <div className="app-workspace-view" hidden={activeWorkspace !== "chat"} inert={activeWorkspace !== "chat" ? true : undefined}>
           <Suspense fallback={<AudreyLoader fullscreen label="Loading Audrey workspace" />}>
             <ChatWorkspace
               key={`${session.user.id}:${workspaceRevision}`}
-              visible={activeWorkspace === "chat" && !(searchOpen && compactSearch)}
+              visible={activeWorkspace === "chat" && workspaceVisible}
               user={session.user}
               preferences={session.preferences}
               models={session.models}
@@ -510,6 +567,8 @@ export function App() {
               mobileNewChatHost={activeWorkspace === "chat" ? mobileNewChatHost : null}
               menuActions={<SessionActions {...sessionActions} variant="drawer" />}
               menuFooter={<SessionActions {...sessionActions} variant="footer" />}
+              routeRequest={routeRequest?.page === "chat" ? routeRequest : undefined}
+              onNavigate={onNavigate}
               conversationOpenRequest={conversationOpenRequest?.owner === workspaceOwner ? conversationOpenRequest : undefined}
               onNewProjectAgent={newProjectAgent}
               onResearchProjectKnowledge={researchProjectKnowledge}
@@ -521,7 +580,9 @@ export function App() {
           </Suspense>
         </div>
         <div className="app-workspace-view" hidden={activeWorkspace !== "agents"} inert={activeWorkspace !== "agents" ? true : undefined}>
-          <AgentsWorkspace key={`${session.user.id}:${workspaceRevision}`} visible={activeWorkspace === "agents" && !(searchOpen && compactSearch)} timezone={session.preferences.timezone} onActiveCountChange={setActiveAgentCount} navigationOpen={navigationOpen} onNavigationOpenChange={changeNavigation}
+          <AgentsWorkspace key={`${session.user.id}:${workspaceRevision}`} visible={activeWorkspace === "agents" && workspaceVisible} timezone={session.preferences.timezone} onActiveCountChange={setActiveAgentCount} navigationOpen={navigationOpen} onNavigationOpenChange={changeNavigation}
+            routeRequest={routeRequest?.page === "agents" || routeRequest?.page === "watches" ? routeRequest : undefined}
+            onNavigate={onNavigate}
             composerProjectRequest={composerProjectRequest?.owner === workspaceOwner ? composerProjectRequest : undefined}
             composerKnowledgeRequest={composerKnowledgeRequest?.owner === workspaceOwner ? composerKnowledgeRequest : undefined}
             externalAgentRequest={externalAgentRequest?.owner === workspaceOwner ? externalAgentRequest : undefined}
@@ -531,7 +592,9 @@ export function App() {
             onOpenWatchProject={(projectId) => void openProjectById(projectId)} />
         </div>
         <div className="app-workspace-view" hidden={activeWorkspace !== "projects"} inert={activeWorkspace !== "projects" ? true : undefined}>
-          <ProjectsWorkspace key={workspaceOwner} visible={activeWorkspace === "projects" && !(searchOpen && compactSearch)} models={session.models}
+          <ProjectsWorkspace key={workspaceOwner} visible={activeWorkspace === "projects" && workspaceVisible} models={session.models}
+            routeRequest={routeRequest?.page === "projects" ? routeRequest : undefined}
+            onNavigate={onNavigate}
             openRequest={projectOpenRequest?.owner === workspaceOwner ? projectOpenRequest : undefined}
             onOpenConversation={(conversation) => void openProjectConversation(conversation)}
             onNewProjectAgent={newProjectAgent} onOpenProjectAgent={openProjectAgent}
@@ -541,20 +604,16 @@ export function App() {
         {searchOpen && compactSearch ? <button type="button" className="app-search-backdrop" tabIndex={-1} aria-label="Dismiss Search" onClick={closeSearch} /> : null}
         <SearchSidebar key={`${session.user.id}:${workspaceRevision}`} open={searchOpen} modal={compactSearch} openRequest={searchOpenRequest} onClose={closeSearch} onOpenWorkspace={openSearchWorkspace} />
       </main>
-      {filesOpen ? (
+      {panel === "files" ? (
         <FileManager key={JSON.stringify([workspaceOwner, selectedFileRequest?.fileId, selectedFileRequest?.artifact, selectedFileRequest?.initialPdfPage, selectedFileRequest?.initialMediaSeconds])}
           initialFileId={selectedFileRequest?.fileId}
           initialArtifact={selectedFileRequest?.artifact}
           initialPdfPage={selectedFileRequest?.initialPdfPage}
           initialMediaSeconds={selectedFileRequest?.initialMediaSeconds}
           initialUploadFiles={fileUploadRequest?.owner === workspaceOwner ? fileUploadRequest.files : undefined}
-          onClose={() => {
-            setFilesOpen(false);
-            setFileUploadRequest(undefined);
-            restoreHeaderActionFocus("app-my-files-action");
-          }} />
+          onClose={closePanel} />
       ) : null}
-      {settingsOpen ? (
+      {panel === "settings" ? (
         <AccountSettings
           user={session.user}
           preferences={session.preferences}
@@ -572,6 +631,7 @@ export function App() {
             cancelProjectNavigation();
             setSearchOpen(false);
             setSearchOpenRequest(undefined);
+            resetWorkspaces();
             setWorkspaceRevision((current) => current + 1);
             void Promise.all([
               getCurrentUser(),
@@ -590,13 +650,10 @@ export function App() {
               })
               .catch(() => undefined);
           }}
-          onClose={() => {
-            setSettingsOpen(false);
-            restoreHeaderActionFocus("app-account-action");
-          }}
+          onClose={closePanel}
         />
       ) : null}
-      {adminOpen ? (
+      {panel === "admin" && isAdmin ? (
         <AdminPanel
           currentUserId={session.user.id}
           onChanged={() => {
@@ -606,10 +663,7 @@ export function App() {
               );
             });
           }}
-          onClose={() => {
-            setAdminOpen(false);
-            restoreHeaderActionFocus("app-administration-action");
-          }}
+          onClose={closePanel}
         />
       ) : null}
     </div>
@@ -869,10 +923,12 @@ function FilesIcon() {
   );
 }
 
-function restoreHeaderActionFocus(actionId: string) {
-  document.getElementById(
-    window.innerWidth <= 1100 ? "app-mobile-menu-toggle" : actionId,
-  )?.focus();
+function restoreHeaderActionFocus(panel: "files" | "settings" | "admin") {
+  const actions = { files: "app-my-files-action", settings: "app-account-action", admin: "app-administration-action" };
+  const trigger = window.innerWidth <= 1100
+    ? document.querySelector<HTMLButtonElement>(".topbar-mobile-menu button")
+    : document.getElementById(actions[panel]);
+  trigger?.focus({ preventScroll: true });
 }
 
 function firstName(user: CurrentUser): string {

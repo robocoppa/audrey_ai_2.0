@@ -23,6 +23,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -92,6 +93,7 @@ import { NewProjectDialog, ProjectHome } from "./ProjectWorkspace";
 import { SidebarCreateButton } from "./SidebarCreateButton";
 import { SidebarHeader, SidebarHeading, SidebarSectionTabs } from "./SidebarHeader";
 import { SidebarItemButton } from "./SidebarItemButton";
+import type { NavigateWorkspace, WorkspaceRouteRequest } from "./workspaceRoutes";
 import "./SearchConversation.css";
 
 const PRIVATE_MODEL: AudreyModel = {
@@ -221,6 +223,8 @@ export function ChatWorkspace({
   menuFooter,
   projectOpenRequest,
   conversationOpenRequest,
+  routeRequest,
+  onNavigate,
   onNewProjectAgent,
   onResearchProjectKnowledge,
   onOpenProjectAgent,
@@ -241,6 +245,8 @@ export function ChatWorkspace({
   skills: SkillSummary[];
   projectOpenRequest?: { project: AudreyProject; serial: number };
   conversationOpenRequest?: { conversation: Conversation; messageId?: string; serial: number };
+  routeRequest?: WorkspaceRouteRequest;
+  onNavigate?: NavigateWorkspace;
   onNewProjectAgent?: (project: AudreyProject, signal?: AbortSignal) => void | Promise<void>;
   onResearchProjectKnowledge?: (project: AudreyProject, entry: KnowledgeEntry, signal?: AbortSignal) => void | Promise<void>;
   onOpenProjectAgent?: (task: AgentTask, signal?: AbortSignal) => void | Promise<void>;
@@ -366,6 +372,11 @@ export function ChatWorkspace({
   const selectedProjectIdRef = useRef<string | null>(null);
   const openedProjectRequest = useRef<number | null>(null);
   const openedConversationRequest = useRef<number | null>(null);
+  const [handledRoute, setHandledRoute] = useState<number>();
+  const routeId = visible && routeRequest?.page === "chat" && routeRequest.serial !== handledRoute
+    ? routeRequest.id : undefined;
+  const restoringRoute = Boolean(routeId && routeId !== selectedId);
+  const hasChatRoute = useEffectEvent(() => Boolean(routeId));
   const externalConversationId = useRef<string | null>(null);
   const [messageOpenRequest, setMessageOpenRequest] = useState<(ConversationMessageRequest & { conversationId: string }) | undefined>();
   const defaultModelId = models.find(({ id }) => id === "auto")?.id ?? models[0]?.id ?? null;
@@ -381,8 +392,13 @@ export function ChatWorkspace({
   useEffect(() => {
     removeFromCurrentViewRef.current = removeFromCurrentView;
   });
+  useEffect(() => {
+    if (!visible) navigationRevisionRef.current += 1;
+  }, [visible]);
 
-  function selectConversation(conversation: Conversation | null) {
+  function selectConversation(conversation: Conversation | null, mode: "push" | "replace" | "default") {
+    setHandledRoute(routeRequest?.serial);
+    if (mode === "push") setError("");
     externalConversationId.current = null;
     navigationRevisionRef.current += 1;
     setComposerFocusId((current) => current === conversation?.id ? current : null);
@@ -391,6 +407,8 @@ export function ChatWorkspace({
       const previous = openedConversations.find(({ id }) => id === previousId)
         ?? conversations.find(({ id }) => id === previousId);
       if (previous?.last_message_at === null) {
+        // The abandoned draft will no longer exist when Back is pressed.
+        mode = "replace";
         void discardEmptyConversation(previousId)
           .then(() => {
             setConversations((current) => current.filter(({ id }) => id !== previousId));
@@ -412,6 +430,7 @@ export function ChatWorkspace({
     }
     selectedIdRef.current = conversation?.id ?? null;
     setSelectedId(selectedIdRef.current);
+    onNavigate?.({ page: "chat", id: conversation?.id }, mode);
   }
 
   useEffect(() => {
@@ -455,6 +474,23 @@ export function ChatWorkspace({
     return () => { current = false; };
   }, [visible, projectOpenRequest, setNavigationOpen]);
 
+  const restoreConversation = useCallback((conversation: Conversation, serial: number, messageId?: string) => {
+    navigationRevisionRef.current += 1;
+    externalConversationId.current = conversation.id;
+    // Leave every existing thread mounted, including unsent drafts and active runs.
+    setOpenedConversations((items) => upsertConversation(items, conversation));
+    selectedIdRef.current = conversation.id;
+    setSelectedId(conversation.id);
+    selectedProjectIdRef.current = conversation.project_id ?? null;
+    setSelectedProjectId(selectedProjectIdRef.current);
+    setExpandedProjectId(selectedProjectIdRef.current);
+    setView(conversation.archived_at !== null ? "archived" : "active");
+    setSearchInput(""); setSearchQuery("");
+    setComposerFocusId(messageId ? null : conversation.id);
+    setMessageOpenRequest(messageId ? { conversationId: conversation.id, messageId, serial } : undefined);
+    setNavigationOpen(false);
+  }, [setNavigationOpen]);
+
   useEffect(() => {
     if (!visible || !conversationOpenRequest
       || openedConversationRequest.current === conversationOpenRequest.serial) return;
@@ -463,23 +499,43 @@ export function ChatWorkspace({
       if (!current) return;
       const { conversation, messageId, serial } = conversationOpenRequest;
       openedConversationRequest.current = serial;
-      navigationRevisionRef.current += 1;
-      externalConversationId.current = conversation.id;
-      // Leave every existing thread mounted, including unsent drafts and active runs.
-      setOpenedConversations((items) => upsertConversation(items, conversation));
-      selectedIdRef.current = conversation.id;
-      setSelectedId(conversation.id);
-      selectedProjectIdRef.current = conversation.project_id ?? null;
-      setSelectedProjectId(selectedProjectIdRef.current);
-      setExpandedProjectId(selectedProjectIdRef.current);
-      setView(conversation.archived_at !== null ? "archived" : "active");
-      setSearchInput(""); setSearchQuery("");
-      setComposerFocusId(messageId ? null : conversation.id);
-      setMessageOpenRequest(messageId ? { conversationId: conversation.id, messageId, serial } : undefined);
-      setNavigationOpen(false);
+      restoreConversation(conversation, serial, messageId);
     });
     return () => { current = false; };
-  }, [visible, conversationOpenRequest, setNavigationOpen]);
+  }, [visible, conversationOpenRequest, restoreConversation]);
+
+  useEffect(() => {
+    if (visible && !routeRequest?.id && !conversationOpenRequest && selectedIdRef.current) {
+      onNavigate?.({ page: "chat", id: selectedIdRef.current }, "default");
+    }
+  }, [visible, routeRequest, conversationOpenRequest, onNavigate]);
+
+  useEffect(() => {
+    if (!routeId || !routeRequest || !restoringRoute || loading) return;
+    const controller = new AbortController();
+    const revision = ++navigationRevisionRef.current;
+    // Reuse the initial owner-scoped list on refresh. A later page, archived
+    // conversation or history traversal may require its own canonical read.
+    const listed = !selectedIdRef.current && conversations.find(({ id }) => id === routeId);
+    const read = listed ? Promise.resolve(listed) : getConversation(routeId, controller.signal);
+    read.then((conversation) => {
+      if (controller.signal.aborted || navigationRevisionRef.current !== revision) return;
+      if (conversation.id !== routeId) throw new Error("Conversation not found.");
+      setHandledRoute(routeRequest.serial);
+      setError("");
+      restoreConversation(conversation, routeRequest.serial);
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted || navigationRevisionRef.current !== revision) return;
+      setHandledRoute(routeRequest.serial);
+      selectedIdRef.current = null;
+      setSelectedId(null);
+      clearProjectSelection();
+      setError(reason instanceof ApiError && reason.status === 404
+        ? "This conversation is unavailable." : actionError("Could not open conversation", reason));
+      onNavigate?.({ page: "chat" }, "replace");
+    });
+    return () => controller.abort();
+  }, [conversations, loading, onNavigate, restoreConversation, restoringRoute, routeId, routeRequest]);
 
   useEffect(() => {
     let active = true;
@@ -519,22 +575,30 @@ export function ChatWorkspace({
     return () => { active = false; };
   }, [searchQuery, selectedProjectId, view]);
 
+  const selectFromHistory = useEffectEvent((conversation: Conversation | null, mode: "replace" | "default" = "default") => {
+    if (conversation) openConversation(conversation, { dismissNavigation: false, mode });
+    else selectConversation(null, mode);
+  });
+
   useEffect(() => {
+    if (restoringRoute) return;
     const timer = window.setTimeout(() => {
       const nextSearch = searchInput.trim();
       if (nextSearch === searchQuery) return;
       setLoading(true);
       setConversations([]);
-      selectConversation(null);
+      selectFromHistory(null, "replace");
       setNextCursor(null);
       setError("");
       setSearchQuery(nextSearch);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [searchInput, searchQuery]);
+  }, [searchInput, searchQuery, restoringRoute]);
 
+  // A visit to another workspace must not create an initial Chat draft.
+  const loadHistory = visible || !loading || Boolean(conversationOpenRequest);
   useEffect(() => {
-    if (!defaultModelId) return;
+    if (!defaultModelId || !loadHistory) return;
     let active = true;
     const navigationRevision = navigationRevisionRef.current;
     const requestKey = `${view}\n${searchQuery}`;
@@ -546,7 +610,7 @@ export function ChatWorkspace({
         setNextCursor(next_cursor);
         // A Search link can target an archived, Project, or later-page conversation.
         // Its canonical selection must survive a list response that omits that row.
-        if (navigationRevision !== navigationRevisionRef.current
+        if (hasChatRoute() || navigationRevision !== navigationRevisionRef.current
           || (selectedIdRef.current !== null && externalConversationId.current === selectedIdRef.current)) return;
         const ordinaryItems = items.filter(({ project_id }) => !project_id);
         if (
@@ -556,14 +620,13 @@ export function ChatWorkspace({
           && selectedProjectIdRef.current === null
         ) {
           const conversation = await createConversation(defaultModelId);
-          if (!active) return;
-          if (navigationRevision !== navigationRevisionRef.current) {
+          if (!active || hasChatRoute() || navigationRevision !== navigationRevisionRef.current) {
             void discardEmptyConversation(conversation.id).catch(() => {});
             return;
           }
           setConversations([conversation, ...items]);
           setNextCursor(next_cursor);
-          selectConversation(conversation);
+          selectFromHistory(conversation);
           return;
         }
         if (!active) return;
@@ -574,11 +637,7 @@ export function ChatWorkspace({
           ?? ordinaryItems[0]
           ?? items[0]
           ?? null;
-        if (nextSelected) {
-          openConversation(nextSelected, { dismissNavigation: false });
-        } else {
-          selectConversation(null);
-        }
+        selectFromHistory(nextSelected);
       })
       .catch((reason: unknown) => {
         if (active) setError(actionError("Could not load conversation history", reason));
@@ -589,12 +648,12 @@ export function ChatWorkspace({
     return () => {
       active = false;
     };
-  }, [defaultModelId, searchQuery, view]);
+  }, [defaultModelId, loadHistory, searchQuery, view]);
 
-  const selected = openedConversations.find(({ id }) => id === selectedId)
+  const selected = restoringRoute ? null : openedConversations.find(({ id }) => id === selectedId)
     ?? conversations.find(({ id }) => id === selectedId)
     ?? null;
-  const selectedProject = projects.find(({ id }) => id === selectedProjectId) ?? null;
+  const selectedProject = restoringRoute ? null : projects.find(({ id }) => id === selectedProjectId) ?? null;
   const historyConversations = conversations.filter(({ last_message_at, project_id }) =>
     last_message_at !== null && (!project_id || Boolean(searchQuery)),
   );
@@ -615,7 +674,7 @@ export function ChatWorkspace({
     if (nextView === view) return;
     setLoading(true);
     setConversations([]);
-    selectConversation(null);
+    selectConversation(null, "replace");
     setNextCursor(null);
     setError("");
     setView(nextView);
@@ -633,26 +692,29 @@ export function ChatWorkspace({
     selectedProjectIdRef.current = project.id;
     setSelectedProjectId(project.id);
     setExpandedProjectId(project.id);
-    selectConversation(null);
+    selectConversation(null, "replace");
   }
 
-  function openConversation(conversation: Conversation, { dismissNavigation = true } = {}) {
+  function openConversation(conversation: Conversation, { dismissNavigation = true, mode = "push" }: {
+    dismissNavigation?: boolean; mode?: "push" | "replace" | "default";
+  } = {}) {
     if (dismissNavigation && navigationOpen) closeNavigation();
     const projectId = conversation.project_id ?? null;
     selectedProjectIdRef.current = projectId;
     setSelectedProjectId(projectId);
     setExpandedProjectId(projectId);
-    selectConversation(conversation);
+    selectConversation(conversation, mode);
   }
 
-  async function startConversation({ focusComposer = false, preserveNavigation = false } = {}) {
+  async function startConversation({ focusComposer = false, replace = false } = {}) {
     if (!defaultModelId) return;
-    const expectedNavigation = navigationRevisionRef.current;
+    const expectedNavigation = ++navigationRevisionRef.current;
+    setHandledRoute(routeRequest?.serial);
     setCreating(true);
     setError("");
     try {
       const conversation = await createConversation(defaultModelId);
-      if (preserveNavigation && navigationRevisionRef.current !== expectedNavigation) {
+      if (navigationRevisionRef.current !== expectedNavigation) {
         void discardEmptyConversation(conversation.id).catch(() => {});
         return;
       }
@@ -666,12 +728,13 @@ export function ChatWorkspace({
         setSearchQuery("");
         setView("active");
       }
-      selectConversation(conversation);
+      selectConversation(conversation, replace ? "replace" : "push");
       if (focusComposer) setComposerFocusId(conversation.id);
       closeNavigation();
     } catch (reason) {
-      if (!preserveNavigation || navigationRevisionRef.current === expectedNavigation) {
+      if (navigationRevisionRef.current === expectedNavigation) {
         setError(actionError("Could not open a new conversation", reason));
+        if (restoringRoute) onNavigate?.({ page: "chat", id: selectedIdRef.current ?? undefined }, "replace");
       }
     } finally {
       setCreating(false);
@@ -723,7 +786,7 @@ export function ChatWorkspace({
     if (selectedIdRef.current === previousId) {
       // The server replaced the empty draft. Do not read/discard its deleted ID.
       selectedIdRef.current = null;
-      openConversation(updated);
+      openConversation(updated, { mode: "replace" });
       setComposerFocusId(updated.id);
     }
   }
@@ -743,15 +806,15 @@ export function ChatWorkspace({
         // navigation must win if the create request is still in flight.
         selectedIdRef.current = null;
         clearProjectSelection();
-        selectConversation(null);
-        void startConversation({ focusComposer: true, preserveNavigation: true });
+        selectConversation(null, "replace");
+        void startConversation({ focusComposer: true, replace: true });
       } else if (selectedProjectIdRef.current) {
-        selectConversation(null);
+        selectConversation(null, "replace");
       } else {
         const nextOrdinary = remaining.find(({ project_id }) => !project_id) ?? null;
-        selectConversation(nextOrdinary);
+        selectConversation(nextOrdinary, "replace");
         if (!nextOrdinary && view === "active" && !searchQuery) {
-          void startConversation();
+          void startConversation({ replace: true });
         }
       }
     }
@@ -799,9 +862,9 @@ export function ChatWorkspace({
     const nextConversation = retained[0]
       ?? conversations.find(({ project_id }) => !project_id)
       ?? null;
-    selectConversation(nextConversation);
+    selectConversation(nextConversation, "replace");
     if (!nextConversation && view === "active" && !searchQuery) {
-      void startConversation();
+      void startConversation({ replace: true });
     }
   }
 
@@ -1284,7 +1347,7 @@ export function ChatWorkspace({
         {!catalogUnavailable ? renderedConversations.map((opened) => (
           <div
             className="conversation-thread-slot"
-            hidden={opened.id !== selectedId}
+            hidden={opened.id !== selected?.id}
             key={opened.id}
             onFocusCapture={(event) => {
               if (messageOpenRequest?.conversationId === opened.id
@@ -1293,9 +1356,9 @@ export function ChatWorkspace({
           >
             <ConversationThread
               conversation={opened}
-              isSelected={opened.id === selectedId}
-              focusComposer={composerFocusId === opened.id && opened.id === selectedId && !navigationOpen}
-              messageOpenRequest={visible && opened.id === selectedId && messageOpenRequest?.conversationId === opened.id
+              isSelected={opened.id === selected?.id}
+              focusComposer={composerFocusId === opened.id && opened.id === selected?.id && !navigationOpen}
+              messageOpenRequest={visible && opened.id === selected?.id && messageOpenRequest?.conversationId === opened.id
                 ? messageOpenRequest : undefined}
               onMessageNavigationFinished={() => setMessageOpenRequest((request) => request?.conversationId === opened.id ? undefined : request)}
               onComposerFocused={composerFocused}
@@ -1322,10 +1385,10 @@ export function ChatWorkspace({
             />
           </div>
         )) : null}
-        {!catalogUnavailable && !selectedProject && !selected && (loading || creating) ? (
+        {!catalogUnavailable && !selectedProject && !selected && (loading || creating || restoringRoute) ? (
           <AudreyLoader label="Opening conversation" showPortrait={false} />
         ) : null}
-        {!catalogUnavailable && selectedProjectId && !selectedProject && projectsLoading ? (
+        {!catalogUnavailable && !restoringRoute && selectedProjectId && !selectedProject && projectsLoading ? (
           <AudreyLoader label="Opening project" showPortrait={false} />
         ) : null}
       </section>

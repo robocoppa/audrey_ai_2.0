@@ -112,7 +112,7 @@ def create_file_spec(
         parameters["properties"]["format"]["enum"].append("zip")
         parameters["properties"]["workspace_revision"] = {
             "type": "integer", "minimum": 0, "maximum": 2**63 - 1,
-            "description": "ZIP only. Current revision returned by coding_workspace list or apply.",
+            "description": "ZIP only. Current revision returned by coding_workspace list or the latest edit.",
         }
         snapshot_help = (
             "To download the entire current Project workspace use exactly format=zip, filename ending in .zip "

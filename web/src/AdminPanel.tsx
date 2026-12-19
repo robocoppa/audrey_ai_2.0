@@ -545,7 +545,7 @@ export function AdminPanel({
             <span>Audrey administration</span>
             <h2 id="admin-panel-title">Access control</h2>
           </div>
-          <button type="button" onClick={onClose} disabled={busy} aria-label="Close administration">×</button>
+          <button type="button" data-panel-close onClick={onClose} disabled={busy} aria-label="Close administration">×</button>
         </div>
 
         {error ? <p className="settings-error admin-error" role="alert">{error}</p> : null}

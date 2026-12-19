@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -32,6 +33,8 @@ from audrey.identity import Principal
 from audrey.kb.storage_lifecycle import QuotaExceededError
 from audrey.processing_policy import ProcessingPolicy, current_processing_policy
 from audrey.routes import files as uploads
+
+logger = logging.getLogger(__name__)
 
 
 async def recover_agent_output_staging_for_startup(app: Any, *, batch_size: int = 100) -> int:
@@ -133,6 +136,10 @@ def agent_file_handler(*, user_id: str | None):
         guard()
         result = await create_agent_file(binding.app, binding.principal, binding.task, arguments, scope_guard=guard)
         guard()
+        if binding.task.get("coding_workspace") and result.get("error"):
+            # Only internal error categories, never arguments, source, paths or model text.
+            logger.info("Coding file creation failed task=%s stage=%s reason=%s",
+                        binding.task["id"], binding.task["current_step"], result["error"])
         if not result.get("error") and not any(item["file_id"] == result["file_id"] for item in binding.files):
             binding.files.append({key: result[key] for key in ("file_id", "filename", "download_url", "created_at")})
         return result
@@ -235,7 +242,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
         if record["coding_workspace"]:
             return {"error": "arguments_invalid", "detail": (
                 "For a ZIP use only format=zip, a .zip filename and the integer workspace_revision from "
-                "coding_workspace list or apply. Omit files and content. For other formats use the matching "
+                "coding_workspace list or the latest edit. Omit files and content. For other formats use the matching "
                 "filename and content, data, rows or sheets. Keep total input under 256 KiB."
             )}
         return {"error": "arguments_invalid", "detail": (

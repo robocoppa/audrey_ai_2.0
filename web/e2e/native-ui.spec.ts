@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
 
 const CONVERSATION_ID = "con_browser_test";
 
@@ -154,6 +154,8 @@ test("holds through multiple transient Access bootstrap rejections", async ({ pa
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.pathname === "/api/projects") return json(route, { items: [], next_cursor: null });
+    if (url.pathname === "/api/skills") return json(route, { enabled: true, status: "ready", items: browserSkills() });
     if (url.pathname === "/api/me") {
       identityReads += 1;
       sessionRequests.push(url.pathname);
@@ -191,10 +193,11 @@ test("holds through multiple transient Access bootstrap rejections", async ({ pa
     await route.abort("failed");
   });
 
-  await page.goto("./?__cf_access_message=logged_out&kept=yes#chat");
+  await page.goto(`/chat/${CONVERSATION_ID}?__cf_access_message=logged_out&kept=yes#chat`);
 
   const handoff = page.getByRole("status", { name: "Processing Cloudflare Authentication" });
-  await expect(handoff).toHaveText("Processing Cloudflare Authentication");
+  await expect(handoff.getByText("Processing Cloudflare Authentication", { exact: true })).toBeVisible();
+  await expect(handoff.getByText("Please wait...", { exact: true })).toBeVisible();
   await expect(page.locator(".topbar")).toHaveCount(0);
   await expect(page.getByText("A quieter place to think.")).toHaveCount(0);
 
@@ -209,6 +212,7 @@ test("holds through multiple transient Access bootstrap rejections", async ({ pa
   await expect(page.getByText("A quieter place to think.")).toHaveCount(0);
   await expect(page.getByText("Not connected")).toHaveCount(0);
   const recoveredUrl = new URL(page.url());
+  expect(recoveredUrl.pathname).toBe(`/chat/${CONVERSATION_ID}`);
   expect(recoveredUrl.searchParams.get("kept")).toBe("yes");
   expect(recoveredUrl.searchParams.has("__cf_access_message")).toBe(false);
   expect(recoveredUrl.hash).toBe("#chat");
@@ -728,6 +732,169 @@ test("restores a saved conversation on hard refresh without showing a landing pa
   releaseReloadMessages();
   await expect(page.getByRole("heading", { name: "Hard refresh history" })).toBeVisible();
   await expect(page.getByText("Canonical mode answer.")).toBeVisible();
+});
+
+test.describe("workspace URLs", () => {
+  const date = "2026-12-17T12:00:00Z";
+  const project = { id: "proj_station", name: "Station", instructions: "", created_at: date, updated_at: date };
+  const first = browserConversation("First chat");
+  const linked = { ...browserConversation("Station notes"), id: "con_station", project_id: project.id };
+  const agents = ["Main engine", "Level design"].map((objective, index) => ({
+    id: `agt_${index}`, objective, revision: 1, status: "completed", attempts: 1,
+    created_at: date, updated_at: date, steps: [], result: `${objective} complete`, error: "",
+  }));
+  const watches = ["Releases", "Patch notes"].map((title, index) => ({
+    id: `watch_${index}`, title, url: "https://example.com/", criterion: "New updates",
+    schedule: { kind: "daily", time: "09:00", timezone: "UTC" }, enabled: false,
+    revision: 1, next_run_at: null, active_run_id: null, latest_run: null, created_at: date, updated_at: date,
+  }));
+
+  test.beforeEach(async ({ context }) => {
+    // New tabs must receive the same account data from their first request.
+    await mockAudreyApi(context);
+    const limits = { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 };
+    await context.route("**/api/**", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/activity/unread") return json(route, { unread_count: 0 });
+      if (path === "/api/conversations") return json(route, { items: [first, linked], next_cursor: null });
+      if (path === `/api/conversations/${first.id}`) return json(route, first);
+      if (path === `/api/conversations/${linked.id}`) return json(route, linked);
+      if (path === `/api/conversations/${linked.id}/messages`) return json(route, { items: [], next_cursor: null });
+      if (path === "/api/files") return json(route, browserFileListing([]));
+      if (path === "/api/projects") return json(route, { items: [project], next_cursor: null, limits });
+      if (path === `/api/projects/${project.id}`) return json(route, project);
+      if (path === `/api/projects/${project.id}/conversations`) return json(route, { items: [linked], next_cursor: null });
+      if (path === `/api/projects/${project.id}/files`) return json(route, { items: [], limits });
+      if (path === `/api/projects/${project.id}/knowledge/text`) return json(route, { text: "", revision: "0".repeat(64), max_text_chars: 8000 });
+      if (path === "/api/agents") return json(route, { items: agents });
+      if (path.endsWith("/events")) return json(route, { items: [], has_more: false, truncated: false });
+      if (path === "/api/watches") return json(route, { items: watches });
+      if (path.endsWith("/runs")) return json(route, { items: [] });
+      const detail = agents.find(({ id }) => path === `/api/agents/${id}`) ?? watches.find(({ id }) => path === `/api/watches/${id}`);
+      return detail ? json(route, detail) : route.fallback();
+    });
+  });
+
+  async function expectWorkspace(page: Page, path: string, heading: string) {
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+  }
+
+  test("Ctrl-click opens the selected project in another tab and leaves the current chat intact", async ({ page, context }) => {
+    await page.goto(`/projects/${project.id}`);
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    const navigation = page.getByRole("navigation", { name: "Workspaces" });
+    await navigation.getByRole("link", { name: "Chat" }).click();
+    await expectWorkspace(page, `/chat/${first.id}`, first.title);
+    const chat = page.getByRole("textbox", { name: "Ask Audrey" });
+    await chat.fill("Keep this draft in the original tab");
+    const projects = navigation.getByRole("link", { name: "Projects" });
+    await expect(projects).toHaveAttribute("href", `/projects/${project.id}`);
+    const newTab = context.waitForEvent("page");
+    await projects.click({ modifiers: ["ControlOrMeta"] });
+    const other = await newTab;
+    await expectWorkspace(other, `/projects/${project.id}`, project.name);
+    await other.close();
+    await expectWorkspace(page, `/chat/${first.id}`, first.title);
+    await expect(chat).toHaveValue("Keep this draft in the original tab");
+  });
+
+  test("opens an exact linked conversation from a bookmarked project and restores both after reload", async ({ page }) => {
+    await page.goto(`/projects/${project.id}`);
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    await page.getByRole("button", { name: /^Station notes/u }).click();
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+    await page.reload();
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+    await page.getByRole("button", { name: /^First chat/u }).click();
+    await expectWorkspace(page, `/chat/${first.id}`, first.title);
+    await page.goBack();
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+    await page.goBack();
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    await page.goForward();
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+  });
+
+  test("keeps unsent chat and agent drafts across browser history without putting them in history state", async ({ page }) => {
+    await page.goto(`/chat/${linked.id}`);
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+    const chat = page.getByRole("textbox", { name: "Ask Audrey" });
+    const objective = page.getByRole("textbox", { name: "Task objective" });
+    const navigation = page.getByRole("navigation", { name: "Workspaces" });
+    const agentsLink = navigation.getByRole("link", { name: "Agents" });
+    const chatLink = navigation.getByRole("link", { name: "Chat" });
+    await chat.fill("Unsent chat draft");
+    await expect(agentsLink).toHaveAttribute("href", "/agents");
+    await agentsLink.click();
+    await expectWorkspace(page, "/agents/agt_0", agents[0].objective);
+    await page.getByRole("button", { name: "New agent" }).click();
+    await expectWorkspace(page, "/agents/new", "New agent");
+    await objective.fill("Unsent task draft");
+    await expect(chatLink).toHaveAttribute("href", `/chat/${linked.id}`);
+    await chatLink.click();
+    await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
+    await expect(chat).toHaveValue("Unsent chat draft");
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain("Unsent");
+    await page.goBack();
+    await expectWorkspace(page, "/agents/new", "New agent");
+    await expect(objective).toHaveValue("Unsent task draft");
+    expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain("Unsent");
+    await page.goForward();
+    await expect(chat).toHaveValue("Unsent chat draft");
+  });
+
+  test("restores exact agents and watches across tab changes, reload and browser history", async ({ page }) => {
+    await page.goto("/agents/agt_1");
+    await expectWorkspace(page, "/agents/agt_1", agents[1].objective);
+    await page.getByRole("button", { name: "Watches" }).click();
+    await expectWorkspace(page, "/watches/watch_0", watches[0].title);
+    await page.getByRole("button", { name: "Open watch: Patch notes" }).click();
+    await expectWorkspace(page, "/watches/watch_1", watches[1].title);
+    await page.reload();
+    await expectWorkspace(page, "/watches/watch_1", watches[1].title);
+    await page.goBack();
+    await expectWorkspace(page, "/watches/watch_0", watches[0].title);
+    await page.goBack();
+    await expectWorkspace(page, "/agents/agt_1", agents[1].objective);
+    await page.goForward();
+    await expectWorkspace(page, "/watches/watch_0", watches[0].title);
+  });
+
+  test("a missing mobile agent bookmark offers recovery without opening a different result", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/agents/removed");
+    await expect(page).toHaveURL("/agents");
+    await expect(page.getByRole("alert")).toHaveText("This agent is unavailable.");
+    await expect(page.getByRole("heading", { name: "Result" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Agent controls" }).click();
+    await page.getByRole("button", { name: "Open agent: Level design" }).click();
+    await expectWorkspace(page, "/agents/agt_1", agents[1].objective);
+    await expect(page.getByText(agents[1].result)).toBeVisible();
+  });
+
+  test("restores Files and Settings without losing the workspace underneath", async ({ page }) => {
+    await page.goto(`/projects/${project.id}`);
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    await openFilesFromTopbar(page);
+    const files = page.getByRole("dialog", { name: "Your files" });
+    await expect(page).toHaveURL("/files");
+    await expect(files).toBeVisible();
+    await page.goBack();
+    await expect(files).toBeHidden();
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    await page.goForward();
+    await expect(files).toBeVisible();
+    await page.getByRole("button", { name: "Close files" }).click();
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+    await page.getByRole("button", { name: "Open account settings" }).click();
+    await expect(page).toHaveURL("/settings");
+    await page.reload();
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await expectWorkspace(page, `/projects/${project.id}`, project.name);
+  });
 });
 
 test("runs a native turn with typed stage, tool, and source activity", async ({ page }) => {
@@ -2451,6 +2618,8 @@ test("sets and retains the current user's profile name", async ({ page }) => {
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.pathname === "/api/projects") return json(route, { items: [], next_cursor: null });
+    if (url.pathname === "/api/skills") return json(route, { enabled: true, status: "ready", items: browserSkills() });
     if (url.pathname === "/api/me" && request.method() === "PATCH") {
       const payload = request.postDataJSON() as { display_name: string };
       profilePatches.push(payload);
@@ -2488,11 +2657,16 @@ test("sets and retains the current user's profile name", async ({ page }) => {
   await page.getByRole("textbox", { name: "Profile name" }).fill("Alice Builder");
   await page.getByRole("button", { name: "Save profile" }).click();
 
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await expect(profileButton).toBeFocused();
   await expect(profileButton).toHaveText("Alice");
-  await expect(page.getByRole("complementary", { name: "Conversations" })).not.toContainText("Alice Builder");
+  await expect(page.getByRole("complementary", { name: "Conversations" })).not.toContainText("Alice Builder", { useInnerText: true });
   expect(profilePatches).toEqual([{ display_name: "Alice Builder" }]);
 
+  await profileButton.click();
+  await expect(page).toHaveURL("/settings");
   await page.reload();
+  await page.getByRole("button", { name: "Close settings" }).click();
   await expect(page.getByRole("button", { name: "Open account settings" })).toHaveText("Alice");
   await expect(page.getByRole("heading", { name: "Profile conversation" })).toBeVisible();
   const accessibility = await new AxeBuilder({ page }).analyze();
@@ -2506,6 +2680,8 @@ test("saves and reloads native Audrey preferences", async ({ page }) => {
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.pathname === "/api/projects") return json(route, { items: [], next_cursor: null });
+    if (url.pathname === "/api/skills") return json(route, { enabled: true, status: "ready", items: browserSkills() });
     if (url.pathname === "/api/me/preferences" && request.method() === "PUT") {
       const payload = request.postDataJSON() as Record<string, unknown>;
       updates.push(payload);
@@ -2560,7 +2736,7 @@ test("saves and reloads native Audrey preferences", async ({ page }) => {
   });
 
   await page.reload();
-  await page.getByRole("button", { name: "Open account settings" }).click();
+  await expect(page).toHaveURL("/settings");
   const reloaded = page.getByRole("dialog", { name: "Settings" });
   await expect(reloaded.getByRole("textbox", { name: "Timezone" })).toHaveValue(
     "America/Denver",
@@ -4485,7 +4661,9 @@ test("matches the Project conversation action to New agent on desktop and mobile
   });
   await page.route("**/api/agents?**", (route) => json(route, { items: [] }));
   await page.goto("./");
-  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  const projectsLink = page.getByRole("navigation", { name: "Workspaces" }).getByRole("link", { name: "Projects" });
+  await expect(projectsLink).toHaveAttribute("href", "/projects");
+  await projectsLink.click();
   await page.getByRole("button", { name: project.name, exact: true }).click();
   await page.getByRole("tab", { name: "Agents" }).click();
   const typography = (element: Element) => {
@@ -4796,7 +4974,7 @@ test("surfaces an expired session during a run", async ({ page }) => {
 });
 
 async function mockAudreyApi(
-  page: Page,
+  page: Page | BrowserContext,
   agentHandler?: (route: Route) => Promise<void> | void,
   messages: ReadonlyArray<Record<string, unknown>> = [],
   preferences = browserPreferences(),

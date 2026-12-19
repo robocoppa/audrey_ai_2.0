@@ -285,6 +285,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
           <h2 id="file-manager-title">Your files</h2>
           <button
             className="file-manager-close"
+            data-panel-close
             type="button"
             onClick={onClose}
             disabled={uploading || fetchingUrl || deletingId !== null}

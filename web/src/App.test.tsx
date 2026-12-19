@@ -129,6 +129,82 @@ describe("App", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  it.each(["/admin", "/projects/bad%2Fid", "/chat/a/b", "/other"])("keeps unavailable routes out of active workspaces for a user at %s", async (path) => {
+    workspaceMock.enabled = true;
+    const api = mockCapabilitySession("degraded");
+    window.history.replaceState(null, "", path);
+    render(<App />);
+    await screen.findByText("Workspace ready", {}, { timeout: 5000 });
+    expect(window.location.pathname).toBe("/chat");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(api.mock.calls.some(([url]) => url.startsWith("/api/admin/") || url.startsWith("/api/projects/"))).toBe(false);
+  });
+
+  it("closes bookmarked Files to Chat without going back to an external site", async () => {
+    workspaceMock.enabled = true;
+    vi.stubGlobal("innerWidth", 1440);
+    mockCapabilitySession("degraded");
+    window.history.replaceState(null, "", "/files");
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close files" }));
+    expect(window.location.pathname).toBe("/chat");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add files to My Files" })).toHaveFocus();
+  });
+
+  it("keeps Settings open when a Project chat finishes creating and restores focus on Back", async () => {
+    workspaceMock.enabled = true;
+    vi.stubGlobal("innerWidth", 1440);
+    const base = mockCapabilitySession("degraded").getMockImplementation()!;
+    const path = `/projects/${BRIDGE_PROJECT.id}`;
+    window.history.replaceState(null, "", path);
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetchMock = vi.fn((url: string, request?: RequestInit) => {
+      if (url === `/api${path}`) return Promise.resolve(Response.json(BRIDGE_PROJECT));
+      if (url === `/api${path}/conversations` && request?.method === "POST") return pending;
+      return base(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation in project" }));
+    expect(fetchMock).toHaveBeenCalledWith(`/api${path}/conversations`, expect.objectContaining({ method: "POST" }));
+    const trigger = screen.getByRole("button", { name: "Open account settings" });
+    const header = trigger.closest("header");
+    const main = screen.getByRole("main");
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(header).toHaveAttribute("inert");
+    expect(main).toHaveAttribute("inert");
+    await act(async () => finish(Response.json({ id: "con_delayed", project_id: BRIDGE_PROJECT.id, title: "Delayed" })));
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/conversations/con_delayed")).toBe(false);
+    expect(dialog).toBeVisible();
+    expect(window.location.pathname).toBe("/settings");
+    act(() => window.history.back());
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(window.location.pathname).toBe(path);
+    expect(header).not.toHaveAttribute("inert");
+    expect(main).not.toHaveAttribute("inert");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("cancels an unfinished Project link when the browser navigates away", async () => {
+    workspaceMock.enabled = workspaceMock.projectBridge = true;
+    const base = mockCapabilitySession("degraded").getMockImplementation()!;
+    let answer!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { answer = resolve; });
+    vi.stubGlobal("fetch", vi.fn((path: string) => path === `/api/agents/${BRIDGE_AGENT.id}` ? pending : base(path)));
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open saved Project agent" }));
+    act(() => {
+      window.history.replaceState(null, "", "/projects");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await act(async () => answer(Response.json(BRIDGE_AGENT)));
+    expect(window.location.pathname).toBe("/projects");
+    expect(screen.getByRole("region", { name: "Selected project" })).toBeVisible();
+  });
+
   it.each(["note", "file-backed note"])("re-reads the canonical Project and %s before an explicit agent prefill without writes", async (kind) => {
     workspaceMock.enabled = workspaceMock.projectBridge = true;
     const base = mockCapabilitySession("degraded").getMockImplementation()!;
@@ -161,8 +237,8 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Research saved Project entry" }));
     expect(await screen.findByText("This entry changed or is unavailable for an agent task. Refresh and review it before trying again.")).toBeVisible();
     const navigation = within(screen.getByRole("navigation", { name: "Workspaces" }));
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    expect(navigation.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(screen.queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("");
@@ -177,10 +253,10 @@ describe("App", () => {
         ? Promise.resolve(new Response(JSON.stringify(BRIDGE_PROJECT), { headers: { "Content-Type": "application/json" } })) : base(path)));
     render(<App />); fireEvent.click(await screen.findByRole("button", { name: "Research saved Project entry" }));
     const navigation = within(screen.getByRole("navigation", { name: "Workspaces" }));
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" })); fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" })); fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     await act(async () => finish(new Response(JSON.stringify(BRIDGE_KNOWLEDGE), { headers: { "Content-Type": "application/json" } })));
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    expect(navigation.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(screen.queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("");
@@ -197,12 +273,12 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Prefill Project agent" }, { timeout: 5000 }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(BRIDGE_PROJECT.id));
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Preserved Project draft" } });
-    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Open saved Project agent" }));
     expect(await screen.findByRole("heading", { name: BRIDGE_AGENT.title })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: `Open Project: ${BRIDGE_PROJECT.name}` }));
     expect(await screen.findByRole("heading", { name: BRIDGE_PROJECT.name })).toBeVisible();
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Preserved Project draft");
     expect(fetchMock.mock.calls.some(([, options]) => (options as RequestInit | undefined)?.method === "POST")).toBe(false);
@@ -214,10 +290,10 @@ describe("App", () => {
     const base = mockCapabilitySession("degraded").getMockImplementation()!;
     vi.stubGlobal("fetch", vi.fn((path: string) => path === `/api/projects/${BRIDGE_PROJECT.id}` ? new Promise<Response>((done) => { resolve = done; }) : base(path)));
     render(<App />); fireEvent.click(await screen.findByRole("button", { name: "Prefill Project agent" }));
-    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("button", { name: "Agents" })); fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("link", { name: "Agents" })); fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     await act(async () => resolve(new Response(JSON.stringify(BRIDGE_PROJECT), { headers: { "Content-Type": "application/json" } })));
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    expect(navigation.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(screen.queryByRole("combobox", { name: "Project" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue("");
@@ -234,13 +310,13 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Prefill Project watch" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(BRIDGE_PROJECT.id));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Preserved watch draft" } });
-    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Open saved Project watch" }));
     expect(await screen.findByRole("heading", { name: BRIDGE_WATCH.title })).toBeVisible();
     expect(screen.getByText("No saved checks yet. Run now to establish a baseline, or wait for the first scheduled check.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
     expect(await screen.findByRole("heading", { name: BRIDGE_PROJECT.name })).toBeVisible();
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     fireEvent.click(screen.getByRole("button", { name: "Resume draft" }));
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Preserved watch draft");
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(BRIDGE_PROJECT.id);
@@ -253,10 +329,10 @@ describe("App", () => {
     const base = mockCapabilitySession("degraded").getMockImplementation()!;
     vi.stubGlobal("fetch", vi.fn((path: string) => path === `/api/projects/${BRIDGE_PROJECT.id}` ? new Promise<Response>((done) => { resolve = done; }) : base(path)));
     render(<App />); fireEvent.click(await screen.findByRole("button", { name: "Prefill Project watch" }));
-    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("button", { name: "Agents" })); fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    const navigation = within(screen.getByRole("navigation", { name: "Workspaces" })); fireEvent.click(navigation.getByRole("link", { name: "Agents" })); fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     await act(async () => resolve(new Response(JSON.stringify(BRIDGE_PROJECT), { headers: { "Content-Type": "application/json" } })));
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    expect(navigation.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(within(screen.getByRole("navigation", { name: "Agent sections" })).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("form", { name: "Create watch" })).not.toBeInTheDocument();
   });
@@ -277,18 +353,18 @@ describe("App", () => {
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(privateProject.id);
     expect(screen.queryByRole("textbox", { name: "Public page URL" })).not.toBeInTheDocument();
     const navigation = within(screen.getByRole("navigation", { name: "Workspaces" }));
-    fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Open saved Project watch" }));
     expect(await screen.findByRole("heading", { name: privateWatch.title })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
     expect(await screen.findByRole("heading", { name: privateProject.name })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Agents" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Watches" })).toBeVisible();
-    fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Prefill Project agent" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(privateProject.id));
     expect(screen.getByText("Local models and tools. Web access is unavailable.")).toBeVisible();
-    expect(navigation.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+    expect(navigation.getByRole("link", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });
 
@@ -306,7 +382,7 @@ describe("App", () => {
     }));
     render(<App />); fireEvent.click(await screen.findByRole("button", { name: "Open saved Project watch" }));
     const navigation = within(screen.getByRole("navigation", { name: "Workspaces" }));
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(signal?.aborted).toBe(true);
     await act(async () => resolve(new Response(JSON.stringify(BRIDGE_WATCH), { headers: { "Content-Type": "application/json" } })));
     expect(within(screen.getByRole("navigation", { name: "Agent sections" })).getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
@@ -323,7 +399,7 @@ describe("App", () => {
     }); vi.stubGlobal("fetch", fetchMock); render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Open saved Project watch" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("no longer available in this Project");
-    expect(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    expect(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
   });
 
   it.each(["message", "file", "pdf", "video", "agent", "knowledge"] as const)("follows a Search %s into its existing workspace after revalidating the source", async (variant) => {
@@ -372,6 +448,9 @@ describe("App", () => {
     if (kind === "message") expect(await screen.findByText("Opened conversation saved-chat at saved-message")).toBeVisible();
     if (kind === "knowledge") expect(await screen.findByRole("heading", { name: BRIDGE_PROJECT.name })).toBeVisible();
     if (kind === "agent") expect(await screen.findByRole("heading", { name: BRIDGE_AGENT.title })).toBeVisible();
+    const expectedPath = kind === "message" ? "/chat/saved-chat" : kind === "agent" ? `/agents/${BRIDGE_AGENT.id}`
+      : kind === "knowledge" ? `/projects/${BRIDGE_PROJECT.id}` : "/files";
+    await waitFor(() => expect(window.location.pathname).toBe(expectedPath));
     if (variant === "file") {
       expect(await screen.findByRole("heading", { name: file.filename })).toBeVisible();
       expect(screen.getByRole("button", { name: "Transcript" })).toHaveAttribute("aria-pressed", "true");
@@ -394,6 +473,7 @@ describe("App", () => {
       expect(player.currentTime).toBe(12.25);
       expect(player.paused).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: "Close files" }));
+      await waitFor(() => expect(window.location.pathname).toBe("/chat"));
     }
     const sourceRequests = fetchMock.mock.calls.filter(([path]) => path.startsWith("/api/search/source?"));
     expect(sourceRequests).toHaveLength(pdf ? 1 : 2);
@@ -412,17 +492,22 @@ describe("App", () => {
     const workspaceNavigation = screen.getByRole("navigation", { name: "Workspaces" });
     expect(document.querySelector(".topbar")).toContainElement(workspaceNavigation);
     const navigation = within(workspaceNavigation);
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(screen.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
+    expect(window.location.pathname).toBe("/agents");
     expect(screen.queryByRole("textbox", { name: "Task objective" })).not.toBeInTheDocument();
     expect(chat).not.toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep this Agent draft" } });
-    fireEvent.click(navigation.getByRole("button", { name: "Chat" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Chat" }));
     expect(screen.getByText("Workspace ready")).toBe(chat);
     expect(chat).toBeVisible();
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this Agent draft");
+    expect(window.location.pathname).toBe("/agents/new");
+    const length = window.history.length;
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
+    expect(window.history.length).toBe(length);
   });
 
   it("opens a Search sidebar beside Chat and reads the matching source inside it", async () => {
@@ -461,7 +546,7 @@ describe("App", () => {
     fireEvent.click(launcher);
     const panel = screen.getByRole("complementary", { name: "Search" });
     expect(chat).toBeVisible();
-    expect(navigation.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    expect(navigation.getByRole("link", { name: "Chat" })).toHaveAttribute("aria-current", "page");
     expect(launcher).toHaveAttribute("aria-expanded", "true");
     expect(launcher).toBeVisible();
     expect(panel).toHaveAttribute("id", launcher.getAttribute("aria-controls"));
@@ -491,7 +576,7 @@ describe("App", () => {
     render(<App />);
     await screen.findByText("Workspace ready", {}, { timeout: 5000 });
     const navigation = within(screen.getByRole("navigation", { name: "Workspaces" }));
-    fireEvent.click(navigation.getByRole("button", { name: "Agents" }));
+    fireEvent.click(navigation.getByRole("link", { name: "Agents" }));
     fireEvent.click(screen.getByRole("button", { name: "New agent" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Task objective" }), { target: { value: "Keep this agent draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Open Search" }));
@@ -503,7 +588,7 @@ describe("App", () => {
       method: "POST", body: JSON.stringify({ q: "trees in Minecraft", kind: "all", archived: "all" }),
     })));
     expect(screen.getByRole("searchbox", { name: "Search your content" })).toHaveValue("  trees in Minecraft  ");
-    expect(navigation.getByRole("button", { name: "Agents" })).toHaveAttribute("aria-current", "page");
+    expect(navigation.getByRole("link", { name: "Agents" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this agent draft");
     fireEvent.click(within(panel).getByRole("button", { name: "Collapse Search" }));
     expect(screen.getByRole("textbox", { name: "Task objective" })).toHaveValue("Keep this agent draft");
@@ -552,12 +637,12 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Audrey model" }, { timeout: 5000 }));
     expect(screen.getByRole("dialog", { name: "Choose an Audrey model" })).toBeVisible();
     // click alone deliberately omits pointerdown/focus: visibility must close the body portal.
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Agents" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "Agents" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Choose an Audrey model" })).not.toBeInTheDocument());
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     document.dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(false);
-    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("button", { name: "Chat" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Workspaces" })).getByRole("link", { name: "Chat" }));
     expect(screen.getByRole("button", { name: "Audrey model" })).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "Choose an Audrey model" })).not.toBeInTheDocument();
   });
@@ -738,13 +823,14 @@ describe("App", () => {
     expect(trigger).toHaveFocus();
 
     fireEvent.click(trigger);
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Agents" }));
+    fireEvent.pointerDown(screen.getByRole("link", { name: "Agents" }));
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("dialog", { name: "Your files" })).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("button", { name: "Close files" }));
+    await waitFor(() => expect(window.location.pathname).toBe("/chat"));
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
 
@@ -779,6 +865,13 @@ describe("App", () => {
     expect(within(dialog).getByText(/^beta\.bin: skipped/u)).toBeVisible();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(picker.value).toBe("");
+    expect(window.history.state).toEqual({ audreyReturnTo: "/chat" });
+    act(() => window.history.back());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    act(() => window.history.forward());
+    const reopened = await screen.findByRole("dialog", { name: "Your files" });
+    await within(reopened).findByRole("button", { name: "Add files" });
+    expect(within(reopened).queryByText(/alpha\.bin|beta\.bin/u)).not.toBeInTheDocument();
   });
 
   it.each(["user", "admin"] as const)(
@@ -853,6 +946,7 @@ describe("App", () => {
       const files = await screen.findByRole("dialog", { name: "Your files" });
       expect(topbar).not.toContainElement(files);
       fireEvent.click(screen.getByRole("button", { name: "Close files" }));
+      await waitFor(() => expect(window.location.pathname).toMatch(/^\/chat\//u));
       expect(toggle).toHaveFocus();
 
       if (role === "admin") {
@@ -860,8 +954,10 @@ describe("App", () => {
         fireEvent.click(actions.getByRole("button", { name: "Admin Panel" }));
         expect(toggle).toHaveAttribute("aria-expanded", "false");
         const administration = await screen.findByRole("dialog", { name: "Access control" });
+        expect(window.location.pathname).toBe("/admin");
         expect(topbar).not.toContainElement(administration);
         fireEvent.click(screen.getByRole("button", { name: "Close administration" }));
+        await waitFor(() => expect(window.location.pathname).toMatch(/^\/chat\//u));
         expect(toggle).toHaveFocus();
       }
     },
@@ -1391,6 +1487,14 @@ describe("App", () => {
     const secret = await screen.findByRole("textbox", { name: "New personal token" });
     expect(secret).toHaveValue("aud_pat_created.one-time-secret");
     expect(screen.getByRole("button", { name: "Close settings" })).toBeDisabled();
+    act(() => {
+      window.history.replaceState(null, "", "/chat");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(window.location.pathname).toBe("/settings");
+    expect(secret).toBeVisible();
+    expect(document.querySelector(".topbar")).toHaveAttribute("inert");
+    expect(document.querySelector(".native-main")).toHaveAttribute("inert");
     const create = fetchMock.mock.calls.find(
       ([path, request]) => path === "/api/tokens" && request?.method === "POST",
     ) as [string, RequestInit] | undefined;

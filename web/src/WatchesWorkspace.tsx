@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ApiError, actOnWatch, createWatch, deleteWatch, getWatch, getWatchRun,
   listWatchRuns, listWatches, updateWatch,
@@ -10,6 +10,8 @@ import { WatchPageSnapshot } from "./WatchPageSnapshot";
 import { SidebarCreateButton } from "./SidebarCreateButton";
 import { SidebarHeader, SidebarHeading } from "./SidebarHeader";
 import { SidebarItemButton } from "./SidebarItemButton";
+import { useCatalogSelection } from "./useCatalogSelection";
+import type { NavigateWorkspace, WorkspaceRouteRequest } from "./workspaceRoutes";
 import "./WatchesWorkspace.css";
 
 function messageOf(reason: unknown) { return reason instanceof Error ? reason.message : "The request could not be completed."; }
@@ -61,8 +63,10 @@ function scheduleLabel(watch: Pick<PublicWatch, "schedule">) {
   return `${cadence} · ${schedule.timezone}`;
 }
 
-export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigationOpenChange, openRequest, composerProjectRequest, externalWatchRequest, onOpenProject, sidebarTabs, historyRequest }: {
+export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigationOpenChange, openRequest, composerProjectRequest, externalWatchRequest, onOpenProject, sidebarTabs, historyRequest, routeRequest, onNavigate }: {
   visible: boolean;
+  routeRequest?: WorkspaceRouteRequest;
+  onNavigate?: NavigateWorkspace;
   timezone?: string;
   navigationOpen?: boolean;
   onNavigationOpenChange?: (open: boolean) => void;
@@ -74,7 +78,6 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
   historyRequest?: number;
 }) {
   const [watches, setWatches] = useState<PublicWatch[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<WatchRun[]>([]);
   const [run, setRun] = useState<WatchRun | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
@@ -103,11 +106,33 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
   const openedComposerRequest = useRef<number | null>(null);
   const openedExternalRequest = useRef<number | null>(null);
   const openedHistoryRequest = useRef(historyRequest);
-  const historyNavigationRequests = useRef([openRequest?.serial, composerProjectRequest?.serial, externalWatchRequest?.serial]);
+  const historyNavigationRequests = useRef({ visible, requests: [openRequest?.serial, composerProjectRequest?.serial, externalWatchRequest?.serial] });
   const externalRead = useRef<AbortController | null>(null);
   const formActive = Boolean(editing && formVisible);
+  const { selectedId, unavailable, restoring, serial, reconcile, select, remove, invalidate } = useCatalogSelection(
+    "watches", visible && !formActive, routeRequest, onNavigate,
+  );
+  if (restoring) {
+    const id = routeRequest?.id;
+    if (id === "new") {
+      if (editing !== "new") {
+        setFormKey((value) => value + 1); setFormProjectRequest(undefined);
+        setEditing("new"); setConflict(undefined);
+      }
+      setFormVisible(true);
+    } else {
+      if (id && id !== selectedId) { setRunId(null); setRun(null); setRuns([]); }
+      if (!editing || editing === "new" || editing.id !== id) setFormVisible(false);
+    }
+    setError(""); setNotice("");
+  }
+  useLayoutEffect(() => {
+    generation.current += 1;
+    externalRead.current?.abort();
+  }, [serial, visible]);
   const hasScheduled = watches.some((watch) => watch.enabled || watch.active_run_id);
   const selected = watches.find((watch) => watch.id === selectedId);
+  const detailId = selected?.id;
   const projectFiles = selected?.source_kind === "project_files";
   const sidebarOpen = visible && compact && (navigationOpen ?? drawerOpen);
   const setDrawerOpen = useCallback((open: boolean) => {
@@ -143,7 +168,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         if (controller.signal.aborted || started !== generation.current || busyRef.current) return;
         const items = catalog.items.filter((watch) => !deleted.current.has(watch.id));
         setWatches((current) => items.reduce(mergeWatch, current.filter((watch) => items.some((item) => item.id === watch.id))));
-        setSelectedId((current) => current && items.some((watch) => watch.id === current) ? current : items[0]?.id ?? null);
+        reconcile(items);
       } catch (reason) {
         if (!controller.signal.aborted) setError(`Could not refresh watches. ${messageOf(reason)}`);
       } finally {
@@ -162,7 +187,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [visible, hasScheduled, token]);
+  }, [visible, hasScheduled, token, serial, reconcile]);
 
   const activeRunId = selected?.active_run_id;
   const latestRunId = selected?.latest_run?.id;
@@ -175,14 +200,14 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
   const selectedRun = fetchedRun && (!listedRun || fetchedRun.updated_at >= listedRun.updated_at) ? fetchedRun : listedRun;
   const selectedRunError = runError?.watchId === selectedId && runError.runId === runId ? runError.message : null;
   useEffect(() => {
-    if (!visible || !selectedId || formActive) return;
+    if (!visible || !detailId || formActive) return;
     const controller = new AbortController();
     let inFlight = false;
     async function refreshHistory() {
       if (inFlight || controller.signal.aborted || document.visibilityState === "hidden") return;
       inFlight = true;
       try {
-        const result = await listWatchRuns(selectedId!, controller.signal);
+        const result = await listWatchRuns(detailId!, controller.signal);
         if (!controller.signal.aborted) {
           setRuns(result.items);
           setRunId((current) => current ?? result.items[0]?.id ?? null);
@@ -193,11 +218,11 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
     void refreshHistory();
     const timer = activeRunId ? window.setInterval(() => void refreshHistory(), 3000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [visible, selectedId, selectedRevision, activeRunId, latestRunId, token, formActive]);
+  }, [visible, detailId, selectedRevision, activeRunId, latestRunId, token, formActive]);
 
   useEffect(() => {
-    if (!visible || !selectedId || !runId || formActive) return;
-    const watchId = selectedId;
+    if (!visible || !detailId || !runId || formActive) return;
+    const watchId = detailId;
     const checkId = runId;
     const controller = new AbortController();
     let inFlight = false;
@@ -217,7 +242,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
     void refreshRun();
     const timer = activeRunId === runId ? window.setInterval(() => void refreshRun(), 3000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [visible, selectedId, runId, activeRunId, selectedRevision, token, formActive]);
+  }, [visible, detailId, runId, activeRunId, selectedRevision, token, formActive]);
 
   const closeSidebar = useCallback(() => {
     setDrawerOpen(false);
@@ -262,19 +287,21 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
   }
 
   useEffect(() => {
-    const previousRequests = historyNavigationRequests.current;
+    const previous = historyNavigationRequests.current;
     const currentRequests = [openRequest?.serial, composerProjectRequest?.serial, externalWatchRequest?.serial];
-    historyNavigationRequests.current = currentRequests;
+    historyNavigationRequests.current = { visible, requests: currentRequests };
     if (!visible || historyRequest === undefined || openedHistoryRequest.current === historyRequest) return;
     openedHistoryRequest.current = historyRequest;
     // An explicit Project or saved-watch request takes precedence over a tab
     // history request delivered in the same render. Initial historyRequest is
     // already marked seen, so mounting cannot dismiss a requested composer.
-    if (currentRequests.some((serial, index) => serial !== undefined && serial !== previousRequests[index])) return;
+    if (currentRequests.some((serial, index) => serial !== undefined && serial !== previous.requests[index])) return;
     const controller = new AbortController();
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       externalRead.current?.abort(); generation.current += 1;
+      // Switching sections already pushed a history entry in AgentsWorkspace.
+      if (previous.visible && formActive) onNavigate?.({ page: "watches", id: selectedId ?? undefined });
       setFormVisible(false); setError(""); setNotice("");
       window.requestAnimationFrame(() => {
         if (detail.current) detail.current.scrollTop = 0;
@@ -282,7 +309,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       });
     });
     return () => controller.abort();
-  }, [visible, historyRequest, openRequest, composerProjectRequest, externalWatchRequest, compact, sidebarOpen]);
+  }, [visible, historyRequest, openRequest, composerProjectRequest, externalWatchRequest, compact, sidebarOpen, formActive, selectedId, onNavigate]);
 
   useEffect(() => {
     if (!visible || !openRequest || openedRequest.current === openRequest.serial) return;
@@ -293,12 +320,12 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       setWatches((current) => mergeWatch(current, openRequest.watch));
-      setSelectedId(openRequest.watch.id); setRunId(openRequest.run.id); setRun(openRequest.run);
+      select(openRequest.watch.id); setRunId(openRequest.run.id); setRun(openRequest.run);
       setFormVisible(false); setError(""); setNotice("");
       window.requestAnimationFrame(() => { if (detail.current) detail.current.scrollTop = 0; if (compact) detail.current?.focus({ preventScroll: true }); });
     });
     return () => controller.abort();
-  }, [visible, openRequest, compact]);
+  }, [visible, openRequest, compact, select]);
 
   useEffect(() => {
     if (!visible || !composerProjectRequest || openedComposerRequest.current === composerProjectRequest.serial) return;
@@ -324,22 +351,28 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       if (saved.id !== externalWatchRequest.watch.id) throw new Error("This watch is no longer available.");
       if ((saved.project?.id ?? null) !== (externalWatchRequest.watch.project?.id ?? null) || (externalWatchRequest.watch.project && !saved.project?.available)) throw new Error("This watch's Project changed or is unavailable. Open it again from its current Project.");
       openedExternalRequest.current = externalWatchRequest.serial;
-      setWatches((current) => mergeWatch(current, saved)); setSelectedId(saved.id);
+      setWatches((current) => mergeWatch(current, saved)); select(saved.id);
       setRunId(null); setRun(null); setRuns([]); setFormVisible(false); setError(""); setNotice(""); setDrawerOpen(false);
       window.requestAnimationFrame(() => { if (detail.current) detail.current.scrollTop = 0; if (compact) detail.current?.focus({ preventScroll: true }); });
-    }).catch((reason: unknown) => { if (!controller.signal.aborted) setError(messageOf(reason)); });
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted) return;
+      openedExternalRequest.current = externalWatchRequest.serial;
+      invalidate(); setFormVisible(false); setError(messageOf(reason)); setNotice("");
+    });
     return () => controller.abort();
-  }, [visible, externalWatchRequest, compact, setDrawerOpen]);
+  }, [visible, externalWatchRequest, compact, setDrawerOpen, select, invalidate]);
 
   function selectWatch(id: string) {
     externalRead.current?.abort();
     generation.current += 1;
-    setSelectedId(id); setRunId(null); setRun(null); setRuns([]); setFormVisible(false); setError(""); setNotice(""); showDetail();
+    select(id); setRunId(null); setRun(null); setRuns([]); setFormVisible(false); setError(""); setNotice(""); showDetail();
+    onNavigate?.({ page: "watches", id });
   }
   function newWatch() {
     externalRead.current?.abort();
     if (editing !== "new") { setFormKey((value) => value + 1); setFormProjectRequest(undefined); }
     setEditing("new"); setFormVisible(true); setConflict(undefined); setError(""); setNotice(""); showDetail();
+    onNavigate?.({ page: "watches", id: "new" });
   }
 
   async function reloadConflict(id: string, expectedGeneration?: number) {
@@ -357,7 +390,8 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
 
   async function save(definition: WatchDefinition, expectedRevision?: number) {
     if (busyRef.current) return;
-    busyRef.current = true; generation.current += 1; setBusy(true); setError(""); setNotice("");
+    const started = ++generation.current;
+    busyRef.current = true; setBusy(true); setError(""); setNotice("");
     const edit = editing && editing !== "new" ? editing : null;
     try {
       let saved: PublicWatch;
@@ -368,12 +402,15 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         saved = await createWatch(definition, createRequest.current.id);
       }
       if (!mounted.current) return;
+      setWatches((current) => mergeWatch(current, saved));
+      if (started !== generation.current) return;
       createRequest.current = null;
-      setWatches((current) => mergeWatch(current, saved)); setSelectedId(saved.id); setEditing(null); setConflict(undefined); setRunId(null); setRun(null); setRuns([]);
+      select(saved.id); setEditing(null); setConflict(undefined); setRunId(null); setRun(null); setRuns([]);
+      onNavigate?.({ page: "watches", id: saved.id }, "replace");
       setNotice(edit ? "Watch saved. The edited definition applies to future checks." : "Watch created. Its first scheduled check is in the future; use Run now for an immediate baseline.");
     } catch (reason) {
-      if (!mounted.current) return;
-      if (reason instanceof ApiError && reason.status === 409 && edit) await reloadConflict(edit.id);
+      if (!mounted.current || started !== generation.current) return;
+      if (reason instanceof ApiError && reason.status === 409 && edit) await reloadConflict(edit.id, started);
       else setError(messageOf(reason));
     } finally { busyRef.current = false; if (mounted.current) { setBusy(false); setToken((value) => value + 1); } }
   }
@@ -388,31 +425,33 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       if (action === "delete") {
         await deleteWatch(watch.id, watch.revision);
         if (!mounted.current) return;
-        deleted.current.add(watch.id); setWatches((current) => current.filter((item) => item.id !== watch.id)); setSelectedId(null); setRunId(null); setRun(null); setRuns([]);
+        deleted.current.add(watch.id); setWatches((current) => current.filter((item) => item.id !== watch.id)); remove(watch.id);
+        if (started !== generation.current) return;
+        setRunId(null); setRun(null); setRuns([]);
         setNotice("Watch and its saved history deleted.");
       } else {
         const updated = await actOnWatch(watch.id, action, watch.revision);
         if (!mounted.current) return;
         setWatches((current) => mergeWatch(current, updated));
+        if (started !== generation.current) return;
         if (action === "rebaseline") {
-          if (started === generation.current) {
-            setRunId(updated.active_run_id ?? updated.latest_run?.id ?? null);
-            setRun(null);
-            setNotice("Baseline reset check requested.");
-          }
+          setRunId(updated.active_run_id ?? updated.latest_run?.id ?? null);
+          setRun(null);
+          setNotice("Baseline reset check requested.");
         } else if (action === "run") { setRunId(updated.active_run_id); setRun(null); setNotice("Check queued. The saved schedule is unchanged."); }
         else setNotice(action === "pause" ? "Watch paused. Queued or running checks cannot publish a result after this change." : "Watch resumed. Its next scheduled check is shown below.");
       }
     } catch (reason) {
-      if (!mounted.current || (action === "rebaseline" && started !== generation.current)) return;
-      if (reason instanceof ApiError && reason.status === 409) await reloadConflict(watch.id, action === "rebaseline" ? started : undefined);
+      if (!mounted.current || started !== generation.current) return;
+      if (reason instanceof ApiError && reason.status === 409) await reloadConflict(watch.id, started);
       else setError(messageOf(reason));
     } finally { busyRef.current = false; if (mounted.current) { setBusy(false); setToken((value) => value + 1); } }
   }
 
   const refreshWatches = <button className="agents-refresh" type="button" aria-label="Refresh watches" onClick={() => setToken((value) => value + 1)}>Refresh</button>;
-  const messages = error || notice ? <div className="watch-detail-messages">
-    {error ? <p className="agents-error" role="alert">{error}</p> : null}
+  const visibleError = error || (!formActive && unavailable ? "This watch is unavailable." : "");
+  const messages = visibleError || notice ? <div className="watch-detail-messages">
+    {visibleError ? <p className="agents-error" role="alert">{visibleError}</p> : null}
     {notice ? <p className="agents-notice" role="status">{notice}</p> : null}
   </div> : null;
   return <section className={`watches-workspace${sidebarTabs ? " watches-workspace-integrated" : ""}`} data-sidebar-open={sidebarOpen} aria-labelledby="watches-title">
@@ -442,10 +481,17 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         {messages}
         {formActive ? <button className="agents-secondary watch-back-history" type="button" disabled={busy} onClick={() => {
           setFormVisible(false); setError(""); setNotice(""); showDetail();
+          onNavigate?.({ page: "watches", id: selectedId ?? undefined });
           window.requestAnimationFrame(() => detail.current?.focus({ preventScroll: true }));
         }}>Back to watches</button> : null}
-        {editing ? <div hidden={!formActive}><WatchForm key={formKey} watch={editing === "new" ? undefined : editing} timezone={timezone} busy={busy} conflict={conflict} visible={visible && formActive} projectRequest={formProjectRequest} onSave={save} onCancel={() => { setEditing(null); setFormVisible(false); setFormProjectRequest(undefined); setConflict(undefined); }} /></div> : null}
-        {!formActive && editing ? <button className="agents-secondary watch-resume-draft" type="button" disabled={busy} onClick={() => { externalRead.current?.abort(); setFormVisible(true); showDetail(); }}>Resume draft</button> : null}
+        {editing ? <div hidden={!formActive}><WatchForm key={formKey} watch={editing === "new" ? undefined : editing} timezone={timezone} busy={busy} conflict={conflict} visible={visible && formActive} projectRequest={formProjectRequest} onSave={save} onCancel={() => {
+          setEditing(null); setFormVisible(false); setFormProjectRequest(undefined); setConflict(undefined);
+          onNavigate?.({ page: "watches", id: selectedId ?? undefined }, "replace");
+        }} /></div> : null}
+        {!formActive && editing ? <button className="agents-secondary watch-resume-draft" type="button" disabled={busy} onClick={() => {
+          externalRead.current?.abort(); setFormVisible(true); showDetail();
+          onNavigate?.({ page: "watches", id: editing === "new" ? "new" : editing.id });
+        }}>Resume draft</button> : null}
         {formActive ? null : selected ? <>
           <header className="agents-detail-toolbar watch-detail-header">
             <div className="agents-detail-heading">

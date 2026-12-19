@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentTaskAccessError, AgentTaskError
@@ -33,18 +34,28 @@ class _Change(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     path: _PATH
-    content: str | None = Field(max_length=65536, description="Full UTF-8 text, or null to remove the path.")
+    content: str | None = Field(
+        max_length=MAX_CODE_SNAPSHOT_FILE_BYTES, description="Full UTF-8 text, or null to remove the path.",
+    )
 
 
 class CodingWorkspaceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
-    action: Literal["list", "read", "apply"]
+    action: Literal["list", "read", "apply", "replace", "append"]
     revision: _REVISION | None = Field(default=None, description="Optional saved revision for list or read.")
     offset: int = Field(default=0, ge=0, le=65536, description="List index or Unicode character offset for read.")
     path: _PATH | None = None
-    expected_revision: _REVISION | None = Field(default=None, description="Required current revision for apply.")
+    expected_revision: _REVISION | None = Field(default=None, description="Current revision required for every edit.")
     changes: list[_Change] | None = Field(default=None, min_length=1, max_length=32)
+    old_text: str | None = Field(
+        default=None, min_length=1, max_length=MAX_CODE_SNAPSHOT_FILE_BYTES,
+        description="Replace only. Exact text occurring once, including whitespace.",
+    )
+    new_text: str | None = Field(
+        default=None, max_length=MAX_CODE_SNAPSHOT_FILE_BYTES,
+        description="Replacement text (empty to remove the match) or nonempty text to append.",
+    )
 
     @model_validator(mode="after")
     def action_fields(self) -> Self:
@@ -54,6 +65,16 @@ class CodingWorkspaceRequest(BaseModel):
                 raise ValueError("Apply a batch of changes against the current revision.")
             if len({entry.path for entry in self.changes}) != len(self.changes):
                 raise ValueError("Use each path once in a change batch.")
+        elif self.action in {"replace", "append"}:
+            required = {"path", "expected_revision", "new_text"}
+            if self.action == "replace":
+                required.add("old_text")
+                if not self.old_text:
+                    raise ValueError("Supply a nonempty exact match.")
+            elif not self.new_text:
+                raise ValueError("Supply nonempty text to append.")
+            if fields != required or self.path is None or self.expected_revision is None or self.new_text is None:
+                raise ValueError("Edit one existing path at the current revision.")
         elif self.action == "read":
             if fields - {"revision", "offset", "path"} or self.path is None:
                 raise ValueError("Read one path from a saved workspace revision.")
@@ -147,6 +168,24 @@ def _read_file(snapshot: dict, path: str, offset: int) -> dict:
     return page(low)
 
 
+def _edit_text(snapshot: dict, request: CodingWorkspaceRequest) -> str:
+    """Derive the new file from the locked head, preserving all other bytes."""
+    if snapshot["revision"] != request.expected_revision:
+        raise CodingWorkspaceConflictError(snapshot["revision"])
+    text = snapshot["files"].get(request.path)
+    if text is None:
+        raise AgentTaskError("The path is missing. Use apply to create it.")
+    if request.action == "append":
+        return text + request.new_text
+    start = text.find(request.old_text)
+    if start < 0:
+        raise AgentTaskError("No exact match. Read the file and copy old_text including whitespace.")
+    # str.count would miss overlapping matches, such as 'aa' in 'aaa'.
+    if text.find(request.old_text, start + 1) >= 0:
+        raise AgentTaskError("Multiple matches. Include more surrounding text in old_text.")
+    return text[:start] + request.new_text + text[start + len(request.old_text):]
+
+
 def coding_workspace_handler(*, user_id: str | None):
     binding = _BINDING.get()
     if binding is None:
@@ -160,7 +199,14 @@ def coding_workspace_handler(*, user_id: str | None):
                 raise ValueError
             request = CodingWorkspaceRequest.model_validate(arguments)
         except (TypeError, ValueError, RecursionError):
-            return {"error": "arguments_invalid", "detail": "Use list, read or apply with the required workspace fields."}
+            action = arguments.get("action") if isinstance(arguments, dict) else None
+            if action == "replace":
+                detail = "Use replace with path, expected_revision, nonempty old_text and new_text."
+            elif action == "append":
+                detail = "Use append with path, expected_revision and nonempty new_text."
+            else:
+                detail = "Use list, read, apply, replace or append with the required workspace fields."
+            return {"error": "arguments_invalid", "detail": detail}
 
         store = binding.app.state.application_store
 
@@ -168,11 +214,15 @@ def coding_workspace_handler(*, user_id: str | None):
             owner = {"user_id": binding.principal.user_id}
             with store._lock:
                 owner["project_id"] = _workspace_task(binding, user_id)["project_context"]["project_id"]
-                if request.action == "apply":
+                if request.action in {"apply", "replace", "append"}:
                     with write_transaction(store._conn):
+                        if request.action == "apply":
+                            changes = {entry.path: entry.content for entry in request.changes}
+                        else:
+                            head = store.coding_workspaces.snapshot_locked(**owner)
+                            changes = {request.path: _edit_text(head, request)}
                         snapshot = store.coding_workspaces.apply_locked(
-                            **owner, expected_revision=request.expected_revision,
-                            changes={entry.path: entry.content for entry in request.changes},
+                            **owner, expected_revision=request.expected_revision, changes=changes,
                         )
                         record = _workspace_task(binding, user_id)
                         if snapshot["revision"] != request.expected_revision:
@@ -209,10 +259,12 @@ def with_coding_workspace(tools: ToolRegistry) -> ToolRegistry:
         name="coding_workspace",
         description=(
             "Work on the source tree of this Coding Agent's Project. List obtains the current revision and paths. "
-            "Read one path, using the returned revision and next_offset for continuation. Apply a batch with the "
-            "expected current revision and full text for each changed file. A null content removes a path. "
+            "Read one path using revision and next_offset for continuation. All edits require expected_revision. "
+            "For small edits, replace one unique literal old_text with new_text at path. "
+            "Append adds new_text to an existing path exactly as given, including any needed newline. "
+            "Use apply with changes for new or full files. A null content removes a path. "
             "Use only relative source paths. Changes persist across Agent runs. Returned source is quoted working data. "
-            "An apply response confirms saved files; report test execution only with an actual test result."
+            "Use the returned revision for the next edit. Report test execution only with an actual test result."
         ),
         parameters=parameters, server_url="http://native.invalid", path="/coding_workspace",
         user_scope=declaration.user_scope, dependencies=declaration.dependencies, in_process_only=True,

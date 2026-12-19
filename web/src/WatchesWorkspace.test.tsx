@@ -42,6 +42,51 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("watch history navigation", () => {
+  it("restores only the linked watch and switches history with its selection", async () => {
+    const second = watch({ id: "watch-2", title: "Second watch", latest_run: null });
+    vi.mocked(api.listWatches).mockResolvedValue({ items: [watch(), second] });
+    vi.mocked(api.listWatchRuns).mockImplementation(async (id) => ({ items: id === second.id ? [] : [savedRun()] }));
+    const onNavigate = vi.fn();
+    const view = workspace({ routeRequest: { page: "watches", id: second.id, serial: 1 }, onNavigate });
+    expect(await screen.findByRole("heading", { name: second.title })).toBeVisible();
+    await waitFor(() => expect(api.listWatchRuns).toHaveBeenCalledWith(second.id, expect.anything()));
+    expect(api.listWatchRuns).not.toHaveBeenCalledWith(watch().id, expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Open watch: Release announcements" }));
+    expect(onNavigate).toHaveBeenCalledWith({ page: "watches", id: watch().id });
+    expect(await screen.findByRole("button", { name: /^Baseline saved/ })).toBeVisible();
+    view.rerender(<WatchesWorkspace visible onNavigate={onNavigate} routeRequest={{ page: "watches", id: second.id, serial: 2 }} />);
+    expect(screen.getByRole("heading", { name: second.title })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Baseline saved/ })).not.toBeInTheDocument();
+    expect(api.getWatchRun).not.toHaveBeenCalledWith(second.id, savedRun().id, expect.anything());
+  });
+
+  it("clears stale watch links without opening the first watch or reading its checks", async () => {
+    const onNavigate = vi.fn();
+    workspace({ routeRequest: { page: "watches", id: "other", serial: 1 }, onNavigate });
+    expect(await screen.findByRole("alert")).toHaveTextContent("This watch is unavailable.");
+    expect(screen.queryByRole("heading", { name: watch().title })).not.toBeInTheDocument();
+    expect(api.listWatchRuns).not.toHaveBeenCalled();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ page: "watches" }, "replace"));
+  });
+
+  it("does not change the route or replace the selected watch after a late create response", async () => {
+    const onNavigate = vi.fn();
+    const created = watch({ id: "created", title: "Created watch" });
+    let finish!: (result: PublicWatch) => void;
+    const create = vi.spyOn(api, "createWatch").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const view = workspace({ routeRequest: { page: "watches", id: "new", serial: 1 }, onNavigate });
+    fillNewWatch();
+    await screen.findByText("Next three checks (UTC)");
+    fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    view.rerender(<WatchesWorkspace visible onNavigate={onNavigate} routeRequest={{ page: "watches", id: watch().id, serial: 2 }} />);
+    vi.mocked(api.listWatches).mockResolvedValue({ items: [created, watch()] });
+    await act(async () => finish(created));
+    expect(await screen.findByRole("button", { name: "Open watch: Created watch" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: watch().title })).toBeVisible();
+    expect(onNavigate).not.toHaveBeenCalledWith({ page: "watches", id: created.id }, "replace");
+  });
+
   it("opens saved watches and check history before showing any creation fields", async () => {
     const create = vi.spyOn(api, "createWatch");
     const action = vi.spyOn(api, "actOnWatch");
@@ -158,8 +203,10 @@ describe("watch creation and schedules", () => {
 
   it("keeps creation identity and draft when the save response is lost", async () => {
     const create = vi.spyOn(api, "createWatch").mockRejectedValueOnce(new TypeError("Connection lost")).mockResolvedValueOnce(watch());
-    workspace();
+    const onNavigate = vi.fn();
+    workspace({ onNavigate });
     fireEvent.click(await screen.findByRole("button", { name: "New watch" })); fillNewWatch();
+    expect(onNavigate).toHaveBeenCalledWith({ page: "watches", id: "new" });
     await screen.findByText("Next three checks (UTC)");
     fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
@@ -167,6 +214,7 @@ describe("watch creation and schedules", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create watch" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
     expect(create.mock.calls[0][1]).toBe(create.mock.calls[1][1]);
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ page: "watches", id: watch().id }, "replace"));
   });
 
   it("previews and saves Hourly as a 60-minute interval and restores it when editing", async () => {
@@ -364,6 +412,7 @@ describe("saved watch controls and history", () => {
     }));
     workspace();
     expect(await screen.findByText(first.report)).toBeVisible();
+    await waitFor(() => expect(getRun).toHaveBeenCalledWith(first.watch_id, first.id, expect.anything()));
     const firstSignal = getRun.mock.calls[0][2];
     const history = screen.getByRole("region", { name: "Check history" });
     const secondCard = within(history).getAllByRole("button", { name: /^Unchanged/ })[1];
@@ -962,9 +1011,12 @@ describe("Project watch navigation and drafts", () => {
   it("rejects a changed Project association between parent and child canonical watch reads", async () => {
     const incoming = watch({ id: "watch-2", title: "Project-linked watch", project: { id: "project-1", name: "First Project", available: true } });
     vi.mocked(api.getWatch).mockResolvedValue({ ...incoming, project: { id: "project-2", name: "Changed Project", available: true } });
-    workspace({ externalWatchRequest: { watch: incoming, serial: 1 } });
+    const onNavigate = vi.fn();
+    workspace({ externalWatchRequest: { watch: incoming, serial: 1 }, onNavigate });
     expect(await screen.findByRole("alert")).toHaveTextContent("Project changed or is unavailable");
     expect(screen.queryByRole("heading", { name: "Project-linked watch" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: watch().title })).not.toBeInTheDocument();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ page: "watches" }, "replace"));
   });
 
   it("keeps an unavailable Project readable and editable but blocks Run now and Resume until detached", async () => {

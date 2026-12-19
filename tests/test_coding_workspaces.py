@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from test_agent_store import _control, _create, _lease, _owner, _step
 from test_agent_store import state as state
 
+from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
+from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
 from audrey.app_state.agents import AgentTaskAccessError, AgentTaskConflictError, AgentTaskError
@@ -19,7 +22,15 @@ from audrey.app_state.coding_workspaces import (
 )
 from audrey.app_state.migrations import MIGRATIONS
 from audrey.app_state.transactions import write_transaction
-from audrey.tools.agent_coding_workspace import AGENT_TOOL_RESULT_CHARS, _read_file
+from audrey.tools.agent_coding_workspace import (
+    AGENT_TOOL_RESULT_CHARS,
+    CodingWorkspaceRequest,
+    _read_file,
+    coding_workspace_handler,
+    coding_workspace_scope,
+    with_coding_workspace,
+)
+from audrey.tools.discovery import ToolRegistry
 
 
 def _snapshot(store, *, user_id, project_id, revision=None):
@@ -32,6 +43,113 @@ def _edit(store, *, user_id, project_id, expected_revision, changes):
         return store.coding_workspaces.apply_locked(
             user_id=user_id, project_id=project_id, expected_revision=expected_revision, changes=changes,
         )
+
+
+async def _coding_task(state, content, *, stage="research"):
+    app = SimpleNamespace(state=SimpleNamespace(application_store=state.store, cfg=SimpleNamespace(raw={})))
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Source")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **owner, expected_revision=0, changes={"pkg/data.py": content})
+    await _create(state, **owner, coding_workspace=True)
+    task = await _step(state, await state.store.agents.claim(), "plan")
+    if stage == "review":
+        task = await _step(state, task, "research")
+    await state.store.agents.reserve_operation(**_lease(task), step_id=stage)
+    return app, task, owner
+
+
+def test_incremental_edit_schema_and_action_specific_fields():
+    spec = with_coding_workspace(ToolRegistry()).get("coding_workspace")
+    properties = spec.parameters["properties"]
+    assert set(properties["action"]["enum"]) == {"list", "read", "apply", "replace", "append"}
+    assert {"path", "expected_revision", "old_text", "new_text"} <= properties.keys()
+    append = {"action": "append", "path": "pkg/data.py", "expected_revision": 1, "new_text": "\n"}
+    replace = {**append, "action": "replace", "old_text": "  ", "new_text": ""}
+    for valid in (append, replace):
+        CodingWorkspaceRequest.model_validate(valid)
+        for key in valid:
+            with pytest.raises(ValueError):
+                CodingWorkspaceRequest.model_validate({k: v for k, v in valid.items() if k != key})
+            with pytest.raises(ValueError):
+                CodingWorkspaceRequest.model_validate({**valid, key: None})
+        for extra in ({"changes": []}, {"offset": 0}, {"revision": 1}, {"expected_revision": True},
+                      {"expected_revision": "1"}, {"new_text": 0}, {"project_id": "other"}):
+            with pytest.raises(ValueError):
+                CodingWorkspaceRequest.model_validate({**valid, **extra})
+    for invalid in ({**append, "new_text": ""}, {**append, "old_text": "x"}, {**replace, "old_text": ""},
+                    {"action": "list", "new_text": "x"}, {"action": "read", "path": "x.py", "old_text": "x"}):
+        with pytest.raises(ValueError):
+            CodingWorkspaceRequest.model_validate(invalid)
+
+
+@pytest.mark.parametrize("stage", ["research", "review"])
+async def test_incremental_edits_preserve_large_files_and_track_commits_only(state, stage):
+    prefix = "# café\r\n" * 5000
+    original = prefix + 'label = "🧭"\r\n'
+    app, task, owner = await _coding_task(state, original, stage=stage)
+    replace = {"action": "replace", "path": "pkg/data.py", "expected_revision": 1, "old_text": '"🧭"'}
+    with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        assert await edit({**replace, "new_text": '"🧭"'}) == {"revision": 1, "file_count": 1}
+        assert workspace.edited_revision is None
+        assert await edit({**replace, "new_text": '"north"'}) == {"revision": 2, "file_count": 1}
+        assert workspace.edited_revision == 2
+        assert await edit({"action": "append", "path": "pkg/data.py", "expected_revision": 2,
+                           "new_text": "# end"}) == {"revision": 3, "file_count": 1}
+        assert workspace.edited_revision == 3
+        assert await edit({**replace, "expected_revision": 3, "old_text": "label = ", "new_text": ""}) == {
+            "revision": 4, "file_count": 1,
+        }
+        assert workspace.edited_revision == 4
+        assert _snapshot(state.store, **owner)["files"] == {"pkg/data.py": prefix + '"north"\r\n# end'}
+        assert _snapshot(state.store, **owner, revision=1)["files"] == {"pkg/data.py": original}
+    with pytest.raises(AgentDispatchStoppedError):
+        await edit({**replace, "expected_revision": 4, "old_text": "# end", "new_text": "expired"})
+
+
+async def test_incremental_edits_reject_ambiguous_stale_missing_and_oversize_changes(state):
+    original = "aaa\n# secret marker\n"
+    app, task, owner = await _coding_task(state, original)
+    replace = {"action": "replace", "path": "pkg/data.py", "expected_revision": 1,
+               "old_text": "aa", "new_text": "x"}
+    append = {"action": "append", "path": "pkg/data.py", "expected_revision": 1, "new_text": "x"}
+    with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
+        with pytest.raises(AgentDispatchStoppedError):
+            coding_workspace_handler(user_id=state.other.storage_namespace)
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        for args, detail in (
+            (replace, "Multiple matches"), ({**replace, "old_text": "missing"}, "No exact match"),
+            ({**replace, "old_text": "a"}, "Multiple matches"),
+            ({**replace, "path": "missing.py"}, "path is missing"),
+            ({**append, "path": "missing.py"}, "path is missing"),
+            ({**append, "new_text": "\x00"}, "invalid paths, contents, or sizes"),
+            ({**append, "new_text": "é" * (MAX_CODE_SNAPSHOT_FILE_BYTES // 2)}, "invalid paths, contents, or sizes"),
+            ({**replace, "old_text": "aaa", "new_text": "x" * MAX_CODE_SNAPSHOT_FILE_BYTES}, "invalid paths, contents, or sizes"),
+        ):
+            result = await edit(args)
+            assert result["error"] == "workspace_change_invalid" and detail in result["detail"]
+            assert "secret marker" not in result["detail"]
+        for args in (replace, append):
+            stale = await edit({**args, "expected_revision": 0, "path": "missing.py"})
+            assert stale["error"] == "workspace_changed" and stale["revision"] == 1
+        for invalid, hint in (({**append, "new_text": ""}, "nonempty new_text"),
+                              ({**replace, "old_text": ""}, "nonempty old_text")):
+            failure = await edit(invalid)
+            assert failure["error"] == "arguments_invalid" and hint in failure["detail"]
+        assert workspace.edited_revision is None
+        assert _snapshot(state.store, **owner) == {"revision": 1, "files": {"pkg/data.py": original}}
+
+
+async def test_concurrent_appends_against_the_same_revision_commit_once(state):
+    app, task, owner = await _coding_task(state, "# start\n")
+    append = {"action": "append", "path": "pkg/data.py", "expected_revision": 1, "new_text": "# once\n"}
+    with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        results = await asyncio.gather(edit(append), edit(append))
+        assert sum(result.get("error") == "workspace_changed" for result in results) == 1
+        assert all(result["revision"] == 2 for result in results)
+        assert workspace.edited_revision == 2
+        assert _snapshot(state.store, **owner)["files"] == {"pkg/data.py": "# start\n# once\n"}
 
 
 def test_workspace_read_returns_typical_source_in_one_call():

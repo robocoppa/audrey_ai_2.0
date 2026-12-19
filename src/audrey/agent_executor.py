@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from audrey.agent_coding_context import coding_messages
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
@@ -779,12 +780,12 @@ class _LocalOnlyClient:
 
 @dataclass(slots=True)
 class _CodingStageClient:
-    """Retry one cut-off generation per Work segment or Review, retaining completed tools."""
+    """Retry a cut-off generation once, within the same bounded tool loop."""
 
     local: _LocalOnlyClient
     gate: BackgroundGenerationGate
     user_id: str
-    retried: bool = False
+    concise: bool = False
     finish_export: Callable[[], Awaitable[dict | None]] | None = None
 
     async def chat(self, *, model, messages, **kwargs):
@@ -800,31 +801,38 @@ class _CodingStageClient:
                     "Omit file IDs, URLs and export instructions. Audrey attaches the confirmed download. "
                     "The replacement receipt is " + json.dumps(receipt)
                 )}, *messages]
+        # A successful turn can be followed by a separate cutoff much later.
+        # Retry just the current generation. Never restart the tool loop, reset
+        # its search/round limits or include partially generated tool arguments.
+        retry = False
         while True:
-            if self.retried:
+            prompt = await asyncio.to_thread(coding_messages, messages, kwargs.get("tools"), retry=retry)
+            if prompt is not messages:
+                logger.info("Shortened coding history task=%s stage=%s retry=%s", self.local.task_id, stage, retry)
+            if self.concise:
                 # The discarded response, including partial tool arguments,
                 # was never added to messages. Stay concise on later rounds.
                 kwargs["think"] = False
-                messages = [{"role": "system", "content": (
+                prompt = [{"role": "system", "content": (
                     f"A previous {stage} reply hit its output limit. It was discarded. "
                     "Continue from the completed tool results. Do not repeat saved edits. "
-                    "When editing, apply one complete file per call and use the returned revision for the next. "
-                    "Do not print the source tree. "
+                    "Keep each edit small. Use replace for a single change or append for the next section. "
+                    "To export a saved workspace ZIP send only format, filename and workspace_revision. "
                     "Finish with a concise result, identifying any missing work and unexecuted tests."
-                )}, *messages]
+                )}, *prompt]
             try:
                 # Return the GPU and user slot between attempts. The local client
                 # rechecks authority, charges usage and records a separate event.
                 async with self.gate.acquire(model, location="local", user_id=self.user_id):
-                    return await self.local.chat(model=model, messages=messages, **kwargs)
+                    return await self.local.chat(model=model, messages=prompt, **kwargs)
             except _AgentOutputLimitError:
-                if self.retried:
+                if retry:
                     saved = "The Plan and saved edits are retained." if stage == "Work" else "Plan and Work are saved."
                     raise _AgentOutputLimitError(
-                        f"{stage} reached Audrey's per-reply output limit twice. "
+                        f"{stage} reached the model's token limit on a reply and its retry. "
                         f"{saved} Use Run again to retry {stage}."
                     ) from None
-                self.retried = True
+                retry = self.concise = True
                 logger.info("Retrying truncated coding %s call task=%s", stage, self.local.task_id)
 
 
@@ -1103,13 +1111,15 @@ class ResearchAgentExecutor:
                             f"This stage has up to {tool_rounds} tool rounds. List the current revision once. "
                             "Group independent reads of that revision in one turn. Follow next_offset only as needed. "
                             "When changes are requested, start applying them as soon as you understand the affected paths. "
-                            "Split large changes across calls, saving one complete file at a time. "
-                            "Use the inspected revision for the first apply and its returned "
-                            "revision for the next. Run dependent edits and exports in separate turns. "
+                            "For existing files use action=replace with path, unique exact old_text and new_text. "
+                            "For a large new file use apply for its first section, then append with path and "
+                            "new_text for each following section, including newlines. Keep edits small. "
+                            "Use expected_revision from the latest list or edit. Wait for the returned revision "
+                            "before the next edit or export. "
                             "Resume from saved changes after interruptions. Finish missing work even if a prior "
                             "report only described the source. Respect inspection-only requests. "
                             "When the user requests a downloadable source ZIP and create_file is available, "
-                            "pass only format=zip, filename and workspace_revision from the latest list or apply. "
+                            "pass only format=zip, filename and workspace_revision from the latest list or edit. "
                             "Audrey packages that revision directly. Never copy file bodies into a ZIP call. "
                             "Finish edits before exporting and use the saved filename again if a correction is needed. "
                             "If this Agent edits after exporting, Audrey refreshes its last ZIP during Review. "
@@ -1364,7 +1374,7 @@ class ResearchAgentExecutor:
                             summary=f"Saved workspace revision {workspace.edited_revision}. "
                                     "The last reply reached the output limit and was discarded.",
                             next_step="Check the latest revision and saved downloads. Continue unfinished changes "
-                                      "one file at a time, then complete any requested export.",
+                                      "in small edits, then complete any requested export.",
                         )
                     result, reason, retrieved = (
                         report.content,
