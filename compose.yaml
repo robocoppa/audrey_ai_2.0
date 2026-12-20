@@ -48,6 +48,8 @@ services:
     depends_on:
       custom-tools:
         condition: service_healthy
+      audrey-code-worker:
+        condition: service_started
     networks:
       ollama-net:
       # Phase 34: media-worker reaches audrey here and ONLY here. It is not
@@ -87,6 +89,12 @@ services:
       KB_WATCHER_ENABLED: ${KB_WATCHER_ENABLED:-1}
     volumes:
       - ./config.yaml:/app/config.yaml:ro
+      - type: volume
+        source: test-socket
+        target: /run/audrey-tests
+        read_only: true
+        volume:
+          nocopy: true
       # Admin-installed declarative bundles are local deployment data. The
       # directory is gitignored and mounted read-only; Audrey never writes it.
       - ./skills:/app/skills:ro
@@ -98,6 +106,32 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 10s
+      retries: 3
+
+  # Only the Unix socket is shared. The worker receives no runtime data
+  # mounts, environment file, host controller socket or network interface.
+  audrey-code-worker:
+    build: ./code-worker
+    image: audrey-code-worker:latest
+    restart: unless-stopped
+    network_mode: none
+    user: "10001:100"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    volumes:
+      - test-socket:/run/audrey-tests
+    healthcheck:
+      test: ["CMD", "python", "-I", "-B", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/audrey-tests/worker.sock'); s.close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
       retries: 3
 
   audrey-ui:
@@ -338,6 +372,9 @@ services:
       context: .
       dockerfile: docker/eval.Dockerfile
     image: audrey-eval:latest
+
+volumes:
+  test-socket:
 
 networks:
   ollama-net:

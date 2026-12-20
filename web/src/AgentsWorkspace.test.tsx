@@ -53,6 +53,10 @@ const workCheckpoint: api.AgentWorkCheckpoint = {
   number: 1, label: "Subtotal verified", summary: "Saved subtotal: **131.00**.",
   next_step: "Ask for the approved ceiling.", replanned: true, saved_at: workProgress.saved_at,
 };
+const pythonTests: api.AgentTestResult = {
+  preset: "python-unittest", revision: 7, status: "passed", current: true, tests_run: 3, failures: 0, errors: 0, skipped: 1,
+  tested_at: "2026-12-19T12:34:56Z", duration_ms: 1300, exit_code: 0, output: "OK (skipped=1)", truncated: false,
+};
 
 beforeEach(() => {
   vi.spyOn(api, "listProjects").mockResolvedValue({ items: [], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
@@ -492,6 +496,65 @@ describe("AgentsWorkspace", () => {
     expect(screen.getByRole("heading", { name: "Result" })).toBeVisible();
   });
 
+  it("shows the tested revision and keeps its output visible while refresh detects a newer Project revision", async () => {
+    const saved = task({ status: "completed", coding_workspace: true, project_context: projectContext });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [{ ...saved, summary: true }] });
+    vi.mocked(api.getAgentTask).mockResolvedValue({ ...saved, test_result: pythonTests });
+    render(<AgentsWorkspace />);
+    const card = await screen.findByRole("group", { name: "Python tests" });
+    expect(within(card).getByText("Passed")).toBeVisible();
+    expect(card).toHaveTextContent("Revision 7");
+    expect(card).toHaveTextContent("3 tests · 1 skipped");
+    expect(within(card).getByLabelText("Test output")).not.toBeVisible();
+    fireEvent.click(within(card).getByText("Details"));
+    expect(card).toHaveTextContent("1.3 s · Exit code 0");
+    expect(within(card).getByTitle(pythonTests.tested_at)).toBeVisible();
+
+    let finish!: (value: AgentTask) => void;
+    vi.mocked(api.getAgentTask).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(within(card).getByLabelText("Test output")).toBeVisible();
+    await act(async () => finish({ ...saved, test_result: { ...pythonTests, current: false } }));
+    expect(within(card).getByText("Out of date")).toBeVisible();
+    expect(within(card).getByText(/Revision 7 · Passed/)).toBeVisible();
+    expect(within(card).getByLabelText("Test output")).toBeVisible();
+    expect(card.querySelector(".agents-status-completed")).toBeNull();
+  });
+
+  it("renders bounded, untrusted test output as literal text", async () => {
+    const output = "[open](https://example.com)\n<img src='https://example.com/image'>\n**passed**";
+    const saved = task({ coding_workspace: true, test_result: {
+      ...pythonTests, status: "failed", failures: 1, errors: 1, exit_code: 1, output, truncated: true,
+    } });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    const card = await screen.findByRole("group", { name: "Python tests" });
+    expect(card).toHaveTextContent("1 failure · 1 error · 1 skipped");
+    expect(within(card).getByText("Failed")).toBeVisible();
+    fireEvent.click(within(card).getByText("Details"));
+    expect(within(card).getByLabelText("Test output").textContent).toBe(output);
+    expect(card).toHaveTextContent("Exit code 1 · Output shortened");
+    expect(card.querySelector("img, a, pre strong")).toBeNull();
+  });
+
+  it.each([["no_tests", "No tests ran"], ["timeout", "Timed out"], ["error", "Test error"]] as const)(
+    "does not show a passing result for %s", async (status, label) => {
+      const saved = task({ coding_workspace: true, test_result: {
+        ...pythonTests, status, tests_run: 0, skipped: 0, exit_code: null, output: "",
+      } });
+      vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+      vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+      render(<AgentsWorkspace />);
+      const card = await screen.findByRole("group", { name: "Python tests" });
+      expect(within(card).getByText(label)).toBeVisible();
+      expect(card).not.toHaveTextContent("Passed");
+      expect(card).not.toHaveTextContent("Exit code");
+      expect(within(card).queryByLabelText("Test output")).toBeNull();
+    },
+  );
+
   it("offers the latest Project source after a coding failure without starting another run", async () => {
     const saved = task({ status: "failed", coding_workspace: true, revision: 18, error: "The requested ZIP is missing.",
       project_context: { ...projectContext, current: false } });
@@ -724,6 +787,7 @@ describe("AgentsWorkspace", () => {
     expect(screen.queryByRole("checkbox", { name: "Coding workspace" })).not.toBeInTheDocument();
     const projectSelect = screen.getByRole("combobox", { name: "Project" });
     fireEvent.change(projectSelect, { target: { value: project.id } });
+    expect(screen.getByRole("checkbox", { name: "Coding workspace" })).toHaveAccessibleDescription(/Python unit tests in an isolated environment/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));
     fireEvent.change(projectSelect, { target: { value: otherProject.id } });
     expect(screen.getByRole("checkbox", { name: "Coding workspace" })).not.toBeChecked();

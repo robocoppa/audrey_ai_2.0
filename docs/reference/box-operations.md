@@ -28,6 +28,7 @@ read [live testing](live-smoke-testing.md) and the [testing protocol](testing-pr
 |---|---|---|
 | audrey-ui | Tower loopback 8090 to container 8080 by default | Static browser app and same-origin API proxy |
 | audrey | Host 8000 to container 8000 | API, orchestration and canonical application state |
+| audrey-code-worker | No network, shared test-socket volume only | Disposable CPython WASI unittest jobs for Coding Agents |
 | custom-tools | Internal custom-tools:8001 on ollama-net; no host publish | This repo's tools-server/, including search and memory |
 | media-worker | Internal media-net with no Internet egress | Claimed local media processing |
 | media-fetcher | fetch-net with download egress | URL downloads and job handoff |

@@ -61,7 +61,7 @@ async def _coding_task(state, content, *, stage="research"):
 def test_incremental_edit_schema_and_action_specific_fields():
     spec = with_coding_workspace(ToolRegistry()).get("coding_workspace")
     properties = spec.parameters["properties"]
-    assert set(properties["action"]["enum"]) == {"list", "read", "apply", "replace", "append"}
+    assert set(properties["action"]["enum"]) == {"list", "read", "apply", "replace", "append", "test"}
     assert {"path", "expected_revision", "old_text", "new_text"} <= properties.keys()
     append = {"action": "append", "path": "pkg/data.py", "expected_revision": 1, "new_text": "\n"}
     replace = {**append, "action": "replace", "old_text": "  ", "new_text": ""}

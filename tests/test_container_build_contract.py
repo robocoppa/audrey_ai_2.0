@@ -35,6 +35,25 @@ def _arg_default(text: str, name: str) -> str:
     return match.group(1)
 
 
+def test_coding_worker_has_only_a_private_socket_and_bounded_disposable_storage():
+    services = yaml.safe_load(_text(COMPOSE))["services"]
+    worker = services["audrey-code-worker"]
+    assert worker["build"] == "./code-worker"
+    assert worker["network_mode"] == "none" and worker["read_only"] is True
+    assert not {"networks", "ports", "environment", "env_file", "privileged", "devices"} & worker.keys()
+    assert worker["user"] == "10001:100" and worker["cap_drop"] == ["ALL"]
+    assert worker["security_opt"] == ["no-new-privileges:true"]
+    assert worker["mem_limit"] == worker["memswap_limit"] == "512m"
+    assert worker["pids_limit"] == 32 and worker["cpus"] == 1
+    assert "size=16m" in worker["tmpfs"][0]
+    assert worker["volumes"] == ["test-socket:/run/audrey-tests"]
+    socket, = [v for v in services["audrey"]["volumes"] if isinstance(v, dict) and v["source"] == "test-socket"]
+    assert socket["read_only"] and socket["target"] == "/run/audrey-tests"
+    image = _text(ROOT / "code-worker" / "Dockerfile")
+    assert "--require-hashes" in image and "USER 10001:100" in image
+    assert "RUN --network=none python -B verify.py" in image
+
+
 def test_python_services_install_from_the_workspace_lock():
     expected_packages = {
         AUDREY_DOCKERFILE: "audrey",

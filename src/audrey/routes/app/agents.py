@@ -22,7 +22,12 @@ from audrey.agent_dispatch import (
 )
 from audrey.agent_executor import agent_settings, research_authority
 from audrey.agent_knowledge_drafts import DraftError, ReportKnowledgeDrafts
-from audrey.app_state.agents import AgentTaskAccessError, AgentTaskConflictError, AgentTaskError
+from audrey.app_state.agents import (
+    AgentTaskAccessError,
+    AgentTaskConflictError,
+    AgentTaskError,
+    WorkspaceTestReceipt,
+)
 from audrey.auth import require_scope
 from audrey.identity import Principal
 
@@ -148,6 +153,16 @@ class AgentFileInputsResponse(BaseModel):
     files: list[AgentFileInputResponse] = Field(min_length=1, max_length=3)
 
 
+class AgentTestResultResponse(WorkspaceTestReceipt):
+    tested_at: str = Field(min_length=1, max_length=40)
+    current: bool
+
+    @model_validator(mode="after")
+    def valid_timestamp(self):
+        _saved_work_time(self.tested_at)
+        return self
+
+
 class AgentTaskResponse(BaseModel):
     id: str
     objective: str
@@ -162,6 +177,7 @@ class AgentTaskResponse(BaseModel):
     attempts: int
     private_required: bool = False
     coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
+    test_result: AgentTestResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
     outputs: list[AgentOutputResponse] = Field(
@@ -173,6 +189,7 @@ class AgentTaskResponse(BaseModel):
 class AgentTaskSummaryResponse(AgentTaskResponse):
     summary: Literal[True] = True
     outputs: list[AgentOutputResponse] = Field(default_factory=list, exclude=True)
+    test_result: AgentTestResultResponse | None = Field(default=None, exclude=True)
 
 
 class AgentListResponse(BaseModel):

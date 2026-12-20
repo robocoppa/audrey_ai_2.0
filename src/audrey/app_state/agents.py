@@ -15,7 +15,9 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
@@ -89,6 +91,50 @@ class AgentTaskContextError(AgentTaskConflictError):
 
 class AgentOutputLimitError(AgentTaskError):
     """All eight durable output identities have already been used."""
+
+
+_TEST_OUTPUT_BYTES = 4096
+_TEST_CONTROLS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+class WorkspaceTestReceipt(BaseModel):
+    """The runner reports one outcome. Audrey owns timestamps and freshness."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    revision: int = Field(ge=1, le=2**63 - 1)
+    preset: Literal["python-unittest"]
+    status: Literal["passed", "failed", "no_tests", "timeout", "error"]
+    exit_code: int | None = Field(ge=0, le=255)
+    tests_run: int = Field(ge=0, le=2**31 - 1)
+    failures: int = Field(ge=0, le=2**31 - 1)
+    errors: int = Field(ge=0, le=2**31 - 1)
+    skipped: int = Field(ge=0, le=2**31 - 1)
+    duration_ms: int = Field(ge=0, le=2**31 - 1)
+    output: str
+    truncated: bool
+
+    @model_validator(mode="after")
+    def validate_outcome(self):
+        if self.status == "passed" and (
+            self.exit_code != 0 or self.failures or self.errors or self.tests_run <= self.skipped
+        ):
+            raise ValueError("A passing test run needs successful, executed tests.")
+        if self.status == "no_tests" and (self.failures or self.errors or self.tests_run > self.skipped):
+            raise ValueError("Test results contradict the empty run.")
+        text = self.output.replace("\r\n", "\n").replace("\r", "\n")
+        data = _TEST_CONTROLS.sub("", text).encode("utf-8")
+        self.truncated = self.truncated or len(data) > _TEST_OUTPUT_BYTES
+        self.output = data[:_TEST_OUTPUT_BYTES].decode("utf-8", errors="ignore")
+        return self
+
+
+def validate_test_receipt(receipt: dict) -> dict:
+    """Never include untrusted test output in an error or an activity event."""
+    try:
+        return WorkspaceTestReceipt.model_validate(receipt).model_dump()
+    except ValidationError:
+        raise AgentTaskError("Invalid coding test result.") from None
 
 
 def _output_links(result: str, outputs: list[dict]) -> str:
@@ -232,6 +278,12 @@ class AgentsRepository:
         _integer(record["operation_base"], 0, record["operations"] if record["coding_workspace"] else 0)
         record["input_requests"], record["input_request_count"] = self._input_history(record["task_id"])
         record["project_context"] = self._project_contexts.public(task_id=record["task_id"], user_id=record["user_id"])
+        if record["coding_workspace"]:
+            work = next(step for step in record["steps"] if step["id"] == "research")
+            if receipt := work.get("test_result"):
+                record["test_result"] = {
+                    **receipt, "current": self._test_current(record["user_id"], record["project_context"], receipt),
+                }
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
         record["file_inputs"] = self._file_inputs_public(record["task_id"], record["user_id"])
         return record
@@ -298,7 +350,7 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
-                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision"}}
+                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -306,6 +358,7 @@ class AgentsRepository:
             "input_requests": [dict(item) for item in record["input_requests"]],
             "project_context": record["project_context"],
             **({"coding_workspace": True} if record["coding_workspace"] else {}),
+            **({"test_result": dict(record["test_result"])} if record.get("test_result") else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
             **({"file_inputs": record["file_inputs"]} if record["file_inputs"] is not None else {}),
         }
@@ -592,6 +645,36 @@ class AgentsRepository:
             return dict(self._conn.execute("SELECT * FROM app_agent_outputs WHERE file_id=?", (file_id,)).fetchone())
 
         return await asyncio.to_thread(self._transaction, work)
+
+    def _test_current(self, user_id: str, project: dict | None, receipt: dict) -> bool:
+        """Another Agent can advance the Project without modifying this task."""
+        if not project or not project["available"]:
+            return False
+        latest = self._conn.execute(
+            "SELECT MAX(revision) FROM app_coding_workspace_revisions WHERE user_id=? AND project_id=?",
+            (user_id, project["project_id"]),
+        ).fetchone()[0]
+        return latest == receipt["revision"]
+
+    def record_workspace_test(self, record: dict, receipt: dict) -> dict:
+        """Publish one receipt in the native workspace tool's fenced transaction."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("Test results require a coding task transaction.")
+        live = self._lease(record["task_id"], record["lease_token"], record["fence"])
+        if (not live["coding_workspace"] or live["user_id"] != record["user_id"] or live["revision"] != record["revision"]
+                or not any(step["id"] in {"research", "review"} and step["status"] == "running" for step in live["steps"])):
+            raise AgentTaskConflictError("The coding test stage changed.")
+        self._context(live)
+        self._account(live)
+        self._budget(live)
+        saved = validate_test_receipt(receipt)
+        if not self._test_current(live["user_id"], live["project_context"], saved):
+            raise AgentTaskConflictError("The coding workspace changed before the test result was saved.")
+        saved["tested_at"] = _stamp(self._clock())
+        work = next(step for step in live["steps"] if step["id"] == "research")
+        work["test_result"] = saved
+        self._save(live)
+        return {**saved, "current": True}
 
     def record_workspace_edit(self, record: dict, revision: int) -> None:
         """Retire older snapshots in the same transaction as the edit.
@@ -924,6 +1007,9 @@ class AgentsRepository:
                     self._project_contexts.public(task_id=payload["id"], user_id=user_id) != payload.get("project_context")
                 ) or (
                     self._file_inputs_public(payload["id"], user_id) != payload.get("file_inputs")
+                ) or (
+                    (receipt := payload.get("test_result")) is not None
+                    and receipt["current"] != self._test_current(user_id, payload.get("project_context"), receipt)
                 ):
                     raise AgentTaskConflictError("Agent task changed. Refresh before trying again.")
 

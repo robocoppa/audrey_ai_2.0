@@ -15,6 +15,7 @@ import {
   listProjects,
   type AgentTask,
   type AgentTaskStatus,
+  type AgentTestResult,
   type AgentInputRequest,
   type AudreyProject,
   type AudreyProjectFile,
@@ -79,6 +80,8 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         ...(privateRequired !== undefined ? { private_required: privateRequired } : {}),
         result: saved.result,
         outputs: task.outputs ?? saved.outputs,
+        // Summaries omit tests. Detail reads recheck the workspace even when the task revision stays the same.
+        test_result: saved.test_result,
         file_inputs: task.file_inputs ?? saved.file_inputs,
         input_requests: sameRevision ? saved.input_requests : task.input_requests,
         steps: task.steps.map((step) => {
@@ -1019,7 +1022,7 @@ function AgentTasksWorkspace({
                         onChange={(event) => setComposerCodingWorkspace(event.target.checked)} />
                       Coding workspace
                     </label>
-                    <p id="agent-coding-workspace-help">Save and revise source files in this Project.</p>
+                    <p id="agent-coding-workspace-help">Save and revise this Project’s code. The agent can run Python unit tests in an isolated environment without internet access or extra packages.</p>
                   </div> : null}
                   {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
                     projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
@@ -1086,6 +1089,8 @@ function AgentTasksWorkspace({
                       </section>
                       <AgentRecentActivity key={selected.id} task={selected} visible={visible && !sidebarOpen} timezone={timezone} />
                     </div>
+                    {selected.coding_workspace && selected.test_result ?
+                      <AgentTests key={selected.id} test={selected.test_result} timestamp={timestamp} /> : null}
                     <AgentOutputs key={`${selected.id}:${visible}`} outputs={selected.outputs} />
                     <section className="agents-result" aria-labelledby="agent-result-title">
                       <h3 id="agent-result-title" className="message-label">Result</h3>
@@ -1119,6 +1124,34 @@ function AgentTasksWorkspace({
         }} /> : null}
     </section>
   );
+}
+
+function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (value: string) => string }) {
+  const status = { passed: "Passed", failed: "Failed", no_tests: "No tests ran", timeout: "Timed out", error: "Test error" }[test.status];
+  const tone = !test.current || test.status === "no_tests" ? "paused" : test.status === "passed" ? "completed" : "failed";
+  const summary = [
+    `Revision ${test.revision}`,
+    test.current ? "" : status,
+    test.tests_run ? `${test.tests_run} test${test.tests_run === 1 ? "" : "s"}` : "",
+    test.failures ? `${test.failures} failure${test.failures === 1 ? "" : "s"}` : "",
+    test.errors ? `${test.errors} error${test.errors === 1 ? "" : "s"}` : "",
+    test.skipped ? `${test.skipped} skipped` : "",
+  ].filter(Boolean).map((item) => item.replaceAll(" ", "\u00a0")).join(" · ");
+  return <details className="agents-tests agents-detail-summary agents-step-details" aria-label="Python tests">
+    <summary>
+      <strong>Python tests</strong>
+      <span className={`agents-status agents-status-${tone}`}>{test.current ? status : "Out of date"}</span>
+      <span className="agents-test-summary">{summary}</span>
+      <span className="agents-step-save-action">Details</span>
+    </summary>
+    <div className="agents-test-info">
+      <time dateTime={test.tested_at} title={test.tested_at}>{timestamp(test.tested_at)}</time>
+      {" · "}{test.duration_ms < 1000 ? `${test.duration_ms} ms` : `${(test.duration_ms / 1000).toFixed(1)} s`}
+      {test.exit_code !== null ? ` · Exit code ${test.exit_code}` : null}
+      {test.truncated ? " · Output\u00a0shortened" : null}
+    </div>
+    {test.output ? <pre aria-label="Test output" tabIndex={0}>{test.output}</pre> : null}
+  </details>;
 }
 
 function AgentStepProgress({ step, timestamp }: { step: AgentTask["steps"][number]; timestamp: (value: string) => string }) {

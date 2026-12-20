@@ -1,0 +1,235 @@
+"""Exercise the worker's actual socket and process lifetime with a fake runtime."""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "broker", Path(__file__).resolve().parents[1] / "code-worker" / "broker.py",
+)
+broker = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(broker)
+
+
+@pytest.fixture
+def runtime(tmp_path, monkeypatch):
+    child = tmp_path / "runtime.py"
+    child.write_text('''
+import json, os, sys, time
+from pathlib import Path
+
+assert sys.flags.isolated and sys.dont_write_bytecode
+assert "PARENT_SECRET" not in os.environ
+assert sys.argv == [__file__]
+files = json.load(sys.stdin)
+mode = "canary" if set(files) == {"test_canary.py"} else files["pkg/tests.py"]
+home = Path(__file__).parent
+(home / mode).write_text(json.dumps([os.getpid(), os.getcwd()]))
+print("SECRET ON STDERR", file=sys.stderr)
+if mode.startswith("hang"):
+    time.sleep(30)
+if mode == "flood":
+    sys.stdout.buffer.write(b"X" * 2**21)
+    time.sleep(30)
+if mode == "crash":
+    sys.exit(1)
+if mode == "malformed":
+    print("not-json")
+    sys.exit()
+receipt = dict(status="passed", exit_code=0, tests_run=1, failures=0, errors=0, skipped=0,
+               output="", truncated=False)
+if mode == "extra":
+    receipt["revision"] = 999
+if mode == "oversize":
+    receipt["output"] = "🌲" * 1025
+if mode == "false-pass" or (mode == "canary" and (home / "bad-canary").exists()):
+    receipt["tests_run"] = 0
+if mode == "failed":
+    receipt.update(status="failed", failures=1, exit_code=1, output="an assertion failed")
+print(json.dumps(receipt))
+''')
+    monkeypatch.setenv("PARENT_SECRET", "sensitive")
+    monkeypatch.setattr(broker, "RUNTIME", child)
+    return tmp_path
+
+
+def _request(mode="ok"):
+    return {"preset": "python-unittest", "revision": 12, "files": {"pkg/tests.py": mode}}
+
+
+def _line(request):
+    return json.dumps(request).encode() + b"\n"
+
+
+@pytest.mark.parametrize("files", [
+    {}, {f"{i}.py": "" for i in range(33)}, {"test.py": True}, {"../tests.py": ""},
+    {"a/../b.py": ""}, {"a//b.py": ""}, {"/pkg/tests.py": ""}, {"sub\\path": ""},
+    {"a\x00.py": ""}, {"a.py": "\x00"}, {"test.py": "\ud800"}, {"a" * 201: ""},
+    {"pkg": "", "Pkg/test.py": ""}, {"UP.py": "", "up.py": ""}, {"a.py": "🌲" * 16385},
+    {f"{i}.py": "x" * 65536 for i in range(9)},
+])
+def test_broker_rejects_invalid_trees(files):
+    with pytest.raises(ValueError):
+        broker._request(_line({**_request(), "files": files}))
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"preset":"python-unittest","revision":1,"files":{"t.py":"x","t.py":"y"}}\n',
+    _line({**_request(), "command": "shell"}), _line({**_request(), "preset": "other"}),
+    _line({**_request(), "revision": True}), _line({**_request(), "revision": 0}),
+    _line({**_request(), "revision": 2**63}), _line(_request())[:-1], b"\xff\n",
+    b" " * (2 * 1024 * 1024) + b"\n",
+])
+def test_broker_rejects_invalid_envelopes(raw):
+    with pytest.raises(ValueError):
+        broker._request(raw)
+
+
+async def _connect(path):
+    async with asyncio.timeout(3):
+        while True:
+            try:
+                return await asyncio.open_unix_connection(path)
+            except (ConnectionRefusedError, FileNotFoundError):
+                await asyncio.sleep(.01)
+
+
+@asynccontextmanager
+async def _serving(home):
+    path = home / "broker.sock"
+    server = asyncio.create_task(broker.serve(path))
+    try:
+        yield path
+    finally:
+        server.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait_for(server, 3)
+
+
+async def _submit(path, mode):
+    reader, writer = await _connect(path)
+    writer.write(_line(_request(mode)))
+    await writer.drain()
+    return reader, writer
+
+
+async def _receive(reader, writer):
+    try:
+        async with asyncio.timeout(3):
+            return json.loads(await reader.readline())
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def _marker(path):
+    async with asyncio.timeout(2):
+        while True:
+            try:
+                return json.loads(await asyncio.to_thread(path.read_text))
+            except (FileNotFoundError, ValueError):
+                await asyncio.sleep(.01)
+
+
+def _assert_reaped(pid, cwd):
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+    assert not Path(cwd).exists()
+
+
+async def test_socket_canary_isolation_and_actual_result(runtime, capfd):
+    async with _serving(runtime) as path:
+        result = await _receive(*await _submit(path, "failed"))
+        assert result == {
+            "preset": "python-unittest", "revision": 12, "status": "failed", "exit_code": 1,
+            "tests_run": 1, "errors": 0, "failures": 1, "skipped": 0, "truncated": False,
+            "output": "an assertion failed", "duration_ms": result["duration_ms"],
+        }
+        assert 0 <= result["duration_ms"] <= 3000
+        assert (await asyncio.to_thread(path.stat)).st_mode & 0o777 == 0o660
+        canary = await _marker(runtime / "canary")
+        job = await _marker(runtime / "failed")
+        assert canary[0] != job[0] and canary[1] != job[1]
+        _assert_reaped(*canary)
+        _assert_reaped(*job)
+        reader, writer = await _connect(path)
+        writer.write(b"not-json\n")
+        assert await _receive(reader, writer) == {"error": "invalid"}
+        reader, writer = await _connect(path)
+        writer.write(_line(_request("first")) + _line(_request("second")))
+        assert await _receive(reader, writer) == {"error": "invalid"}
+        assert not await asyncio.to_thread((runtime / "first").exists)
+        assert not await asyncio.to_thread((runtime / "second").exists)
+    assert "SECRET" not in str(capfd.readouterr())
+    assert not await asyncio.to_thread(path.exists)
+
+
+async def test_startup_requires_a_real_passing_canary(runtime):
+    await asyncio.to_thread((runtime / "bad-canary").touch)
+    path = runtime / "broker.sock"
+    with pytest.raises(ValueError):
+        await asyncio.wait_for(broker.serve(path), 2)
+    assert not await asyncio.to_thread(path.exists)
+
+
+@pytest.mark.parametrize("mode", ["flood", "crash", "malformed", "extra", "false-pass", "oversize"])
+async def test_child_failure_cannot_forge_or_flood_receipts(runtime, mode):
+    async with _serving(runtime) as path:
+        assert await _receive(*await _submit(path, mode)) == {"error": "unavailable"}
+        _assert_reaped(*await _marker(runtime / mode))
+
+
+async def test_hard_timeout_reaps_process_and_frees_slot(runtime, monkeypatch):
+    monkeypatch.setattr(broker, "JOB_SECONDS", .5)
+    async with _serving(runtime) as path:
+        result = await _receive(*await _submit(path, "hang"))
+        assert result["status"] == "timeout" and result["exit_code"] is None
+        _assert_reaped(*await _marker(runtime / "hang"))
+        assert (await _receive(*await _submit(path, "next")))["status"] == "passed"
+
+
+async def test_disconnect_drops_active_and_queued_work_and_excess_is_rejected(runtime, monkeypatch):
+    monkeypatch.setattr(broker, "MAX_QUEUED", 1)
+    async with _serving(runtime) as path:
+        _, active = await _submit(path, "hang")
+        pid, cwd = await _marker(runtime / "hang")
+        _, queued = await _submit(path, "cancelled")
+        assert await _receive(*await _connect(path)) == {"error": "busy"}
+        queued.close()
+        await queued.wait_closed()
+        async with asyncio.timeout(2):
+            while True:
+                reader, waiting = await _connect(path)
+                waiting.write(_line(_request("next")))
+                try:
+                    message = await asyncio.wait_for(reader.readline(), .05)
+                except TimeoutError:
+                    break
+                except ConnectionResetError:
+                    message = b""
+                assert not message or json.loads(message) == {"error": "busy"}
+                waiting.close()
+                await asyncio.sleep(.01)
+        assert not await asyncio.to_thread((runtime / "next").exists)
+        active.close()
+        await active.wait_closed()
+        assert (await _receive(reader, waiting))["status"] == "passed"
+        _assert_reaped(pid, cwd)
+        assert not await asyncio.to_thread((runtime / "cancelled").exists)
+
+
+async def test_shutdown_cancels_current_worker_and_drains_queue(runtime):
+    async with _serving(runtime) as path:
+        _, active = await _submit(path, "hang")
+        child = await _marker(runtime / "hang")
+        _, queued = await _submit(path, "cancelled")
+    active.close()
+    queued.close()
+    _assert_reaped(*child)
+    assert not await asyncio.to_thread((runtime / "cancelled").exists)

@@ -327,6 +327,14 @@ In a forced rejection check, replaying the rejected JSON led Qwen to
 repeat the mistake with escaped newlines. Retrying from the original
 source with only the parser diagnosis produced a valid saved edit.
 
+**Python test execution.** A fresh disposable Agent using Tower's local
+`qwen4:latest` through passthrough wrote a two-file library and two
+unittest cases. The requested first implementation was deliberately wrong.
+The laptop WASI worker observed two failures on revision 1. Qwen changed
+the implementation, then Work and Review each ran both tests successfully
+on revision 2. This demonstrates one short repair cycle with real test
+feedback. Longer projects and independent acceptance remain unverified.
+
 ### Q4, Q8, and multi-token prediction
 
 Quantization stores model weights at lower precision to reduce memory. Q4 and

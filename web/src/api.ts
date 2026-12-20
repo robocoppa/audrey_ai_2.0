@@ -641,11 +641,28 @@ export interface AgentWorkCheckpoint {
   saved_at: string;
 }
 
+export interface AgentTestResult {
+  revision: number;
+  preset: "python-unittest";
+  status: "passed" | "failed" | "no_tests" | "timeout" | "error";
+  exit_code: number | null;
+  tests_run: number;
+  failures: number;
+  errors: number;
+  skipped: number;
+  duration_ms: number;
+  output: string;
+  truncated: boolean;
+  tested_at: string;
+  current: boolean;
+}
+
 export interface AgentTask {
   title?: string;
   summary?: boolean;
   private_required?: boolean;
   coding_workspace?: boolean;
+  test_result?: AgentTestResult;
   id: string;
   objective: string;
   status: AgentTaskStatus;
@@ -765,6 +782,20 @@ function checkpointText(value: unknown, bytes: number): value is string {
 function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.private_required !== undefined && typeof task.private_required !== "boolean") {
     throw new ApiError(502, "The saved agent's processing mode could not be read. Refresh this agent.");
+  }
+  if (task?.test_result !== undefined) {
+    const test = task.test_result;
+    if (!test || typeof test !== "object" || task.coding_workspace !== true || task.summary
+      || test.preset !== "python-unittest" || !["passed", "failed", "no_tests", "timeout", "error"].includes(test.status)
+      || !Number.isSafeInteger(test.revision) || test.revision < 1 || !utcProgressTime(test.tested_at)
+      || typeof test.current !== "boolean" || typeof test.truncated !== "boolean"
+      || typeof test.output !== "string" || new TextEncoder().encode(test.output).byteLength > 4096
+      || (test.exit_code !== null && !Number.isSafeInteger(test.exit_code))
+      || [test.tests_run, test.failures, test.errors, test.skipped, test.duration_ms].some((n) => !Number.isSafeInteger(n) || n < 0)
+      || (test.status === "passed" && (test.exit_code !== 0 || test.tests_run <= test.skipped || test.failures || test.errors))
+      || (test.status === "no_tests" && (test.tests_run > test.skipped || test.failures || test.errors))) {
+      throw new ApiError(502, "The saved test result could not be read. Refresh this agent.");
+    }
   }
   if (Array.isArray(task?.steps)) {
     task = { ...task, steps: task.steps.map((step) => {

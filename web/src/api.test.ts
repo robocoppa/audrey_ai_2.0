@@ -563,6 +563,27 @@ describe("saved agent task requests", () => {
     expect((await createAgentTask("Prepare a checklist", "new-task")).outputs).toEqual([savedOutput]);
   });
 
+  it("keeps bounded Python test results only on coding task details", async () => {
+    const test_result = { revision: 7, preset: "python-unittest", status: "passed", exit_code: 0, tests_run: 3,
+      failures: 0, errors: 0, skipped: 0, duration_ms: 350, output: "OK", truncated: false, tested_at: progress.saved_at, current: false };
+    const detail = { coding_workspace: true, test_result };
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce(jsonResponse(detail));
+    expect((await getAgentTask("owned")).test_result).toEqual(test_result);
+    for (const bad of [
+      { current: "true" }, { preset: "other" }, { output: "🌧".repeat(1025) }, { output: {} }, { skipped: 3 },
+      { tests_run: 0 }, { failures: 1 }, { exit_code: 1 }, { revision: -1 }, { tested_at: "never" }, { duration_ms: -1 },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...detail, test_result: { ...test_result, ...bad } }));
+      await expect(getAgentTask("owned")).rejects.toThrow("The saved test result could not be read.");
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ test_result }));
+    await expect(getAgentTask("owned")).rejects.toThrow("The saved test result could not be read.");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ ...detail, summary: true }] }));
+    await expect(listAgentTasks()).rejects.toThrow("The saved test result could not be read.");
+  });
+
   it("retains the recorded workspace revision of each ZIP without inferring it for old downloads", async () => {
     const archive = { ...output, filename: "library.zip" };
     const outputs = [
