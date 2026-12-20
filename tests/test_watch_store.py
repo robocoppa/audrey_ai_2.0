@@ -592,6 +592,37 @@ async def test_research_and_watch_claims_serialize_per_owner_but_allow_other_own
     assert await state.store.watches.claim() is None
 
 
+@pytest.mark.parametrize("worker", ["enabled", "unavailable", "disabled"])
+async def test_ready_watch_can_take_checkpoint_turn_without_stranding_the_agent(state, worker):
+    watch = await _create(state)
+    agents = state.store.agents
+    await agents.create(user_id=state.owner.user_id, objective="Summarize", request_id="agent")
+    task = await agents.claim(max_attempts=1)
+    lease = dict(task_id=task["id"], lease_token=task["lease_token"], fence=task["fence"])
+    await agents.reserve_operation(**lease, step_id="plan")
+    await agents.checkpoint(**lease, step_id="plan", result="Plan")
+    op = await agents.reserve_operation(**lease, step_id="research")
+    await state.store.watches.run_now(**_key(state, watch))
+    assert await state.store.watches.claim() is None
+    saved = await agents.commit_work_checkpoint(
+        **lease, operation_id=op, label="Outline", summary="Outline ready.", next_step="Draft",
+        watches_enabled=worker != "disabled",
+    )
+    if worker == "disabled":
+        assert saved["status"] == "running" and saved["lease_token"] == task["lease_token"]
+        return
+    assert saved["status"] == "queued" and await agents.claim(max_attempts=1) is None
+    if worker == "enabled":
+        run = await state.store.watches.claim()
+        state.clock.advance(5)
+        assert await agents.claim(max_attempts=1) is None
+        await _complete(state, run)
+    else:
+        state.clock.advance(5)
+    resumed = await agents.claim(max_attempts=1)
+    assert resumed["id"] == task["id"] and resumed["attempts"] == 1
+
+
 async def test_expired_lease_and_bounded_retries_charge_uncertain_work(state):
     watch = await _create(state)
     first = await _claim(state, watch)

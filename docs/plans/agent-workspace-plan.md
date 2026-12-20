@@ -1144,10 +1144,24 @@ chunk. A finished task's **Run again** starts fresh Work and Review with the
 same Plan. Unfinished reruns preserve their checkpoints. The Work view shows
 the saved checkpoints and marks a revised next action.
 
-`agent_tasks.max_work_checkpoints` defaults to three. The supported range is
-zero to five per Work stage. Operations count across all passes. Audrey records
-cumulative time. New and explicitly rerun Agents use `max_active_seconds: null`
-by default. A numeric setting enforces a cumulative wall-clock limit.
+Each saved Work checkpoint offers the worker slot to waiting Agents. A ready
+Watch for the same account can also take a turn. With no contention, the Agent
+continues immediately. A queued continuation keeps its attempt and Plan, gets a
+fresh lease, and rechecks access and inputs. Each model call independently
+releases its GPU slot. A running call finishes before the next turn.
+
+`agent_tasks.max_work_checkpoints` defaults to three per progress window.
+Zero disables checkpoints. The five latest checkpoints stay visible.
+Ordinary Work starts a fresh operation window and counts a new finding as
+checkpoint one. Audrey compares the words in the latest summaries and keeps
+up to 32 private fingerprints of successful calculator and file results.
+This lets another batch advance even when only its numbers change. Repeating
+recent findings with a new label or counter consumes the remaining allowance.
+Coding still requires a changed source tree for
+automatic renewal. Audrey retains operation receipts and cumulative active
+time. The default `max_active_seconds: null` allows long jobs. A numeric
+setting limits time under lease and excludes time queued between claims.
+The Work and Review stall timer follows streamed generation progress.
 
 The focused [installed smoke](../reference/live-smoke-testing.md#installed-knowledge-agent-smoke)
 uses a separate ASGI application and temporary canonical data, plus the real task

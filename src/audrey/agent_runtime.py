@@ -23,6 +23,7 @@ from audrey.agent_dispatch import (
     AgentReviewRepair,
     AgentStepTimer,
     AgentWorkCheckpoint,
+    work_checkpoint_count,
 )
 from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, AgentTaskLimitError
 
@@ -56,6 +57,7 @@ class AgentRuntime:
         step_timeout_seconds: float = 600,
         max_output_chars: int = 64000,
         max_work_checkpoints: int = DEFAULT_WORK_CHECKPOINTS,
+        wake_watches: Callable[[], None] | None = None,
     ) -> None:
         if not math.isfinite(poll_seconds) or not 0 < poll_seconds <= 60:
             raise ValueError("Invalid agent polling interval.")
@@ -77,6 +79,7 @@ class AgentRuntime:
         self.max_concurrent_users = max_concurrent_users
         self.step_timeout_seconds, self.max_output_chars = step_timeout_seconds, max_output_chars
         self.max_work_checkpoints = max_work_checkpoints
+        self.wake_watches = wake_watches
         self._wake = asyncio.Event()
         self._run_lock = asyncio.Lock()
         self._worker: asyncio.Task[None] | None = None
@@ -282,12 +285,21 @@ class AgentRuntime:
                 step = next(step for step in task["steps"] if step["id"] == "research")
                 # A coding edit may have renewed the allowance since we
                 # dispatched. Its live counter is checked inside the commit.
-                if not task.get("coding_workspace") and len(step.get("work_checkpoints", [])) >= self.max_work_checkpoints:
+                if not task.get("coding_workspace") and work_checkpoint_count(step) >= self.max_work_checkpoints:
                     raise _RejectedStepError("Work reached its checkpoint limit before finishing.")
                 task = await self.repository.commit_work_checkpoint(
                     **lease, operation_id=operation_id, label=result.label, summary=result.summary,
                     next_step=result.next_step, replanned=result.replanned, max_checkpoints=self.max_work_checkpoints,
+                    result_digests=result.result_digests,
+                    watches_enabled=self.wake_watches is not None,
                 )
+                if task["status"] == "queued":
+                    if self.wake_watches is not None:
+                        self.wake_watches()
+                    # Ending this claim immediately wakes the dispatcher. Its
+                    # next claim rechecks owner, sources and the current queue.
+                    return None
+                input_correction = None
                 continue
             if isinstance(result, AgentInputRequest):
                 if step_id not in {"plan", "research"}:

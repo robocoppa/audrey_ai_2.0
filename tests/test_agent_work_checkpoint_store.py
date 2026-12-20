@@ -136,6 +136,83 @@ async def test_checkpoint_history_is_ordered_and_respects_current_configured_cap
         await _commit(state, task, operation, max_checkpoints=5)
 
 
+async def test_checkpoint_hands_off_across_accounts_and_restart_without_charging_wait_or_hiding_expiry(state):
+    task, operation = await _work(state, limits={"max_operations": 2})
+    agents = state.store.agents
+    state.clock.advance(1)
+    other = await _create(state, user_id=state.other.user_id)
+    saved = await _commit(state, task, operation)
+    assert saved["status"] == "queued" and saved["active_seconds"] == 1
+    assert not saved["lease_token"] and saved["lease_expires_at"] is None
+    public = await _get(state, task)
+    assert public["steps"][1]["status"] == "pending"
+    assert not {"yield_order", "checkpoint_count"} & public["steps"][1].keys()
+    with pytest.raises(AgentTaskConflictError):
+        await _commit(state, task, operation)
+    with pytest.raises(AgentTaskConflictError):
+        await agents.reserve_operation(**_lease(task), step_id="research")
+
+    reopened = ApplicationStore(state.store.path)
+    reopened.agents._clock = state.clock
+    try:
+        first = await reopened.agents.claim(max_attempts=1)
+        assert first["id"] == other["id"]
+        state.clock.advance(15)
+        resumed = await reopened.agents.claim(max_attempts=1)
+        assert resumed["id"] == task["id"] and resumed["attempts"] == 1
+        assert resumed["active_seconds"] == 1 and resumed["operations"] == 2
+        assert resumed["steps"][1]["work_checkpoints"] == saved["steps"][1]["work_checkpoints"]
+        assert resumed["fence"] > task["fence"]
+        await reopened.agents.reserve_operation(**_lease(resumed), step_id="research")
+        state.clock.advance(61)
+        assert await reopened.agents.claim(max_attempts=1) is None
+        failed = await _get(state, task)
+        assert failed["status"] == "failed" and "retry limit" in failed["error"]
+    finally:
+        reopened.close()
+
+
+async def test_same_time_yields_rotate_including_an_older_continuation(state):
+    task, operation = await _work(state)
+    second = await _create(state, request_id="second")
+    agents = state.store.agents
+    assert (await _commit(state, task, operation))["status"] == "queued"
+    for expected in (second, task, second, task):
+        claimed = await agents.claim(max_attempts=1)
+        assert claimed["id"] == expected["id"] and claimed["attempts"] == 1
+        if claimed["current_step"] == "plan":
+            claimed = await _step(state, claimed, "plan")
+        assert await agents.claim() is None
+        op = await agents.reserve_operation(**_lease(claimed), step_id="research")
+        assert (await _commit(state, claimed, op))["status"] == "queued"
+    await _act(state, task, "cancel")
+    final = await agents.claim(max_attempts=1)
+    assert final["id"] == second["id"]
+    assert (await _get(state, task))["status"] == "cancelled"
+
+
+async def test_repeated_findings_cannot_extend_operations_with_new_labels_and_pass_numbers(state):
+    task, operation = await _work(state, limits={"max_operations": 2})
+    lease = _lease(task)
+    agents = state.store.agents
+    for i, summary in enumerate(("Part 1 complete.", "part 2 COMPLETE!", "Part   3 complete")):
+        if i:
+            operation = await agents.reserve_operation(**lease, step_id="research")
+        task = await _commit(state, task, operation, summary=summary, label=f"Part {i}", next_step=f"Do part {i+1}")
+    with pytest.raises(AgentTaskError, match="operation allowance exhausted"):
+        await agents.reserve_operation(**lease, step_id="research")
+
+
+async def test_renewed_noncoding_window_survives_rerun_with_lifetime_receipts(state):
+    task, operation = await _work(state, limits={"max_operations": 2})
+    await _commit(state, task, operation)
+    await state.store.agents.fail(**_lease(task), error="Stopped")
+    await _act(state, task, "rerun")
+    retry = await state.store.agents.claim()
+    assert retry["operations"] == 2 and retry["steps"][1]["work_checkpoints"]
+    assert (await _step(state, retry, "research"))["operations"] == 3
+
+
 async def test_coding_edits_renew_allowance_and_roll_visible_history_without_duplicate_commits(state):
     app, task, _ = await _coding_task(state, "original")
     agents = state.store.agents

@@ -318,8 +318,9 @@ async def test_titles_and_every_research_round_enter_background_admission_at_tra
     # The optional title and every real model dispatch use the same admission
     # policy. Inspect the HTTP boundary rather than a caller-supplied argument.
     assert len(state.model_admissions) == (4 if step_id == "research" else 2)
-    for request in _content_requests(state, include_titles=True):
-        assert not request["stream"] and "num_ctx" not in request["options"]
+    for index, request in enumerate(_content_requests(state, include_titles=True)):
+        assert request["stream"] is (index > 0 and step_id in {"research", "review"})
+        assert "num_ctx" not in request["options"]
     for workload, inflight, gpu in state.model_admissions:
         assert workload == "background"
         assert inflight.get(state.owner.storage_namespace) == 1
@@ -550,14 +551,15 @@ async def test_generation_budget_bounds_an_oversized_request_to_the_stage_limit(
     task = await _step(state, step_id)
     if step_id == "research":
         state.responses.extend([_search(), _answer()])
-    original_chat = OllamaClient.chat
+    method = "chat" if step_id == "plan" else "chat_stream"
+    original_chat = getattr(OllamaClient, method)
 
-    async def oversized_request(client, **kwargs):
+    def oversized_request(client, **kwargs):
         # Exercise the real transport guard even if a caller overrequests tokens.
         kwargs["options"] = {"num_predict": 8192}
-        return await original_chat(client, **kwargs)
+        return original_chat(client, **kwargs)
 
-    monkeypatch.setattr(OllamaClient, "chat", oversized_request)
+    monkeypatch.setattr(OllamaClient, method, oversized_request)
     await state.executor(task, step_id)
     assert all(
         request["options"]["num_predict"] == expected for request in _content_requests(state)
@@ -1447,6 +1449,47 @@ def _save_module(revision):
 
 def _frame(body):
     return (json.dumps(body) + "\n").encode()
+
+
+@pytest.mark.parametrize("step_id", ["research", "review"])
+async def test_agent_stream_refreshes_stall_timer_during_ordinary_work_and_review(state, step_id, caplog):
+    task = await _step(state, step_id)
+
+    class Frames(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            before = deadline.when()
+            yield _frame({"done": False, "message": {"content": ""}})
+            assert deadline.when() == before
+            yield _frame({"done": False, "message": {"thinking": "PRIVATE_THOUGHT"}})
+            assert deadline.when() > before
+            yield _frame({"done": False, "message": {"content": "Long "}})
+            yield _frame(_answer("answer."))
+
+    state.responses.append(httpx.Response(200, stream=Frames()))
+    async with asyncio.timeout(10) as deadline:
+        task["_step_timer"] = AgentStepTimer(deadline, 10)
+        assert await state.executor(task, step_id) == "Long answer."
+    calls = _content_requests(state)
+    assert len(calls) == 1 and calls[0]["stream"]
+    assert "PRIVATE_THOUGHT" not in caplog.text + json.dumps(calls)
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+
+
+@pytest.mark.parametrize("ending,error", [
+    (b"", OllamaError),
+    (b"BAD_STREAM_LINE\n" + _frame(_answer("")), OllamaError),
+    (_frame(_answer("", done_reason="length")), AgentDispatchStoppedError),
+], ids=["eof", "malformed", "truncated"])
+async def test_incomplete_ordinary_turn_never_retries_or_dispatches_buffered_tools(state, ending, error):
+    task = await _step(state, "research")
+    first = _frame({"done": False, "message": _search()["message"]})
+    state.responses.append(httpx.Response(200, content=first + ending))
+    with pytest.raises(error):
+        await state.executor(task, "research")
+    assert len(_content_requests(state)) == 1 and not state.tool_requests
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
 
 
 @pytest.mark.parametrize("unusable", ["", "x" * 60001], ids=["empty", "oversize"])
@@ -4143,7 +4186,7 @@ async def test_activity_never_reports_blocked_or_uninvoked_tools(state, name, ar
         _answer("Handled invalid tool arguments."),
     ])
     if name == "web_search":
-        with pytest.raises(json.JSONDecodeError):
+        with pytest.raises(OllamaError, match="Invalid agent tool arguments"):
             await state.executor(task, "research")
     else:
         with pytest.raises(AgentDispatchStoppedError, match="unavailable"):

@@ -7,8 +7,10 @@ import json
 import pytest
 from test_agent_executor import (
     _answer,
+    _calculate_call,
     _content_requests,
     _file_call,
+    _progress_call,
     _search,
     _step,
     _task_context,
@@ -18,6 +20,7 @@ from test_agent_executor import state as state
 
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
 from audrey.agent_executor import _work_checkpoint_result
+from audrey.agent_runtime import AgentRuntime
 
 
 def envelope(**changes):
@@ -122,6 +125,52 @@ async def test_incomplete_generation_never_returns_a_work_checkpoint(state):
     state.responses.append(_answer(envelope(), done_reason="length"))
     with pytest.raises(AgentDispatchStoppedError, match="Work reached the local model's output limit"):
         await state.executor(task, "research")
+
+
+async def test_work_round_boundary_offers_a_continuation_when_progress_is_possible(state):
+    state.app.state.cfg.raw["agent_tasks"]["max_tool_rounds"] = 1
+    task = await _step(state, "research")
+    state.responses.extend([_search(), _answer(envelope())])
+    result = await state.executor(task, "research")
+    assert isinstance(result, AgentWorkCheckpoint)
+    initial, boundary = _content_requests(state)
+    assert "checkpoint between parts" in json.dumps(initial).lower()
+    assert not boundary.get("tools")
+    assert "work_checkpoint" in boundary["messages"][-1]["content"]
+    assert "write the final answer" not in boundary["messages"][-1]["content"]
+
+
+async def test_new_calculator_results_advance_similarly_worded_batches_without_exposing_tool_data(state):
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, objective="Check the batches.", request_id="batches", limits={"max_operations": 8},
+    )
+    state.responses.append(_answer("Plan the checks."))
+    for i in range(7):
+        state.responses.extend([
+            _calculate_call(expression=f"{i}+100"),
+            _answer(envelope(summary=f"Batch {i} total {100+i}.", next_step=f"Check batch {i+1}.")),
+        ])
+    state.responses.extend([_answer("Checks complete."), _answer("All batches checked.")])
+    assert await AgentRuntime(state.store.agents, state.executor, max_attempts=1).run_once()
+    public = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert public["status"] == "completed" and public["attempts"] == 1 and not state.responses
+    assert [entry["summary"] for entry in public["steps"][1]["work_checkpoints"]] == [
+        f"Batch {i} total {100+i}." for i in range(2, 7)
+    ]
+    work = json.loads(state.store._conn.execute("SELECT steps_json FROM app_agent_tasks").fetchone()[0])[1]
+    assert len(work["result_digests"]) == 7
+    assert "result_digests" not in repr(public)
+    calls = _content_requests(state)
+    assert _task_context(calls[-2])["next_work_step"] == "Check batch 7."
+    assert all(digest not in repr(public) + repr(calls) for digest in work["result_digests"])
+
+
+@pytest.mark.parametrize("tool", [_calculate_call(expression="1/0"), _progress_call("Draft note.")])
+async def test_failed_tools_and_draft_saves_do_not_grant_checkpoint_credit(state, tool):
+    task = await _step(state, "research")
+    state.responses.extend([tool, _answer(envelope())])
+    result = await state.executor(task, "research")
+    assert isinstance(result, AgentWorkCheckpoint) and not result.result_digests
 
 
 @pytest.mark.parametrize("limit,saved_count", [(0, 0), (3, 3), (1, 2)])

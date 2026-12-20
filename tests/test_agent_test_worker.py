@@ -100,6 +100,39 @@ async def test_agent_runs_current_revision_reviews_recorded_outcome_and_retests(
     assert "DIAGNOSTIC" not in str(events) and "FRESH_RESULT" not in str(events)
 
 
+async def test_failed_suite_gives_review_a_targeted_pass_even_without_a_model_finding(state, tmp_path, monkeypatch):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Totals")
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        objective="Test and repair the module.", request_id="test-gap",
+    )
+    state.responses.extend([
+        _answer("Test and repair."), _coding_call(action="apply", expected_revision=0, changes=[
+            {"path": "pkg/test_totals.py", "content": "import unittest\n# second line\n"},
+        ]), _answer("Added tests."),
+        _coding_call(action="test", revision=1), _answer("More work remains."), _coding_status("edits_missing"),
+        _answer("Still unfinished."), _coding_status("edits_missing"),
+    ])
+
+    async def answer(_request):
+        return _receipt(status="failed", exit_code=1, failures=1,
+                        output='  File "/workspace/pkg/test_totals.py", line 2, in setUp\nUNTRUSTED_OUTPUT')
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    assert len(received) == 1 and not state.responses
+    _, _, _, _, first, check, retry, final = _content_requests(state)
+    locations = [{"path": "pkg/test_totals.py", "line": 2, "read_offset": 0}]
+    assert json.loads(first["messages"][-1]["content"])["failure_locations"] == locations
+    assert _task_context(retry)["failure_locations"] == locations
+    assert "Python tests failed on revision 1" in _task_context(retry)["previous_review_finding"]
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "failed" and "Review stopped at workspace revision 1" in saved["error"]
+    assert "1 failure, 0 errors" in saved["error"]
+    assert "failure_locations" not in saved["test_result"]
+    assert "UNTRUSTED_OUTPUT" not in str([check, final, saved["error"], await _activity(state, task)])
+
+
 async def test_worker_requires_revision_and_refuses_extra_arguments_and_unavailable_socket(state, tmp_path, monkeypatch):
     app, task, _ = await _coding_task(state, "print(123)")
     monkeypatch.setattr(agent_test_worker, "SOCKET", str(tmp_path / "absent.sock"))

@@ -92,19 +92,20 @@ agent_tasks:
   # One running Agent per account. Each model call joins the shared GPU
   # queue separately, so these slots do not raise GPU concurrency.
   max_concurrent_users: 4
-  # Worker claims per run; Run again renews this cap, retaining lifetime usage.
+  # Checkpoint handoffs continue the same attempt. Run again renews retries.
   max_attempts: 6
-  # Coding Work and Review refresh this stall timer while generating.
+  # Work and Review refresh this stall timer while generating.
   # Waiting for chat or another Agent does not consume it.
   step_timeout_seconds: 600.0
   # Optional title, including startup and generation after admission.
   title_timeout_seconds: 60.0
+  # Ordinary Work renews this window on distinct findings or new local results.
   max_operations: 96
   # Coding operations without a new saved source tree. A productive build
   # can span many such windows. Operations and active time stay cumulative.
   max_coding_operations: 256
   # Track cumulative time for accounting. Set a number to also enforce a
-  # lifetime wall-clock cap, including queue waits, across all attempts.
+  # lifetime cap on time under lease, including model queue waits.
   max_active_seconds: null
   max_queued_per_user: 5
   max_queued_global: 50
@@ -120,9 +121,9 @@ agent_tasks:
   # Coding needs separate rounds for discovery, edits, verification and export.
   # Each round still yields the GPU before the next model call.
   max_coding_tool_rounds: 12
-  # Saved boundaries inside Work. Set to 0 for a single Work pass.
-  # Coding Work renews this allowance after a source change or an explicit
-  # rerun of unfinished Work. The five latest checkpoints stay visible.
+  # Checkpoints per progress window. A new finding starts a new window
+  # at one. Coding requires a new source tree. Each checkpoint offers
+  # a turn to waiting work. Keep the latest five. Zero disables checkpoints.
   max_work_checkpoints: 3
 
 # Explicitly created public-page watches. Saving a definition schedules its first

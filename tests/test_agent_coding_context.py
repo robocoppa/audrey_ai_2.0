@@ -2,8 +2,40 @@
 
 import json
 
-from audrey.agent_coding_context import coding_messages
+from audrey.agent_coding_context import coding_messages, coding_stop_detail, failure_locations
 from audrey.app_state.agent_projects import token_count
+
+
+def test_traceback_hints_resolve_only_to_this_revision_and_actual_workspace_lines():
+    prefix = "# é\r\n" * 140
+    snapshot = {"revision": 8, "files": {"pkg/tests.py": prefix + "assert False\n"}}
+    receipt = {
+        "revision": 8, "status": "failed", "current": True,
+        "output": '\n'.join([
+            '  File "/workspace/pkg/tests.py", line 141, in setUp',
+            '  File "/workspace/pkg/tests.py", line 141, in setUp',
+            '  File "/workspace/pkg/tests.py", line 142, in unknown',
+            '  File "/workspace/missing.py", line 1',
+            '  File "/workspace/../pkg/tests.py", line 1',
+            '  File "/host/pkg/tests.py", line 1',
+        ]),
+    }
+    assert failure_locations(snapshot, receipt) == [
+        {"path": "pkg/tests.py", "line": 141, "read_offset": len(prefix) - 500},
+    ]
+    for change in ({"revision": 7}, {"current": False}, {"status": "passed"}):
+        assert not failure_locations(snapshot, {**receipt, **change})
+
+
+def test_coding_stop_distinguishes_absent_stale_and_current_tests_without_guest_text():
+    evidence = {"revision": 3}
+    assert "no recorded Python" in coding_stop_detail("Work", evidence)
+    evidence["test_result"] = {"revision": 2, "current": False, "status": "passed", "output": "SECRET"}
+    assert "revision 2 is out of date" in coding_stop_detail("Review", evidence)
+    evidence["test_result"].update(revision=3, current=True, status="failed", failures=1, errors=2)
+    detail = coding_stop_detail("Review", evidence)
+    assert "Review stopped at workspace revision 3" in detail
+    assert "1 failure, 2 errors" in detail and "SECRET" not in detail
 
 
 def _read(index: int) -> list[dict]:

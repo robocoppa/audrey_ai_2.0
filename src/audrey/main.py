@@ -399,19 +399,6 @@ async def lifespan(app: FastAPI):
     )
     app.state.native_runs = native_runs
 
-    saved_agent_settings = agent_settings(app)
-    agent_runtime = AgentRuntime(
-        application_store.agents,
-        ResearchAgentExecutor(app),
-        max_concurrent_users=saved_agent_settings.max_concurrent_users,
-        poll_seconds=saved_agent_settings.poll_seconds,
-        lease_seconds=saved_agent_settings.lease_seconds,
-        max_attempts=saved_agent_settings.max_attempts,
-        step_timeout_seconds=saved_agent_settings.step_timeout_seconds,
-        max_work_checkpoints=saved_agent_settings.max_work_checkpoints,
-    )
-    app.state.agent_runtime = agent_runtime
-
     saved_watch_settings = watch_settings(app)
     watch_executor = WatchExecutor(app)
     watch_runtime = WatchRuntime(
@@ -426,6 +413,20 @@ async def lifespan(app: FastAPI):
         run_limits=saved_watch_settings.run_limits(),
     )
     app.state.watch_runtime = watch_runtime
+
+    saved_agent_settings = agent_settings(app)
+    agent_runtime = AgentRuntime(
+        application_store.agents,
+        ResearchAgentExecutor(app),
+        max_concurrent_users=saved_agent_settings.max_concurrent_users,
+        poll_seconds=saved_agent_settings.poll_seconds,
+        lease_seconds=saved_agent_settings.lease_seconds,
+        max_attempts=saved_agent_settings.max_attempts,
+        step_timeout_seconds=saved_agent_settings.step_timeout_seconds,
+        max_work_checkpoints=saved_agent_settings.max_work_checkpoints,
+        wake_watches=watch_runtime.wake if saved_watch_settings.enabled else None,
+    )
+    app.state.agent_runtime = agent_runtime
 
     search_cfg = cfg.raw.get("content_search", {}) or {}
     content_search = None

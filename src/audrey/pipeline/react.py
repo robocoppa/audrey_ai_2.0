@@ -573,6 +573,7 @@ async def run_react(
     cfg: Any = None,
     compress_keep_last: int = 1,
     max_web_searches: int = 0,
+    final_answer_prompt: str | None = None,
     tool_observer: RunEventToolObserver | None = None,
     #: Forwarded to every chat call in this loop. `None` omits the field, which
     #: is the pre-2026-08-07 behaviour and the only universally safe request.
@@ -811,7 +812,8 @@ async def run_react(
         # as a user turn rather than a system message because it's a
         # mode-change signal, not background context. `agentic.prompts.
         # react_final_answer` overrides the default when supplied.
-        final_answer_text = prompt_from_config(cfg, "react_final_answer", REACT_FINAL_ANSWER_USER)
+        # A saved Agent can finish a pass with a checkpoint instead of prose.
+        final_answer_text = final_answer_prompt or prompt_from_config(cfg, "react_final_answer", REACT_FINAL_ANSWER_USER)
         convo.append({"role": "user", "content": final_answer_text})
         try:
             async with _gate_ctx(gate, model, location, user_id):

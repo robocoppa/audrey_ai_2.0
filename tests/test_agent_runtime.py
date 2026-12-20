@@ -410,6 +410,94 @@ async def test_work_checkpoint_acknowledgement_loss_recovers_after_restart_and_q
     assert operations == 5
 
 
+async def test_checkpoint_yields_to_same_owner_then_resumes_work_without_retry(state, monkeypatch):
+    first = await _create(state)
+    working, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    seen, leases = [], []
+    chunk = AgentWorkCheckpoint("Notes compared", "The new release adds offline access.", "Write the report")
+    complete = state.store.agents.complete
+
+    async def observe_completion(**kwargs):
+        saved = await complete(**kwargs)
+        if kwargs["task_id"] == first["id"]:
+            finished.set()
+        return saved
+
+    async def execute(current, step_id):
+        seen.append((current["id"], step_id))
+        if current["id"] == first["id"] and step_id == "research":
+            leases.append(_lease(current))
+            if len(leases) == 1:
+                working.set()
+                await release.wait()
+                return chunk
+            assert current["steps"][0]["result"] == "Saved plan"
+            assert current["steps"][1]["work_checkpoints"][-1]["summary"] == chunk.summary
+        return f"Saved {step_id}"
+
+    # Both handoffs must wake the dispatcher well before its next poll.
+    monkeypatch.setattr(state.store.agents, "complete", observe_completion)
+    runtime = AgentRuntime(state.store.agents, execute, poll_seconds=60, max_attempts=1, max_concurrent_users=1)
+    await runtime.start()
+    try:
+        async with asyncio.timeout(2):
+            await working.wait()
+            state.clock.advance(1)
+            second = await _create(state, request_id="request-2")
+            release.set()
+            await finished.wait()
+    finally:
+        await asyncio.wait_for(runtime.stop(), timeout=2)
+
+    assert seen == [
+        (first["id"], "plan"), (first["id"], "research"),
+        (second["id"], "plan"), (second["id"], "research"), (second["id"], "review"),
+        (first["id"], "research"), (first["id"], "review"),
+    ]
+    before, after = leases
+    assert after["fence"] > before["fence"] and after["lease_token"] != before["lease_token"]
+    for task in (first, second):
+        saved = await _get(state, task)
+        assert saved["status"] == "completed" and saved["attempts"] == 1
+        events = await state.store.agents.events(user_id=state.owner.user_id, task_id=task["id"])
+        assert [(e["stage"], e["state"], e["attempt"]) for e in reversed(events["items"])] == [
+            ("plan", "completed", 1), ("research", "completed", 1), ("review", "completed", 1),
+        ]
+
+
+async def test_uncontended_noncoding_work_renews_operations_and_keeps_only_recent_checkpoints(state):
+    task = await _create(state, limits={"max_operations": 2})
+    modules = ("Editor", "Calendar", "Inbox", "Dashboard", "Gallery", "Reader", "Planner", "Map", "Chat", "Search")
+    findings = (
+        "supports offline use", "adds keyboard navigation", "loads large files faster", "saves custom themes",
+        "displays translated labels", "remembers pinned items", "exports to PDF", "synchronizes across devices",
+        "restores deleted entries", "fixes missing notifications",
+    )
+    summaries = [f"{module} now {finding}." for module in modules for finding in findings]
+    leases = set()
+    completed = []
+
+    async def execute(current, step_id):
+        leases.add((current["fence"], current["lease_token"]))
+        if step_id == "research":
+            history = current["steps"][1].get("work_checkpoints", [])
+            assert [entry["summary"] for entry in history] == completed[-5:]
+            if len(completed) < len(summaries):
+                completed.append(summaries[len(completed)])
+                return AgentWorkCheckpoint("Release note compared", completed[-1], "Compare the next change")
+        return f"Saved {step_id}"
+
+    assert await _runtime(state, execute, max_attempts=1).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "completed" and saved["attempts"] == 1
+    assert len(leases) == 1 and completed == summaries
+    assert [entry["summary"] for entry in saved["steps"][1]["work_checkpoints"]] == summaries[-5:]
+    operations = state.store._conn.execute(
+        "SELECT operations FROM app_agent_tasks WHERE task_id=?", (task["id"],),
+    ).fetchone()[0]
+    assert operations == len(summaries) + 3
+
+
 @pytest.mark.parametrize("limit", [0, 1])
 async def test_work_checkpoint_limit_stops_unfinished_work_without_completing_it(state, limit):
     task = await _create(state)

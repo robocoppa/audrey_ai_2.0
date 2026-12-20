@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
+from audrey.agent_coding_context import failure_locations
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
 from audrey.agent_tool_authority import require_agent_tool_authority
@@ -220,6 +221,10 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
     with store._lock, write_transaction(store._conn):
         record, _ = current()
         saved = store.agents.record_workspace_test(record, receipt)
+    # Keep derived read hints local to the model. The persisted receipt
+    # contains only the test worker result and server metadata.
+    if locations := failure_locations(snapshot, saved):
+        saved = {**saved, "failure_locations": locations}
     # Escaping quotes and backslashes may otherwise clip the JSON envelope.
     while len(json.dumps(saved, ensure_ascii=False)) > AGENT_TOOL_RESULT_CHARS:
         saved["truncated"] = True

@@ -15,11 +15,14 @@ MAX_AGENT_INPUT_REQUESTS = 3
 WORK_CHECKPOINT_LABEL_BYTES = 120
 WORK_CHECKPOINT_SUMMARY_BYTES = 1600
 WORK_CHECKPOINT_NEXT_STEP_BYTES = 400
+RECENT_WORK_RESULTS = 32
 
 
 def work_checkpoint_count(step: dict) -> int:
     """Count continuations against the current allowance, independent of retained history."""
-    return step.get("coding_checkpoint_count", len(step.get("work_checkpoints", [])))
+    if "coding_checkpoint_count" in step:
+        return step["coding_checkpoint_count"]
+    return step.get("checkpoint_count", len(step.get("work_checkpoints", [])))
 
 
 @dataclass(slots=True)
@@ -81,6 +84,8 @@ class AgentWorkCheckpoint:
     summary: str
     next_step: str
     replanned: bool = False
+    # Derived by the executor from actual local results, never parsed from the model.
+    result_digests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

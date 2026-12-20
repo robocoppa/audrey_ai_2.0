@@ -23,6 +23,7 @@ from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
     MAX_WORK_CHECKPOINTS,
+    RECENT_WORK_RESULTS,
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
     WORK_CHECKPOINT_SUMMARY_BYTES,
@@ -222,6 +223,12 @@ def _operations_left(record: dict) -> int:
     return record["limits"]["max_operations"] - (record["operations"] - record["operation_base"])
 
 
+def _finding(summary: str) -> str:
+    # A new label, a different proposed action or a pass counter alone
+    # shouldn't extend a run. Text-only tasks can make progress without tools.
+    return " ".join(re.findall(r"[^\W\d_]+", summary.casefold()))
+
+
 def _review_step(steps: list[dict]) -> dict:
     return next(step for step in steps if step["id"] == "review")
 
@@ -272,10 +279,9 @@ class AgentsRepository:
         for step in record["steps"]:
             step["label"] = labels.get(step["id"], step["label"])
         record["limits"] = json.loads(record.pop("limits_json"))
-        # Coding tasks keep lifetime charges. A new source tree or an explicit
-        # rerun can start a fresh window without discarding operation receipts.
+        # Progress can renew a window without discarding lifetime receipts.
         record["operation_base"] = record["limits"].pop("operation_base", 0)
-        _integer(record["operation_base"], 0, record["operations"] if record["coding_workspace"] else 0)
+        _integer(record["operation_base"], 0, record["operations"])
         record["input_requests"], record["input_request_count"] = self._input_history(record["task_id"])
         record["project_context"] = self._project_contexts.public(task_id=record["task_id"], user_id=record["user_id"])
         if record["coding_workspace"]:
@@ -350,7 +356,8 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
-                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result"}}
+                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result",
+                                      "checkpoint_count", "result_digests", "yield_order"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -422,6 +429,7 @@ class AgentsRepository:
         self._interrupt_events(record)
         record.update(lease_token="", lease_expires_at=None, accounted_at=None)
         for step in record["steps"]:
+            step.pop("yield_order", None)
             if step["status"] == "running":
                 step["status"] = "pending"
 
@@ -693,6 +701,14 @@ class AgentsRepository:
             raise AgentTaskConflictError("The coding workspace changed before the edit was recorded.")
         return bool(head["new_content"])
 
+    def _renew_operations(self, record: dict) -> None:
+        """Start a new window in the same transaction as durable progress."""
+        record["operation_base"] = record["operations"]
+        self._conn.execute(
+            "UPDATE app_agent_tasks SET limits_json=json_set(limits_json,'$.operation_base',operations) "
+            "WHERE task_id=?", (record["task_id"],),
+        )
+
     def record_workspace_edit(self, record: dict, revision: int) -> None:
         """Retire older snapshots in the same transaction as the edit.
 
@@ -706,14 +722,7 @@ class AgentsRepository:
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
         if renew:
-            # A model/tool reservation is charged before dispatch. Start the
-            # next window at that charge, atomically with the workspace write.
-            # Time, retries, questions and the full operation history survive.
-            record["operation_base"] = record["operations"]
-            self._conn.execute(
-                "UPDATE app_agent_tasks SET limits_json=json_set(limits_json,'$.operation_base',operations) "
-                "WHERE task_id=?", (record["task_id"],),
-            )
+            self._renew_operations(record)
         if advanced:
             work["coding_edit_revision"] = revision
             if renew:
@@ -1055,28 +1064,72 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
+    def _candidates(self, now: dt.datetime, *, leaving: str = "") -> list[sqlite3.Row]:
+        """Find claimable jobs, ignoring the lease about to be released.
+
+        Rotate owners first, then place continuations behind the owner's
+        waiting jobs. A sequence breaks ties when saves share a timestamp.
+        Leave a ready Watch two seconds to claim the same account so a
+        stopped Watch worker cannot strand an Agent.
+        """
+        return self._conn.execute(
+            """
+            SELECT t.task_id FROM app_agent_tasks t JOIN app_users u ON u.user_id=t.user_id
+            WHERE u.status='active' AND NOT EXISTS (
+                SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.user_id
+            ) AND t.task_id!=:leaving AND (t.status='queued' OR
+                (t.status='running' AND t.lease_expires_at<=:now))
+            AND NOT EXISTS (
+                SELECT 1 FROM app_agent_tasks other WHERE other.user_id=t.user_id
+                AND other.status='running' AND other.task_id NOT IN (t.task_id,:leaving)
+            ) AND NOT EXISTS (
+                SELECT 1 FROM app_watch_runs w WHERE w.user_id=t.user_id AND w.status='running'
+            ) AND NOT EXISTS (
+                SELECT 1 FROM app_watch_runs w WHERE w.user_id=t.user_id AND w.status='queued'
+                AND w.available_at<=:now AND EXISTS (
+                    SELECT 1 FROM app_agent_tasks q WHERE q.user_id=t.user_id
+                    AND q.status='queued' AND q.updated_at>:grace
+                    AND json_extract(q.steps_json,'$[1].yield_order') IS NOT NULL
+                )
+            )
+            ORDER BY MAX(t.created_at,COALESCE((SELECT MAX(p.updated_at) FROM app_agent_tasks p
+                WHERE p.user_id=t.user_id AND p.attempts>0),'')),
+                CASE WHEN json_extract(t.steps_json,'$[1].yield_order') IS NULL
+                    THEN t.created_at ELSE t.updated_at END,
+                COALESCE(json_extract(t.steps_json,'$[1].yield_order'),0),t.task_id LIMIT :count
+            """,
+            {"now": _stamp(now), "leaving": leaving, "grace": _stamp(now - dt.timedelta(seconds=2)),
+             "count": 1 if leaving else 1000},
+        ).fetchall()
+
+    def _yield_work(self, record: dict, step: dict, *, watches_enabled: bool) -> None:
+        """Release this owner only if another job could use the turn."""
+        now = self._clock()
+        if not self._candidates(now, leaving=record["task_id"]):
+            if not watches_enabled or not self._conn.execute(
+                "SELECT 1 FROM app_watch_runs WHERE user_id=? AND status='queued' AND available_at<=? LIMIT 1",
+                (record["user_id"], _stamp(now)),
+            ).fetchone():
+                return
+        # Preserve the active stage across this clean handoff. A control,
+        # expired lease or failed context check still interrupts it normally.
+        step["yield_order"] = self._conn.execute(
+            "SELECT COALESCE(MAX(json_extract(steps_json,'$[1].yield_order')),0)+1 "
+            "FROM app_agent_tasks WHERE status='queued'",
+        ).fetchone()[0]
+        step["status"] = "pending"
+        record.update(status="queued", lease_token="", lease_expires_at=None, accounted_at=None)
+
     async def claim(self, *, lease_seconds: int = 60, max_attempts: int = 6) -> dict | None:
         _integer(lease_seconds, 1, 3600)
         _integer(max_attempts, 1, 100)
 
         def work() -> dict | None:
             now = self._clock()
-            rows = self._conn.execute(
-                "SELECT t.* FROM app_agent_tasks t JOIN app_users u ON u.user_id=t.user_id "
-                "WHERE u.status='active' AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d "
-                "WHERE d.user_id=u.user_id) AND (t.status='queued' OR "
-                "(t.status='running' AND t.lease_expires_at<=?)) AND NOT EXISTS "
-                "(SELECT 1 FROM app_agent_tasks other WHERE other.user_id=t.user_id "
-                "AND other.status='running' AND other.task_id!=t.task_id) "
-                "AND NOT EXISTS (SELECT 1 FROM app_watch_runs w WHERE w.user_id=t.user_id "
-                "AND w.status='running') "
-                # A user's backlog joins the back of the line after a turn.
-                # Preserve FIFO within that account and among new arrivals.
-                "ORDER BY MAX(t.created_at,COALESCE((SELECT MAX(p.updated_at) FROM app_agent_tasks p "
-                "WHERE p.user_id=t.user_id AND p.attempts>0),'')),t.created_at,t.task_id LIMIT 1000", (_stamp(now),),
-            ).fetchall()
-            for row in rows:
-                record = self._record(row)
+            for row in self._candidates(now):
+                record = self._load(row["task_id"])
+                work_step = next(step for step in record["steps"] if step["id"] == "research")
+                continuing = record["status"] == "queued" and work_step.pop("yield_order", None) is not None
                 self._account(record)
                 try:
                     self._context(record)
@@ -1086,7 +1139,7 @@ class AgentsRepository:
                     self._save(record)
                     insert_agent_notice(self._conn, record, created_at=record["updated_at"])
                     continue
-                if record["attempts"] - record["attempt_base"] >= max_attempts or _time_exhausted(record):
+                if (not continuing and record["attempts"] - record["attempt_base"] >= max_attempts) or _time_exhausted(record):
                     error = (
                         "Agent execution allowance exhausted."
                         if _time_exhausted(record)
@@ -1099,9 +1152,10 @@ class AgentsRepository:
                     continue
                 # An expired lease has an unknown dispatch outcome. Preserve
                 # its history without treating an unobserved response as success.
-                self._interrupt_events(record)
+                if not continuing:
+                    self._interrupt_events(record)
                 record.update(
-                    status="running", attempts=record["attempts"] + 1, fence=record["fence"] + 1,
+                    status="running", attempts=record["attempts"] + int(not continuing), fence=record["fence"] + 1,
                     lease_token=secrets.token_urlsafe(32),
                     lease_expires_at=_stamp(now + dt.timedelta(seconds=lease_seconds)),
                     accounted_at=_stamp(now), error="",
@@ -1175,7 +1229,10 @@ class AgentsRepository:
                 "(operation_id,task_id,fence,step_id,status,created_at) VALUES (?,?,?,?,'reserved',?)",
                 (operation_id, task_id, fence, step_id, _stamp(self._clock())),
             )
-            if first:
+            if first and not self._conn.execute(
+                "SELECT 1 FROM app_agent_events WHERE task_id=? AND attempt=? AND stage=? "
+                "AND kind='stage' AND state='started'", (task_id, record["attempts"], step_id),
+            ).fetchone():
                 self._start_event(record, stage=step_id, kind="stage")
             record["operations"] += 1
             self._save(record)
@@ -1248,8 +1305,8 @@ class AgentsRepository:
             )
             self._conn.execute(
                 "UPDATE app_agent_events SET state='completed',finished_at=? "
-                "WHERE task_id=? AND fence=? AND stage=? AND kind='stage' AND state='started'",
-                (_stamp(self._clock()), task_id, fence, step_id),
+                "WHERE task_id=? AND attempt=? AND stage=? AND kind='stage' AND state='started'",
+                (_stamp(self._clock()), task_id, record["attempts"], step_id),
             )
             self._save(record)
             return self._internal(record)
@@ -1259,19 +1316,24 @@ class AgentsRepository:
     async def commit_work_checkpoint(
         self, *, task_id: str, lease_token: str, fence: int, operation_id: str,
         label: str, summary: str, next_step: str, replanned: bool = False,
-        max_checkpoints: int = DEFAULT_WORK_CHECKPOINTS,
+        max_checkpoints: int = DEFAULT_WORK_CHECKPOINTS, watches_enabled: bool = False,
+        result_digests: tuple[str, ...] = (),
     ) -> dict:
         """Save bounded generated Work state while leaving its stage active.
 
-        The operation identity makes a lost commit acknowledgement retryable.
-        It never grants source access or completes Work; later invocations still
-        acquire fresh reservations under the same cumulative task allowances.
+        The operation identity makes a lost acknowledgement retryable on the
+        live lease. A handoff commits the checkpoint and revokes that lease
+        together. Every subsequent segment needs its own reservation.
         """
         label = _text(label, maximum=WORK_CHECKPOINT_LABEL_BYTES, name="Work checkpoint label")
         summary = _text(summary, maximum=WORK_CHECKPOINT_SUMMARY_BYTES, name="Work checkpoint summary")
         next_step = _text(next_step, maximum=WORK_CHECKPOINT_NEXT_STEP_BYTES, name="Work checkpoint next step")
         operation_id = _text(operation_id, maximum=200, name="Work checkpoint operation")
         _integer(max_checkpoints, 0, MAX_WORK_CHECKPOINTS)
+        if len(result_digests) > RECENT_WORK_RESULTS or any(
+            not re.fullmatch("[a-f0-9]{64}", digest) for digest in result_digests
+        ):
+            raise AgentTaskError("Invalid Work result digest.")
         if type(replanned) is not bool:
             raise AgentTaskError("Invalid Work checkpoint replan state.")
 
@@ -1298,7 +1360,7 @@ class AgentsRepository:
                 raise AgentTaskConflictError("This Work checkpoint operation was already committed.")
             if operation["status"] != "reserved":
                 raise AgentTaskConflictError("Reserve a new Work operation before saving another checkpoint.")
-            consumed = work_checkpoint_count(step) if record["coding_workspace"] else len(checkpoints)
+            consumed = work_checkpoint_count(step)
             _integer(consumed, 0, MAX_WORK_CHECKPOINTS)
             if consumed >= max_checkpoints:
                 raise AgentTaskLimitError("Agent Work checkpoint allowance exhausted.")
@@ -1307,18 +1369,25 @@ class AgentsRepository:
                 "saved_at": now, "operation_id": operation_id}]
             if record["coding_workspace"]:
                 step["coding_checkpoint_count"] = consumed + 1
-                # The public list stays bounded and numbered from one even
-                # when new revisions let a long build continue across passes.
-                if len(history) > MAX_WORK_CHECKPOINTS:
-                    history = [dict(item, number=i) for i, item in enumerate(history[-MAX_WORK_CHECKPOINTS:], 1)]
+            else:
+                finding = _finding(summary)
+                recent = step.get("result_digests", [])
+                new_results = [digest for digest in result_digests if digest not in recent]
+                if new_results:
+                    step["result_digests"] = (recent + new_results)[-RECENT_WORK_RESULTS:]
+                if new_results or (finding and all(_finding(item["summary"]) != finding for item in checkpoints)):
+                    self._renew_operations(record)
+                    consumed = 0
+                step["checkpoint_count"] = consumed + 1
+            if len(history) > MAX_WORK_CHECKPOINTS:
+                history = [dict(item, number=i) for i, item in enumerate(history[-MAX_WORK_CHECKPOINTS:], 1)]
             step["work_checkpoints"] = history
             self._conn.execute(
                 "UPDATE app_agent_operations SET status='committed',committed_at=? "
                 "WHERE task_id=? AND fence=? AND step_id='research' AND status='reserved'",
                 (now, task_id, fence),
             )
-            # Keep the Work stage event and status running. Existing stage
-            # completion handles its terminal outcome after the final result.
+            self._yield_work(record, step, watches_enabled=watches_enabled)
             self._save(record)
             return self._internal(record)
 
@@ -1555,6 +1624,8 @@ class AgentsRepository:
                         limits["max_operations"] = queue_limits["max_operations"]
                 elif _operations_left(record) <= 0:
                     raise AgentTaskLimitError("Agent operation allowance exhausted.")
+                elif record["operation_base"]:
+                    limits["operation_base"] = record["operation_base"]
                 self._conn.execute(
                     "UPDATE app_agent_tasks SET limits_json=? WHERE task_id=?",
                     (json.dumps(limits), task_id),
@@ -1572,13 +1643,17 @@ class AgentsRepository:
                             step.pop("output_history_unknown", None)
                             step.pop("progress", None)
                             step.pop("work_checkpoints", None)
+                            step.pop("checkpoint_count", None)
+                            step.pop("result_digests", None)
                             step.pop("pending_zip", None)
                             step.pop("coding_checkpoint_count", None)
                             step.pop("coding_edit_revision", None)
-                elif record["coding_workspace"]:
+                else:
                     work_step = next(step for step in record["steps"] if step["id"] == "research")
-                    if work_step["status"] != "completed":
+                    if work_step["status"] != "completed" and record["coding_workspace"]:
                         work_step["coding_checkpoint_count"] = 0
+                    elif work_step["status"] != "completed" and work_step.get("work_checkpoints"):
+                        work_step["checkpoint_count"] = 0
                 record.update(result="", error="")
                 if not record["title"]:
                     record["title_attempted"] = 0

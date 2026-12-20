@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from audrey.agent_code_syntax import python_syntax_issues
@@ -50,6 +51,57 @@ def syntax_followup(evidence: dict) -> str:
         f"Read from offset {first['read_offset']} at revision {evidence['revision']}. "
         "Check the affected code against the task before exporting."
     )
+
+
+def failure_locations(snapshot: dict, receipt: dict) -> list[dict]:
+    """Map untrusted traceback hints to actual, readable lines in this revision."""
+    if (receipt.get("status") != "failed" or not receipt.get("current")
+            or receipt.get("revision") != snapshot["revision"]):
+        return []
+    locations = []
+    seen = set()
+    line_starts = {}
+    for path, number in re.findall(
+        r'^ *File "/workspace/([^"\r\n]{1,197}\.py)", line ([1-9][0-9]{0,5})\b',
+        receipt["output"], re.MULTILINE,
+    ):
+        source = snapshot["files"].get(path)
+        line = int(number)
+        if not source or (path, line) in seen:
+            continue
+        seen.add((path, line))
+        # Offsets for coding_workspace reads are Unicode characters, including CRLF.
+        if path not in line_starts:
+            line_starts[path] = [0, *(match.end() for match in re.finditer(r"\r\n?|\n", source))]
+        starts = line_starts[path]
+        if line <= len(starts) and starts[line - 1] < len(source):
+            locations.append({"path": path, "line": line, "read_offset": max(0, starts[line - 1] - 500)})
+            if len(locations) == 6:
+                break
+    return locations
+
+
+def coding_stop_detail(stage: str, evidence: dict) -> str:
+    """Describe verified state only. Reports and guest output stay out of errors."""
+    revision = evidence["revision"]
+    summary = f"{stage} stopped at workspace revision {revision}."
+    receipt = evidence.get("test_result")
+    if not receipt:
+        return summary + " This Agent has no recorded Python test result."
+    if not receipt["current"] or receipt["revision"] != revision:
+        return summary + f" The test result for revision {receipt['revision']} is out of date."
+    if receipt["status"] == "failed":
+        failures, errors = receipt["failures"], receipt["errors"]
+        outcome = (f"Python tests failed ({failures} failure{'s' if failures != 1 else ''}, "
+                   f"{errors} error{'s' if errors != 1 else ''}).")
+    else:
+        outcome = {
+            "passed": "Python tests passed on this revision.",
+            "error": "Python test execution ended in an error.",
+            "timeout": "Python tests timed out.",
+            "no_tests": "No Python tests ran.",
+        }[receipt["status"]]
+    return f"{summary} {outcome} See Python tests for details."
 
 
 def coding_checkpoint_summary(report: str) -> str:
