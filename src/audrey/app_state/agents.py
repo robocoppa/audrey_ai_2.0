@@ -24,6 +24,7 @@ from audrey.agent_dispatch import (
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
     WORK_CHECKPOINT_SUMMARY_BYTES,
+    work_checkpoint_count,
 )
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
@@ -296,7 +297,8 @@ class AgentsRepository:
                 item["answer"] is None for item in record["input_requests"]
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
-                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip", "zip_revisions"}}
+                       if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
+                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -599,6 +601,12 @@ class AgentsRepository:
         """
         if not self._conn.in_transaction or not record["coding_workspace"]:
             raise RuntimeError("Workspace changes require a coding task transaction.")
+        # A committed change in Work renews its checkpoint allowance without
+        # erasing the history or renewing operation, time or question limits.
+        work = next(step for step in record["steps"] if step["id"] == "research")
+        advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
+        if advanced:
+            work.update(coding_checkpoint_count=0, coding_edit_revision=revision)
         review = _review_step(record["steps"])
         last_id = review.get("pending_zip", {}).get("file_id")
         archives = {item["file_id"] for item in record["outputs"] if item["filename"].lower().endswith(".zip")}
@@ -612,6 +620,7 @@ class AgentsRepository:
                 step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
         if last_id:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
+        if last_id or advanced:
             self._save(record)
 
     @staticmethod
@@ -1173,11 +1182,20 @@ class AgentsRepository:
                 raise AgentTaskConflictError("This Work checkpoint operation was already committed.")
             if operation["status"] != "reserved":
                 raise AgentTaskConflictError("Reserve a new Work operation before saving another checkpoint.")
-            if len(checkpoints) >= max_checkpoints:
+            consumed = work_checkpoint_count(step) if record["coding_workspace"] else len(checkpoints)
+            _integer(consumed, 0, MAX_WORK_CHECKPOINTS)
+            if consumed >= max_checkpoints:
                 raise AgentTaskLimitError("Agent Work checkpoint allowance exhausted.")
             now = _stamp(self._clock())
-            step["work_checkpoints"] = [*checkpoints, {"number": len(checkpoints) + 1, **value,
+            history = [*checkpoints, {"number": len(checkpoints) + 1, **value,
                 "saved_at": now, "operation_id": operation_id}]
+            if record["coding_workspace"]:
+                step["coding_checkpoint_count"] = consumed + 1
+                # The public list stays bounded and numbered from one even
+                # when new revisions let a long build continue across passes.
+                if len(history) > MAX_WORK_CHECKPOINTS:
+                    history = [dict(item, number=i) for i, item in enumerate(history[-MAX_WORK_CHECKPOINTS:], 1)]
+            step["work_checkpoints"] = history
             self._conn.execute(
                 "UPDATE app_agent_operations SET status='committed',committed_at=? "
                 "WHERE task_id=? AND fence=? AND step_id='research' AND status='reserved'",
@@ -1439,6 +1457,12 @@ class AgentsRepository:
                             step.pop("progress", None)
                             step.pop("work_checkpoints", None)
                             step.pop("pending_zip", None)
+                            step.pop("coding_checkpoint_count", None)
+                            step.pop("coding_edit_revision", None)
+                elif record["coding_workspace"]:
+                    work_step = next(step for step in record["steps"] if step["id"] == "research")
+                    if work_step["status"] != "completed":
+                        work_step["coding_checkpoint_count"] = 0
                 record.update(result="", error="")
                 if not record["title"]:
                     record["title_attempted"] = 0

@@ -156,12 +156,36 @@ def test_workspace_read_returns_typical_source_in_one_call():
     path = "src/calculations.py"
     text = "value = calculate(100, 48)\n" * 200
     snapshot = {"revision": 3, "files": {path: text}}
-    assert _read_file(snapshot, path, 0) == {"revision": 3, "path": path, "text": text, "next_offset": None}
+    assert _read_file(snapshot, path, 0) == {
+        "revision": 3, "path": path, "text": text, "start": 0, "end": len(text),
+        "total_chars": len(text), "eof": True, "next_offset": None,
+    }
 
 
-def test_workspace_read_fits_escaped_source_and_continues_at_unicode_offsets():
+async def test_workspace_pages_distinguish_an_open_string_on_a_page_from_file_end(state):
+    text = '"""\n' + "Long description with a compass 🧭.\n" * 200 + '"""'
+    app, task, _ = await _coding_task(state, text)
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        tool = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        listing = await tool({"action": "list"})
+        assert listing["files"] == [{"path": "pkg/data.py", "bytes": len(text.encode()), "chars": len(text)}]
+        read = {"action": "read", "path": "pkg/data.py", "revision": listing["revision"]}
+        first = await tool(read)
+        assert not first["eof"] and first["text"].endswith("\n")
+        assert first["next_offset"] == first["end"] < first["total_chars"] == len(text)
+        final = await tool({**read, "offset": first["next_offset"]})
+        assert final["start"] == first["end"] and final["end"] == len(text)
+        assert final["eof"] and final["next_offset"] is None
+        assert first["text"] + final["text"] == text
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param('\tdata = "🔍\\\\raw"\r\n' * 1800, id="unicode-crlf"),
+    pytest.param('"\\\\' * 16000, id="long-single-line"),
+    pytest.param("", id="empty"),
+])
+def test_workspace_read_fits_escaped_source_and_continues_at_unicode_offsets(text):
     path = "src/" + "nested/" * 27 + "data.py"
-    text = '\tdata = "🔍\\\\raw"\r\n' * 1800
     snapshot = {"revision": 2**63 - 1, "files": {path: text}}
     offset = 0
     while offset < len(text):
@@ -171,9 +195,15 @@ def test_workspace_read_fits_escaped_source_and_continues_at_unicode_offsets():
         assert page["revision"] == snapshot["revision"] and page["path"] == path
         end = offset + len(page["text"])
         assert end > offset and page["text"] == text[offset:end]
+        assert (page["start"], page["end"], page["total_chars"]) == (offset, end, len(text))
+        assert page["eof"] is (end == len(text))
+        if "\r\n" in text:
+            assert page["text"].endswith("\r\n")
         assert page["next_offset"] == (end if end < len(text) else None)
         offset = end
-    assert _read_file(snapshot, path, offset)["text"] == ""
+    empty = _read_file(snapshot, path, offset)
+    assert empty["text"] == "" and empty["eof"] and empty["next_offset"] is None
+    assert empty["start"] == empty["end"] == empty["total_chars"] == len(text)
     assert _read_file(snapshot, path, offset + 1)["error"] == "offset_invalid"
 
 

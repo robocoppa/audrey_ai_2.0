@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from audrey.agent_code_syntax import python_syntax_issues
+from audrey.agent_dispatch import WORK_CHECKPOINT_SUMMARY_BYTES
 from audrey.app_state.agent_projects import token_count
 
 # The local worker has been observed stopping at 32K total tokens. Leave
@@ -16,6 +18,42 @@ _NOTICE = (
     "which operations succeeded. Read the current workspace for exact text before "
     "editing. Never copy an omission marker into a file."
 )
+
+
+async def workspace_evidence(snapshot: dict, last_work_edit: int | None) -> dict:
+    """Show the local worker what was actually saved without replaying the source tree."""
+    files = snapshot["files"]
+    issues = await python_syntax_issues(files)
+    return {
+        "revision": snapshot["revision"], "last_work_edit_revision": last_work_edit,
+        "file_count": len(files),
+        "files": [{"path": path, "chars": len(files[path])} for path in sorted(files)[:12]],
+        "python_syntax_issues": None if issues is None else [
+            {**issue, "read_offset": max(0, issue["offset"] - 600)} for issue in issues[:4]
+        ],
+    }
+
+
+def syntax_followup(evidence: dict) -> str:
+    issues = evidence.get("python_syntax_issues")
+    if not issues:
+        return ""
+    first = issues[0]
+    return (
+        f"{first['path']} line {first['line']} — {first['problem']}. "
+        f"Read from offset {first['read_offset']} at revision {evidence['revision']}. "
+        "Check the affected code against the task before exporting."
+    )
+
+
+def coding_checkpoint_summary(report: str) -> str:
+    """Keep the conclusion and remaining actions as well as the start of a long report."""
+    raw = report.encode("utf-8")
+    if len(raw) <= WORK_CHECKPOINT_SUMMARY_BYTES:
+        return report
+    omitted = "\n[…]\n"
+    keep = (WORK_CHECKPOINT_SUMMARY_BYTES - len(omitted.encode())) // 2
+    return raw[:keep].decode("utf-8", "ignore") + omitted + raw[-keep:].decode("utf-8", "ignore")
 
 
 def _cost(value: Any) -> int:

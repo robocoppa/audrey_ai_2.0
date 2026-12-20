@@ -307,6 +307,13 @@ available space. Prefer small edits to repeating a full file. A successful
 tool round between two cutoffs matters when evaluating retry behavior.
 The observed run predates those changes.
 
+In the same coding pilot, a Qwen 4 checkpoint reported three test fixtures
+corrected. A later draft suspected a file was cut short. The downloaded
+revision confirmed an unterminated docstring and three incorrect obstacle
+positions. The cause of the incomplete file is unknown. Check the actual
+saved revision before relying on a progress summary. Parsing catches the
+unfinished string, while the incorrect positions require behavioral checks.
+
 ### Q4, Q8, and multi-token prediction
 
 Quantization stores model weights at lower precision to reduce memory. Q4 and

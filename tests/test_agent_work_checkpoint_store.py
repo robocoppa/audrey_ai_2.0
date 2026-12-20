@@ -7,7 +7,9 @@ import sqlite3
 import pytest
 from test_agent_store import _create, _lease, _step
 from test_agent_store import state as state
+from test_coding_workspaces import _coding_task
 
+from audrey.agent_dispatch import MAX_WORK_CHECKPOINTS
 from audrey.app_state import ApplicationStore
 from audrey.app_state.agents import (
     AgentTaskAccessError,
@@ -15,6 +17,7 @@ from audrey.app_state.agents import (
     AgentTaskContextError,
     AgentTaskError,
 )
+from audrey.tools.agent_coding_workspace import coding_workspace_handler, coding_workspace_scope
 
 
 async def _work(state, **changes):
@@ -130,6 +133,100 @@ async def test_checkpoint_history_is_ordered_and_respects_current_configured_cap
     operation = await state.store.agents.reserve_operation(**_lease(task), step_id="research")
     with pytest.raises(AgentTaskError, match="checkpoint allowance"):
         await _commit(state, task, operation, max_checkpoints=5)
+
+
+async def test_coding_edits_renew_allowance_and_roll_visible_history_without_duplicate_commits(state):
+    app, task, _ = await _coding_task(state, "original")
+    agents = state.store.agents
+    first = await agents.reserve_operation(**_lease(task), step_id="research")
+    task = await _commit(state, task, first, label="Original", max_checkpoints=1)
+    before = task["operations"]
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        operation = await agents.reserve_operation(**_lease(task), step_id="research")
+        unchanged = await edit({"action": "apply", "expected_revision": 1,
+                                "changes": [{"path": "pkg/data.py", "content": "original"}]})
+        assert unchanged["revision"] == 1
+        with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+            await _commit(state, task, operation, max_checkpoints=1)
+        for revision in range(2, 8):
+            if revision > 2:
+                operation = await agents.reserve_operation(**_lease(task), step_id="research")
+            edited = await edit({"action": "append", "expected_revision": revision - 1, "path": "pkg/data.py",
+                                 "new_text": f"\n# {revision}"})
+            assert edited["revision"] == revision
+            label = f"Revision {revision}"
+            task = await _commit(state, task, operation, label=label, max_checkpoints=1)
+            assert task["steps"][1]["coding_checkpoint_count"] == 1
+            assert task["steps"][1]["coding_edit_revision"] == revision
+            assert await _commit(state, task, operation, label=label, max_checkpoints=1) == task
+    assert task["operations"] == before + 6
+    public = await _get(state, task)
+    checkpoints = public["steps"][1]["work_checkpoints"]
+    assert len(checkpoints) == MAX_WORK_CHECKPOINTS
+    assert [item["number"] for item in checkpoints] == list(range(1, 6))
+    assert [item["label"] for item in checkpoints] == [f"Revision {n}" for n in range(3, 8)]
+    assert all(key not in repr(public) for key in ("coding_checkpoint_count", "coding_edit_revision", "operation_id"))
+    with pytest.raises(AgentTaskConflictError):
+        await _commit(state, task, first, label="Original")
+    assert await _get(state, task) == public
+
+    review = await _step(state, task, "research")
+    with coding_workspace_scope(app=app, principal=state.owner, task=review):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        assert (await edit({"action": "append", "expected_revision": 7, "path": "pkg/data.py",
+                            "new_text": "\n# reviewed"}))["revision"] == 8
+    reviewed = await _step(state, review, "review")
+    assert reviewed["steps"][1] == review["steps"][1]
+    await agents.complete(**_lease(reviewed), result="Done.")
+    await _act(state, task, "rerun")
+    fresh = await agents.claim()
+    assert fresh["steps"][0] == task["steps"][0]
+    assert not {"work_checkpoints", "coding_checkpoint_count", "coding_edit_revision"} & fresh["steps"][1].keys()
+
+
+async def test_unfinished_coding_renews_legacy_checkpoint_limit_only_on_explicit_rerun(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task, operation = await _work(state, coding_workspace=True, project_id=project.project_id)
+    agents = state.store.agents
+    for number in range(3):
+        if number:
+            operation = await agents.reserve_operation(**_lease(task), step_id="research")
+        task = await _commit(state, task, operation, label=f"Saved {number}")
+    checkpoints = task["steps"][1]["work_checkpoints"]
+    # Simulate an unfinished task saved before the separate counter existed.
+    with state.store._lock, state.store._conn:
+        state.store._conn.execute(
+            "UPDATE app_agent_tasks SET steps_json=json_remove(steps_json,'$[1].coding_checkpoint_count') WHERE task_id=?",
+            (task["id"],),
+        )
+    operation = await agents.reserve_operation(**_lease(task), step_id="research")
+    with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+        await _commit(state, task, operation)
+    await agents.fail(**_lease(task), error="Unfinished edits.")
+    await _act(state, task, "rerun")
+    retry = await agents.claim()
+    assert retry["steps"][0] == task["steps"][0]
+    assert retry["steps"][1]["coding_checkpoint_count"] == 0
+    assert retry["steps"][1]["work_checkpoints"] == checkpoints
+    operation = await agents.reserve_operation(**_lease(retry), step_id="research")
+    retry = await _commit(state, retry, operation, label="New pass", max_checkpoints=1)
+    await _act(state, retry, "pause")
+    await _act(state, retry, "resume")
+    resumed = await agents.claim()
+    assert resumed["steps"] == retry["steps"]
+    state.clock.advance(61)
+    reclaimed = await agents.claim()
+    assert reclaimed["steps"] == retry["steps"]
+    waiting = await agents.request_input(**_lease(reclaimed), step_id="research", question="Which format?")
+    await agents.answer_input(user_id=state.owner.user_id, task_id=task["id"],
+                              expected_revision=waiting["revision"], request_id=waiting["input_requests"][0]["id"],
+                              answer="Markdown")
+    answered = await agents.claim()
+    assert answered["steps"] == retry["steps"]
+    operation = await agents.reserve_operation(**_lease(answered), step_id="research")
+    with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+        await _commit(state, answered, operation, max_checkpoints=1)
 
 
 @pytest.mark.parametrize("changes", [

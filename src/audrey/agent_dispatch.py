@@ -17,6 +17,11 @@ WORK_CHECKPOINT_SUMMARY_BYTES = 1600
 WORK_CHECKPOINT_NEXT_STEP_BYTES = 400
 
 
+def work_checkpoint_count(step: dict) -> int:
+    """Count continuations against the current allowance, independent of retained history."""
+    return step.get("coding_checkpoint_count", len(step.get("work_checkpoints", [])))
+
+
 @dataclass(slots=True)
 class AgentStepTimer:
     """Stall guard owned by the claim supervisor, refreshed by trusted dispatch."""
@@ -76,6 +81,13 @@ class AgentWorkCheckpoint:
     summary: str
     next_step: str
     replanned: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AgentReviewRepair:
+    """A coding Review may take one fresh pass on a concrete unresolved item."""
+
+    finding: str
 
 
 @dataclass

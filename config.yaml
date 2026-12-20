@@ -100,7 +100,7 @@ agent_tasks:
   # Optional title, including startup and generation after admission.
   title_timeout_seconds: 60.0
   max_operations: 96
-  # Each coding run covers Plan, up to four Work passes and Review.
+  # Plan, all Work passes and Review share this coding operation allowance.
   # Run again renews operations for coding tasks. Active time stays cumulative.
   max_coding_operations: 256
   # Track cumulative time for accounting. Set a number to also enforce a
@@ -120,6 +120,8 @@ agent_tasks:
   # Each call still consumes the task's operation allowance.
   max_coding_tool_rounds: 12
   # Saved boundaries inside Work. Set to 0 for a single Work pass.
+  # Coding Work renews this allowance after a source change or an explicit
+  # rerun of unfinished Work. The five latest checkpoints stay visible.
   max_work_checkpoints: 3
 
 # Explicitly created public-page watches. Saving a definition schedules its first

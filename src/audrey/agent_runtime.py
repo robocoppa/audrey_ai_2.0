@@ -20,6 +20,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentReviewRepair,
     AgentStepTimer,
     AgentWorkCheckpoint,
 )
@@ -27,7 +28,7 @@ from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, Agent
 
 logger = logging.getLogger(__name__)
 
-AgentExecutor = Callable[[dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint]]
+AgentExecutor = Callable[[dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint | AgentReviewRepair]]
 _STEP_IDS = ("plan", "research", "review")
 
 
@@ -232,6 +233,7 @@ class AgentRuntime:
 
     async def _execute_step(self, task: dict, *, step_id: str, lease: dict, timer: AgentStepTimer) -> dict | None:
         input_correction = None
+        review_repair = None
         while True:
             # Reserve before model/tool dispatch; unknown crash outcomes retain
             # their charge even when only the uncommitted segment is repeated.
@@ -239,6 +241,8 @@ class AgentRuntime:
             execution_task = {**task, "operation_id": operation_id, "current_step": step_id}
             if input_correction is not None:
                 execution_task["input_correction"] = input_correction
+            if review_repair is not None:
+                execution_task["review_repair"] = review_repair
             if step_id == "research":
                 execution_task["work_checkpoint_limit"] = self.max_work_checkpoints
             try:
@@ -258,11 +262,18 @@ class AgentRuntime:
                 raise _RejectedStepError(
                     f"A request timed out during {label}. Use Run again to continue from saved work."
                 ) from None
+            if isinstance(result, AgentReviewRepair):
+                if step_id != "review" or not task.get("coding_workspace") or review_repair is not None:
+                    raise _RejectedStepError("Coding Review could not finish the requested changes.")
+                review_repair = result.finding
+                continue
             if isinstance(result, AgentWorkCheckpoint):
                 if step_id != "research":
                     raise _RejectedStepError("Only Work can save a checkpoint.")
                 step = next(step for step in task["steps"] if step["id"] == "research")
-                if len(step.get("work_checkpoints", [])) >= self.max_work_checkpoints:
+                # A coding edit may have renewed the allowance since we
+                # dispatched. Its live counter is checked inside the commit.
+                if not task.get("coding_workspace") and len(step.get("work_checkpoints", [])) >= self.max_work_checkpoints:
                     raise _RejectedStepError("Work reached its checkpoint limit before finishing.")
                 task = await self.repository.commit_work_checkpoint(
                     **lease, operation_id=operation_id, label=result.label, summary=result.summary,

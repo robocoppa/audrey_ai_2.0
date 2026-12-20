@@ -136,7 +136,8 @@ def _list_files(snapshot: dict, offset: int) -> dict:
     end = offset + len(paths)
     return {
         "revision": snapshot["revision"], "file_count": len(files),
-        "files": [{"path": path, "bytes": len(files[path].encode("utf-8"))} for path in paths],
+        "files": [{"path": path, "bytes": len(files[path].encode("utf-8")), "chars": len(files[path])}
+                  for path in paths],
         "next_offset": end if end < len(files) else None,
     }
 
@@ -150,6 +151,7 @@ def _read_file(snapshot: dict, path: str, offset: int) -> dict:
 
     def page(end: int) -> dict:
         return {"revision": snapshot["revision"], "path": path, "text": content[offset:end],
+                "start": offset, "end": end, "total_chars": len(content), "eof": end == len(content),
                 "next_offset": end if end < len(content) else None}
 
     # Match native dispatch serialization so escaped source never loses its
@@ -165,7 +167,10 @@ def _read_file(snapshot: dict, path: str, offset: int) -> dict:
             low = end
         else:
             high = end - 1
-    return page(low)
+    # Prefer a complete line near the end of a page. Long lines still advance
+    # to the largest safe offset and are reassembled by the next read.
+    newline = content.rfind("\n", max(offset, low - 256), low)
+    return page(newline + 1 if newline >= 0 else low)
 
 
 def _edit_text(snapshot: dict, request: CodingWorkspaceRequest) -> str:
@@ -259,7 +264,9 @@ def with_coding_workspace(tools: ToolRegistry) -> ToolRegistry:
         name="coding_workspace",
         description=(
             "Work on the source tree of this Coding Agent's Project. List obtains the current revision and paths. "
-            "Read one path using revision and next_offset for continuation. All edits require expected_revision. "
+            "Read returns Unicode characters [start, end) of total_chars. If eof is false, only the page ended. "
+            "Continue with the same path, revision and offset=next_offset before judging missing or incomplete code. "
+            "All edits require expected_revision. "
             "For small edits, replace one unique literal old_text with new_text at path. "
             "Append adds new_text to an existing path exactly as given, including any needed newline. "
             "Use apply with changes for new or full files. A null content removes a path. "

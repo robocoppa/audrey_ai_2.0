@@ -780,6 +780,171 @@ def _coding_status(status="ready"):
     return _answer(json.dumps({"status": status}))
 
 
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_retry_after_full_work_history_starts_with_real_syntax_location_and_repairs(file_state, private):
+    s = file_state
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    broken = '# ✨ source\n' * 1450 + 'def check():\n    """Check the input'
+    path = "src/checks.py"
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0, changes={path: broken},
+        )
+    task = await _step(s, "research", project_id=project.project_id, coding_workspace=True,
+                       objective="Complete the checks and export the workspace as library.zip.")
+    agents, lease = s.store.agents, AgentRuntime._lease(task)
+    for i in range(3):
+        await agents.commit_work_checkpoint(
+            **lease, operation_id=await agents.reserve_operation(**lease, step_id="research"),
+            label=f"Saved pass {i}", summary="All files look complete.", next_step="Export a ZIP.",
+        )
+    await agents.fail(**lease, error="Requested source changes are unfinished.")
+    owner = {"user_id": s.owner.user_id, "task_id": task["id"]}
+    failed = await agents.get(**owner)
+    await agents.control(**owner, action="rerun", expected_revision=failed["revision"])
+    suffix = '."""\n    return True\n'
+    s.responses.extend([
+        _coding_call(action="read", path=path, revision=1, offset=broken.index('"""') - 600),
+        _answer("Checked the saved tail. " + "Earlier observations. " * 100 + "The docstring still needs closing."),
+        _answer(json.dumps({"status": "edits_missing", "syntax_scope": "repair"})),
+        _coding_call(action="append", path=path, expected_revision=1, new_text=suffix),
+        _answer("Completed the function."),
+        _answer("Reviewed the module."), _coding_status("zip_missing"),
+    ])
+    assert await AgentRuntime(agents, s.executor).run_once()
+    saved = await agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved
+    assert saved["steps"][0] == failed["steps"][0] and saved["attempts"] == 2
+    history = saved["steps"][1]["work_checkpoints"]
+    assert history[:3] == failed["steps"][1]["work_checkpoints"] and len(history) == 4
+    assert history[-1]["summary"].endswith("The docstring still needs closing.")
+    assert len(history[-1]["summary"].encode()) <= 1600
+    assert f"{path} line 1452" in history[-1]["next_step"]
+    first, read, check, resumed, _, review, final = _content_requests(s)
+    context = _task_context(first)
+    assert context["current_stage"] == "Work" and context["remaining_work_checkpoints"] == 3
+    assert "Unterminated triple-quoted string" in context["next_work_step"]
+    assert context["next_work_step"] != "Export a ZIP."
+    issue, = context["current_workspace"]["python_syntax_issues"]
+    assert issue["line"] == 1452 and issue["offset"] == broken.index('"""')
+    page = json.loads(next(m["content"] for m in read["messages"] if m["role"] == "tool"))
+    assert page["start"] == issue["read_offset"] and page["eof"] and page["text"].endswith("Check the input")
+    assert _task_context(check)["current_workspace"] == context["current_workspace"]
+    assert _task_context(resumed)["remaining_work_checkpoints"] == 2
+    assert _task_context(resumed)["next_work_step"] == history[-1]["next_step"]
+    for call in (review, final):
+        evidence = _task_context(call)["current_workspace"]
+        assert evidence["revision"] == evidence["last_work_edit_revision"] == 2
+        assert evidence["python_syntax_issues"] == []
+    assert not s.tool_requests
+    output, = saved["outputs"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        archive = await client.get(output["download_url"])
+        assert json.loads(read_code_snapshot(archive.content))["files"] == [{"path": path, "content": broken + suffix}]
+
+
+async def test_coding_productive_revisions_outlive_history_but_no_op_cannot_renew_work(file_state):
+    s = file_state
+    s.app.state.cfg.raw["agent_tasks"].update(max_coding_tool_rounds=1, max_work_checkpoints=1)
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    task = await s.store.agents.create(user_id=s.owner.user_id, project_id=project.project_id, coding_workspace=True,
+                                       objective="Finish the library.", request_id="long-work")
+    s.responses.append(_answer("Make the requested changes."))
+    for revision in range(1, 8):
+        s.responses.extend([_save_module(revision), _answer(f"Saved revision {revision}."), _coding_status("edits_missing")])
+    s.responses.extend([
+        _coding_call(action="apply", expected_revision=7, changes=[{"path": "module.py", "content": "VERSION = 7\n"}]),
+        _answer("I made no change."), _coding_status("edits_missing"),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor, max_work_checkpoints=1).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "failed" and "changes are unfinished" in saved["error"] and not s.responses
+    checkpoints = saved["steps"][1]["work_checkpoints"]
+    assert [item["number"] for item in checkpoints] == list(range(1, 6))
+    assert [item["summary"] for item in checkpoints] == [f"Saved revision {n}." for n in range(3, 8)]
+
+
+@pytest.mark.parametrize("status,scope", [
+    ("ready", "out_of_scope"), ("ready", "intentional"), ("zip_missing", "repair"), ("ready", "repair"),
+])
+async def test_coding_syntax_error_requires_an_explicit_disposition(file_state, status, scope):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0,
+            changes={"bad.py": "def validate(value:\n"},
+        )
+    task = await _step(s, "research", project_id=project.project_id, coding_workspace=True,
+                       objective="Repair the library and export source.zip." if scope == "repair"
+                       else "Inspect the deliberately malformed example. Do not edit.")
+    s.responses.extend([_answer("Checked the source."), _answer(json.dumps({"status": status, "syntax_scope": scope}))])
+    task["work_checkpoint_limit"] = 0
+    if scope == "repair":
+        with pytest.raises(AgentDispatchStoppedError, match="Python syntax check at revision 1, line 1"):
+            await s.executor(task, "research")
+    else:
+        assert await s.executor(task, "research") == "Checked the source."
+    assert _content_requests(s)[-1]["format"]["required"] == ["status", "syntax_scope"]
+    assert not s.responses and not await s.files_db.list_user(s.owner.storage_namespace)
+
+
+async def test_coding_unrelated_syntax_error_does_not_displace_an_active_repair(file_state):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0,
+            changes={"invalid_example.py": "def bad("},
+        )
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        objective="Add a version in module.py. Keep the invalid example.", request_id="unrelated-example",
+    )
+    ready = json.dumps({"status": "ready", "syntax_scope": "intentional"})
+    s.responses.extend([
+        _answer("Save module.py."), _answer("Only the example exists."),
+        _answer(json.dumps({"status": "edits_missing", "syntax_scope": "intentional", "remaining": "Add module.py."})),
+        _save_module(2), _answer("Saved module.py."), _answer(ready),
+        _answer("The module was added."), _answer(ready),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses
+    resumed = _task_context(_content_requests(s)[3])
+    assert resumed["next_work_step"].endswith("Add module.py.")
+    assert resumed["current_workspace"]["python_syntax_issues"][0]["path"] == "invalid_example.py"
+
+
+@pytest.mark.parametrize("repair", [True, False])
+async def test_coding_review_has_one_fresh_pass_with_untrusted_finding_and_rechecks_result(file_state, repair):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    task = await s.store.agents.create(user_id=s.owner.user_id, project_id=project.project_id, coding_workspace=True,
+                                       objective="Add a version and a validator.", request_id="review-gap")
+    finding = "Missing validator in module.py."
+    gap = _answer(json.dumps({"status": "edits_missing", "remaining": finding}))
+    s.responses.extend([_answer("Create both."), _save_module(1), _answer("Saved version 1."),
+                        _answer("The validator is absent."), gap])
+    if repair:
+        s.responses.extend([_coding_call(action="append", path="module.py", expected_revision=1,
+                                        new_text="def validate(n): return n > 0\n"),
+                            _answer("Filled in the validator."), _coding_status()])
+    else:
+        s.responses.extend([_answer("Still absent."), gap])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == ("completed" if repair else "failed") and not s.responses
+    assert saved["steps"][1]["result"] == "Saved version 1." and finding not in saved["error"]
+    second_pass = _content_requests(s)[5]
+    assert finding in _task_context(second_pass)["previous_review_finding"]
+    assert all(finding not in m["content"] for m in second_pass["messages"] if m["role"] == "system")
+    assert any(t["function"]["name"] == "coding_workspace" for t in second_pass["tools"])
+    assert sum(c.get("format") is not None for c in _content_requests(s)) == 2
+
+
 async def test_coding_agent_can_read_existing_project_then_edit_and_download_in_one_pass(file_state):
     s = file_state
     config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
