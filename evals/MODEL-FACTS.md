@@ -314,6 +314,19 @@ positions. The cause of the incomplete file is unknown. Check the actual
 saved revision before relying on a progress summary. Parsing catches the
 unfinished string, while the incorrect positions require behavioral checks.
 
+**Focused repair, December 19.** In a disposable Python library, two
+simulated Work reports left an unfinished test. Local Qwen 4 correctly
+flagged both reports. Its first proposed continuation added an assertion
+but left the docstring open. Checking the complete candidate caught the
+error before saving. With an explicit reminder to close the opening
+delimiter, Qwen proposed a valid continuation, identified the missing
+ZIP and accepted the result after export. The downloaded test contained
+the original prefix and a new assertion. This exercise used Tower's
+passthrough for the decisions and edit. It did not execute the tests.
+In a forced rejection check, replaying the rejected JSON led Qwen to
+repeat the mistake with escaped newlines. Retrying from the original
+source with only the parser diagnosis produced a valid saved edit.
+
 ### Q4, Q8, and multi-token prediction
 
 Quantization stores model weights at lower precision to reduce memory. Q4 and

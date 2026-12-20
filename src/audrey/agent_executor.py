@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from audrey.agent_code_repair import RepairFeedback, repair_request, validated_repair
 from audrey.agent_code_snapshots import (
     CodeSnapshotRequest,
     render_code_snapshot,
@@ -1320,19 +1321,62 @@ class ResearchAgentExecutor:
 
         refreshed_zip = None
 
-        async def zip_tool(name: str, arguments: dict) -> dict:
+        async def native_call(name: str, arguments: dict):
             """Use the same scoped dispatch, metering and storage fences as explicit calls."""
             import httpx
 
             from audrey.tools.dispatch import dispatch_one
 
-            if not native_files:
-                raise AgentDispatchStoppedError("The workspace ZIP needs file storage, which is unavailable.")
             async with httpx.AsyncClient(trust_env=False) as http:
-                reply = await dispatch_one(
+                return await dispatch_one(
                     http, tools, {"function": {"name": name, "arguments": arguments}},
                     max_result_chars=AGENT_TOOL_RESULT_CHARS, timeout_s=30, user_id=principal.storage_namespace,
                 )
+
+        async def repair_syntax(snapshot: dict, issue: dict) -> int | None:
+            """Save at most one local edit, with both workspace calls bound to the checked revision."""
+            with (
+                agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
+                coding_workspace_scope(app=self.app, principal=principal, task=task) as repair,
+                generation_budget(check_generation, record_generation),
+            ):
+                read = await native_call("coding_workspace", {
+                    "action": "read", "path": issue["path"], "revision": snapshot["revision"],
+                    "offset": issue["read_offset"],
+                })
+                if read.is_error:
+                    return None
+                page = json.loads(read.content)
+                request = repair_request(
+                    context=task_context, instructions=(project_context or {}).get("instructions", ""),
+                    issue=issue, page=page,
+                )
+                for attempt in range(2):
+                    try:
+                        async with generation_gate.acquire(
+                            local.model, location="local", user_id=principal.storage_namespace,
+                        ):
+                            response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
+                    except _IncompleteAgentOutputError:
+                        return None
+                    await authorize()
+                    edit = await validated_repair(response=response, snapshot=snapshot, issue=issue, page=page)
+                    if not isinstance(edit, RepairFeedback):
+                        break
+                    if attempt:
+                        return None
+                    request["messages"][0]["content"] += edit.correction()
+                if edit is None:
+                    return None
+                saved = await native_call("coding_workspace", edit)
+                if saved.is_error and json.loads(saved.content).get("error") == "workspace_changed":
+                    raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
+                return None if saved.is_error else repair.edited_revision
+
+        async def zip_tool(name: str, arguments: dict) -> dict:
+            if not native_files:
+                raise AgentDispatchStoppedError("The workspace ZIP needs file storage, which is unavailable.")
+            reply = await native_call(name, arguments)
             receipt = json.loads(reply.content)
             if reply.is_error:
                 reason = receipt.get("error")
@@ -1626,6 +1670,26 @@ class ResearchAgentExecutor:
                                 summary=coding_checkpoint_summary(result),
                                 next_step=next_step,
                             )
+                        # Repeating the same guidance after read-only passes failed.
+                        # Only target an unambiguous, requested repair. A validated
+                        # edit needs a new Work or Review pass before completion.
+                        can_continue = (work_checkpoint_limit > 0 if step_id == "research"
+                                        else not task.get("review_repair"))
+                        if (can_continue and pending.syntax_error and workspace.edited_revision is None
+                                and len(evidence["python_syntax_issues"]) == 1):
+                            issue = evidence["python_syntax_issues"][0]
+                            repaired = await repair_syntax(snapshot, issue)
+                            if repaired is not None:
+                                saved = (f"Saved workspace revision {repaired}. {issue['path']} now parses. "
+                                         "Tests have not been executed.")
+                                follow_up = ("Check the saved repair and finish remaining requested edits. "
+                                             "Verify behavior against the source before exporting the latest revision.")
+                                if step_id == "review":
+                                    return AgentReviewRepair(saved + " " + follow_up)
+                                return AgentWorkCheckpoint(
+                                    label="Python syntax repaired", summary=saved, next_step=follow_up,
+                                )
+                            reason += " No valid repair was saved."
                         if (step_id == "review" and pending.status == "edits_missing" and finding
                                 and not task.get("review_repair")):
                             return AgentReviewRepair(next_step)

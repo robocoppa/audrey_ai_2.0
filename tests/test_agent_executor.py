@@ -891,6 +891,143 @@ async def test_coding_syntax_error_requires_an_explicit_disposition(file_state, 
     assert not s.responses and not await s.files_db.list_user(s.owner.storage_namespace)
 
 
+def _syntax_gap():
+    return _answer(json.dumps({"status": "edits_missing", "syntax_scope": "repair"}))
+
+
+def _repair_proposal(new_text, **fields):
+    return _answer(json.dumps({"action": "append", "old_text": "", "new_text": new_text, **fields}))
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_coding_stalled_read_only_passes_use_a_scoped_repair_then_resume_and_export(file_state, private):
+    s = file_state
+    if private:
+        s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
+    path = "pkg/test_sum.py"
+    source = "# PREVIOUS PAGE\n" * 1200 + 'def test_total():\n    """Check the tot'
+    suffix = 'al."""\n    assert sum([1, 2]) == 3\n'
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0, changes={path: source},
+        )
+    task = await s.store.agents.create(
+        user_id=s.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        objective="Finish the tests and export library.zip.", request_id="stalled-reads",
+    )
+    s.responses.extend([
+        _answer("Complete the tests."), _answer("Stale observation."), _syntax_gap(),
+        _answer("Still no change."), _syntax_gap(), _repair_proposal(suffix),
+        _answer("Checked the saved tests."), _coding_status("zip_missing"),
+        _answer("Review complete."), _coding_status(),
+    ])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not s.responses and not s.tool_requests, saved
+    assert saved["steps"][1]["work_checkpoints"][-1]["label"] == "Python syntax repaired"
+    requests = _content_requests(s)
+    repair, resumed = requests[5:7]
+    assert "tools" not in repair and repair["think"] is False and repair["model"] == _MODEL
+    assert "Stale observation" not in str(repair) and "PREVIOUS PAGE" not in repair["messages"][0]["content"]
+    page = _task_context(repair)["source"]
+    assert page["start"] > 0 and page["text"].endswith("Check the tot") and page["eof"]
+    assert _task_context(resumed)["current_workspace"]["python_syntax_issues"] == []
+    assert _task_context(resumed)["current_workspace"]["revision"] == 2
+    assert all(workload == "background" and gpu["in_use"] == 1 for workload, _, gpu in s.model_admissions)
+    events = await _activity(s, task)
+    assert "Check the tot" not in str(events) and suffix not in str(events)
+    assert [e["state"] for e in events if e["tool"] == "coding_workspace"] == ["completed", "completed"]
+    output, = saved["outputs"]
+    assert output["workspace_revision"] == 2
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        archive = await client.get(output["download_url"])
+    assert json.loads(read_code_snapshot(archive.content))["files"] == [{"path": path, "content": source + suffix}]
+
+
+@pytest.mark.parametrize("failure", [
+    "invalid", "decline", "truncated", "concurrent", "cancel", "foreign_path", "unrelated_line", "multiple_files",
+])
+async def test_coding_focused_repair_rejects_unsafe_or_unconfirmed_changes(file_state, failure):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    owner = {"user_id": s.owner.user_id, "project_id": project.project_id}
+    path = "lib.py"
+    source = 'KEEP = True\ndescription = """private, broken'
+    files = {path: source}
+    if failure == "multiple_files":
+        files["unrelated.py"] = "text = ("
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(**owner, expected_revision=0, changes=files)
+    task = await s.store.agents.create(
+        **owner, coding_workspace=True, objective="Fix lib.py.", request_id="reject-repair",
+    )
+    args = {"task_id": task["id"], "user_id": s.owner.user_id}
+
+    async def interfere():
+        if "action" not in _content_requests(s, include_titles=True)[-1].get("format", {}).get("properties", {}):
+            return
+        if failure == "cancel":
+            current = await s.store.agents.get(**args)
+            await s.store.agents.control(**args, action="cancel", expected_revision=current["revision"])
+        elif failure == "concurrent":
+            with s.store._lock, write_transaction(s.store._conn):
+                s.store.coding_workspaces.apply_locked(**owner, expected_revision=1, changes={path: "NEW = True\n"})
+
+    s.on_chat = interfere
+    proposal = _repair_proposal('"""')
+    if failure == "invalid":
+        proposal = _repair_proposal("still broken")
+    elif failure == "decline":
+        proposal = _repair_proposal("", action="skip")
+    elif failure == "truncated":
+        proposal["done_reason"] = "length"
+    elif failure == "foreign_path":
+        proposal = _repair_proposal('"""', path="other.py")
+    elif failure == "unrelated_line":
+        proposal = _repair_proposal('False', action="replace", old_text="True")
+    s.responses.extend([_answer("Plan."), _answer("Not done."), _syntax_gap(), _answer("No change."), _syntax_gap()])
+    if failure != "multiple_files":
+        s.responses.append(proposal)
+    if failure == "invalid":
+        s.responses.append(_repair_proposal("still incomplete"))
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**args)
+    assert saved["status"] == ("cancelled" if failure == "cancel" else "failed") and not s.responses, saved
+    assert not saved.get("outputs") and "private, broken" not in str(saved)
+    with s.store._lock:
+        snapshot = s.store.coding_workspaces.snapshot_locked(**owner)
+    expected = {"revision": 2, "files": {path: "NEW = True\n"}} if failure == "concurrent" else {
+        "revision": 1, "files": files,
+    }
+    assert snapshot == expected
+
+
+async def test_coding_review_can_correct_a_rejected_repair_before_the_only_write(file_state):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
+    owner = {"user_id": s.owner.user_id, "project_id": project.project_id}
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            **owner, expected_revision=0, changes={"lib.py": "def total(xs)\n    return sum(xs)\n"},
+        )
+    task = await _step(s, "review", project_id=project.project_id, coding_workspace=True, objective="Repair lib.py.")
+    s.responses.extend([
+        _answer("Unfinished function."), _syntax_gap(),
+        _repair_proposal("total(xs]", action="replace", old_text="total(xs)"),
+        _repair_proposal("total(xs):", action="replace", old_text="total(xs)"),
+    ])
+    result = await s.executor(task, "review")
+    assert "Saved workspace revision 2." in result.finding and not s.responses
+    correction = _content_requests(s)[-1]
+    assert "failed to parse on line 1" in correction["messages"][0]["content"]
+    assert "total(xs]" not in str(correction)
+    assert len([e for e in await _activity(s, task) if e["tool"] == "coding_workspace"]) == 2
+    with s.store._lock:
+        snapshot = s.store.coding_workspaces.snapshot_locked(**owner)
+    assert snapshot == {"revision": 2, "files": {"lib.py": "def total(xs):\n    return sum(xs)\n"}}
+
+
 async def test_coding_unrelated_syntax_error_does_not_displace_an_active_repair(file_state):
     s = file_state
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
