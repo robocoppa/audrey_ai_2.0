@@ -690,6 +690,7 @@ class OllamaClient:
         format: dict[str, Any] | str | None = None,
         timeout_s: float | None = None,
         think: bool | str | None = None,
+        strict_frames: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
         """Streaming chat completion. Yields each Ollama chunk as a dict.
 
@@ -699,6 +700,8 @@ class OllamaClient:
         When `tools` is supplied, Ollama may populate `message.tool_calls`
         in chunks (typically the final one); the caller is responsible for
         executing them and feeding results back as `role=tool` messages.
+        `strict_frames` rejects malformed JSON without logging its contents
+        when dropping a frame could corrupt a buffered tool invocation.
 
         `think` behaves exactly as in `chat` — see there for why `None` must
         stay the default. ⚠️ It was missing here until 2026-08-12 while `chat`
@@ -750,6 +753,10 @@ class OllamaClient:
                     try:
                         chunk = json.loads(line)
                     except json.JSONDecodeError:
+                        if strict_frames:
+                            # A missing frame may have contained a tool call.
+                            # Never log a partial response or dispatch the rest.
+                            raise OllamaError("Invalid Ollama stream frame") from None
                         if current_processing_policy() is not None:
                             raise ProcessingPolicyError("private_model_unavailable") from None
                         log.warning("Ollama returned non-JSON line: %r", line[:120])

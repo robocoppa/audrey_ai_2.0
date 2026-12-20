@@ -45,7 +45,7 @@ _CLOUD_REFRESH_MODELS = (_DEEPSEEK_FLASH, _GLM, "ergo:cloud")
 QWEN4_MODELS = (
     "qwen4:latest",
     "qwen3.8:latest",
-    "muse-glimmer:latest",
+    "muse-glimmer-1.5:latest",
     "kimi-k3.1-pro:cloud",
     _DEEPSEEK_FLASH,
     _GLM,

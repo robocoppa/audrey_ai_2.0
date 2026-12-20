@@ -27,12 +27,9 @@ LOCAL_MODELS=(
   "qwen4:latest"
   # Mainline 3.8 for direct clients and comparisons with Qwen 4.
   "qwen3.8:latest"
-  # The two local panel workers. nemotron is the sole local draft on
-  # deep_panel.code and the second worker on deep_panel_local.code; muse-glimmer
-  # is the second worker on deep_panel_local.reasoning + .general. Both have
-  # been on the box since the local bake-off and neither was listed here.
+  # Nemotron drafts code. Muse leads local reasoning and general panels.
   "nemotron-3.5-lightning:latest"
-  "muse-glimmer:latest"
+  "muse-glimmer-1.5:latest"
   "llama4:latest"
   "qwen3-vl:32b"
   "llava:34b"

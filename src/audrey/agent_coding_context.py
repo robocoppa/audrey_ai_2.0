@@ -9,8 +9,9 @@ from audrey.agent_code_syntax import python_syntax_issues
 from audrey.agent_dispatch import WORK_CHECKPOINT_SUMMARY_BYTES
 from audrey.app_state.agent_projects import token_count
 
-# The local worker has been observed stopping at 32K total tokens. Leave
-# room for a 16K generation, chat framing and differences between tokenizers.
+# Prompt and reply have to fit in the same Ollama context. Reserve 16K for
+# the prompt, including framing and some slack for tokenizer differences.
+_PROMPT_RESERVE = 16_384
 _PROMPT_TARGET = 14_000
 _RETRY_TARGET = 9_000
 _NOTICE = (
@@ -18,6 +19,11 @@ _NOTICE = (
     "which operations succeeded. Read the current workspace for exact text before "
     "editing. Never copy an omission marker into a file."
 )
+
+
+def coding_context_size(reply_tokens: int) -> int:
+    """Keep one context size across all calls, including short control replies."""
+    return max(32_768, _PROMPT_RESERVE + reply_tokens)
 
 
 async def workspace_evidence(snapshot: dict, last_work_edit: int | None) -> dict:

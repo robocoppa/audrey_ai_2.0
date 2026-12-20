@@ -94,14 +94,14 @@ agent_tasks:
   max_concurrent_users: 4
   # Worker claims per run; Run again renews this cap, retaining lifetime usage.
   max_attempts: 6
-  # Stall guard per admitted call. Progress and saved checkpoints refresh
-  # this timer. Waiting for chat or another Agent does not consume it.
+  # Coding Work and Review refresh this stall timer while generating.
+  # Waiting for chat or another Agent does not consume it.
   step_timeout_seconds: 600.0
   # Optional title, including startup and generation after admission.
   title_timeout_seconds: 60.0
   max_operations: 96
-  # Plan, all Work passes and Review share this coding operation allowance.
-  # Run again renews operations for coding tasks. Active time stays cumulative.
+  # Coding operations without a new saved source tree. A productive build
+  # can span many such windows. Operations and active time stay cumulative.
   max_coding_operations: 256
   # Track cumulative time for accounting. Set a number to also enforce a
   # lifetime wall-clock cap, including queue waits, across all attempts.
@@ -110,14 +110,15 @@ agent_tasks:
   max_queued_global: 50
   # Work and Review need room for task results as well as model reasoning.
   max_tokens_per_call: 8192
-  # Coding Work and Review share each reply between reasoning and full-file
-  # edits. This overrides the ordinary limit for those two stages only.
-  max_coding_tokens_per_call: 16384
+  # Each coding Work or Review call can use 32K output tokens including
+  # thinking. The worker also reserves 16K for instructions and tool history
+  # (48K context). Saved revisions carry work across calls and passes.
+  max_coding_tokens_per_call: 32768
   # A saved Plan is concise and reused when the same agent runs again.
   plan_max_tokens_per_call: 2048
   max_tool_rounds: 6
   # Coding needs separate rounds for discovery, edits, verification and export.
-  # Each call still consumes the task's operation allowance.
+  # Each round still yields the GPU before the next model call.
   max_coding_tool_rounds: 12
   # Saved boundaries inside Work. Set to 0 for a single Work pass.
   # Coding Work renews this allowance after a source change or an explicit
@@ -185,11 +186,7 @@ model_registry:
     - { name: "kimi-k3.1-pro:cloud",      priority:  96, location: cloud }
     - { name: "qwen4:latest",           priority:  94, location: local }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
-    # ⚠️ 2026-08-16: `deepseek-r1:32b` (85, local) and `cogito-2.1:671b-cloud`
-    # (75) REMOVED — neither was pulled. `qwen3.5:35b-a3b` was put here as the
-    # replacement second local and is NOT on the box either; `muse-glimmer`
-    # is, and takes the slot.
-    - { name: "muse-glimmer:latest",      priority:  85, location: local }
+    - { name: "muse-glimmer-1.5:latest",  priority:  85, location: local }
     - { name: "nemotron-3-super:cloud",   priority:  70, location: cloud }
     # User-installed 2026-10-20. Ollama declares vision/tools/thinking:
     # https://ollama.com/library/minimax-m3.1-flash:cloud
@@ -201,20 +198,8 @@ model_registry:
     - { name: "deepseek-v4.1-flash:1214-cloud", priority: 97, location: cloud }
     - { name: "kimi-k3.1-pro:cloud",      priority:  95, location: cloud }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
-    # ⚠️ 2026-08-16: `olmo-3.1:32b` (70, local) REMOVED — never pulled.
-    # `muse-glimmer:latest` takes the second local slot here too.
-    - { name: "muse-glimmer:latest",      priority:  84, location: local }
-    # ⚠️ REGISTERED SO IT CAN BE A PANEL WORKER, not to change the fast path.
-    # `_validate_deep_panel_pools` rejects any deep-panel name absent from
-    # this registry at BOOT — an unregistered worker otherwise passes
-    # `is_healthy` (unknown -> True), defaults to location=local, and burns a
-    # GPU-gate slot failing the Ollama call. Priority is deliberately BELOW
-    # muse-glimmer so fast-path selection is untouched by this edit; the panel
-    # slot comes from the `workers` list order, not from priority.
-    # Measured 2026-08-19 (--repeat 5, thinking confirmed applied): 59/60 on
-    # the grounding suite, best chars-per-token of any thinking model here
-    # (0.53-1.90 vs muse 0.06-1.19), warm 2.6-12.6s. See
-    # evals/MODEL-FACTS.md. ⛔ NOT for a code pool — see below.
+    - { name: "muse-glimmer-1.5:latest",  priority:  84, location: local }
+    # Ornith also serves as the video summary fallback.
     - { name: "ornith-1.5:35b",           priority:  83, location: local }
     - { name: "llama4:latest",            priority:  65, location: local }
     # User-installed 2026-10-20. Ollama declares vision/tools/thinking:
@@ -439,7 +424,7 @@ deep_panel_local:
   # treated as evidence; it is not. **`ollama list` is the only authority.**
   # The names below are checked against a real listing (2026-08-16).
   # ⛔ ornith-1.5:35b IS DELIBERATELY ABSENT FROM THIS POOL despite scoring
-  # 59/60 overall and leading `general` below. Its one failure was a code case,
+  # 59/60 overall in August. Its one failure was a code case,
   # and the way it failed disqualifies it here: on five draws of one identical
   # prompt it generated 4,008 / 7,354 / 12,108 / 21,854 / 24,169 characters of
   # reasoning against ~500 of answer — a six-fold spread, 56s wall clock, and
@@ -453,40 +438,15 @@ deep_panel_local:
     workers: ["nemotron-3.5-lightning:latest", "qwen4:latest"]
     synthesizer: "qwen4:latest"
     fallback_synth: "qwen4:latest"
+  # December 20 local comparison in evals/MODEL-FACTS.md. Glimmer 1.5
+  # kept conflicting evidence separate with default thinking. Code review
+  # uses reasoning. Qwen runs last to stay resident for synthesis.
   reasoning:
-    workers: ["muse-glimmer:latest", "qwen4:latest"]
+    workers: ["muse-glimmer-1.5:latest", "qwen4:latest"]
     synthesizer: "qwen4:latest"
     fallback_synth: "qwen4:latest"
-  # ▶ **`general` LEADS WITH muse-glimmer FROM 2026-08-25 (user decision).**
-  # ornith-1.5:35b held this slot from 2026-08-19 and is now OUT of it. This
-  # REVERSES a cost tie-break in favour of accuracy, deliberately.
-  #
-  # What the reversal buys: muse is the higher scorer on every completed
-  # measurement — 60/60 grounding against ornith's 59/60, 123/125 thinking-off
-  # (the highest on the box, and the only model that does not move when
-  # thinking is removed), and the only measured model that invented no citation
-  # in 5 runs. `general` is the pool most exposed to open-ended generation,
-  # which is where fabrication shows up.
-  #
-  # ⚠️ WHAT IT COSTS, recorded so nobody rediscovers it as a regression:
-  # warm 13-20s against ornith's 2.6-12.6s, and 0.06-1.19 chars-per-token
-  # against 0.53-1.90. muse once spent 3,781 characters of reasoning to emit a
-  # 56-character JSON object. Both workers SERIALIZE through one GPU here, so
-  # that overhead lands on the whole turn, not just muse's share. If deep-local
-  # p95 latency becomes a complaint, THIS LINE IS THE FIRST SUSPECT — the fix
-  # is to put ornith back, not to hunt elsewhere.
-  #
-  # ▶ `general` and `reasoning` are now the SAME pool. That is a consequence of
-  # the decision, not an oversight: muse was already the reasoning lead. The
-  # SIGKILLed ab-r5b sweep for ornith is now moot for placement — it would only
-  # matter if ornith is ever considered for a lead slot again.
-  # ⚠️ ornith-1.5:35b now serves in NO panel. It stays in `model_registry`
-  # (priority 83, below muse's 84, so fast-path selection is unchanged) and in
-  # `passthrough.allowed_models`, so it remains targetable for evals. Its
-  # registry comment still says "REGISTERED SO IT CAN BE A PANEL WORKER" —
-  # that purpose is now stale, but the entry is harmless where it is.
   general:
-    workers: ["muse-glimmer:latest", "qwen4:latest"]
+    workers: ["muse-glimmer-1.5:latest", "qwen4:latest"]
     synthesizer: "qwen4:latest"
     fallback_synth: "qwen4:latest"
   vl:
@@ -1533,6 +1493,7 @@ native_models:
     - kimi-k2.7-code:cloud
     - kimi-k3:cloud
     - muse-spark-open:cloud
+    - muse-glimmer:latest
     - deepseek-v4-flash:0731-cloud
     - deepseek-v4.1-flash:cloud
     - deepseek-v4.1-flash:1017-cloud
@@ -1612,13 +1573,8 @@ passthrough:
     # 'audrey_passthrough/<name>,…'): testing panel candidates in isolation is
     # how lineups get compared before editing the deep_panel* workers lists.
     # Reconcile direct model access when registry models are added or retired.
-    # 2026-08-12 arrivals, added for the local bake-off
-    # (evals/cases/eval_prompts_local_models.json). ⚠️ Local weights: nemotron
-    # 25 GB + muse 18 GB + qwen3.6 23 GB was 66 GB against 48 GB of VRAM, so a
-    # sweep across all three WILL swap models. `_expand_sweep` groups by model
-    # so each loads once; do not reorder it into per-case grouping.
     - nemotron-3.5-lightning:latest
-    - muse-glimmer:latest
+    - muse-glimmer-1.5:latest
     # ⚠️ 2026-08-16: granite4.1:30b, cogito-2.1:671b-cloud, deepseek-r1:32b and
     # olmo-3.1:32b removed — none were pulled. Here a phantom is quieter still:
     # it is offered to compatibility clients and only fails when picked.

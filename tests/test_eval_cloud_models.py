@@ -57,6 +57,7 @@ def test_cloud_comparisons_use_current_models_without_duplicate_arms(bakeoff):
         assert all(tag == "kimi-k3.1-pro:cloud" for tag in tags if tag.startswith("kimi-"))
         assert len(tags) == len(set(tags))
     assert "ergo:cloud" in bakeoff.BASELINES
+    assert [tag for tag in bakeoff.QWEN4_MODELS if tag.startswith("muse-")] == ["muse-glimmer-1.5:latest"]
     assert set(tag for tag in bakeoff.QWEN4_MODELS if tag.startswith("qwen")) == {
         "qwen4:latest", "qwen3.8:latest",
     }

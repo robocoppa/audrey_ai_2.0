@@ -92,7 +92,7 @@ the answers file — feed that to `evals/eval_compare.py`.
 ```bash
 # local bake-off
 nohup env CASES=eval_prompts_local_models.json LABEL=local-bakeoff \
-  MODELS='audrey_passthrough/nemotron-3.5-lightning:latest,audrey_passthrough/muse-glimmer:latest,audrey_passthrough/qwen3.8:latest' \
+  MODELS='audrey_passthrough/nemotron-3.5-lightning:latest,audrey_passthrough/muse-glimmer-1.5:latest,audrey_passthrough/qwen3.8:latest' \
   evals/eval-onbox.sh > testing-out/last-run.log 2>&1 &
 
 # coding lineup
@@ -102,7 +102,7 @@ nohup env CASES=eval_prompts_code_models.json LABEL=code-sweep \
 
 # general lineup A-B
 nohup env CASES=eval_prompts_models_ab.json LABEL=models-ab \
-  MODELS='audrey_passthrough/qwen4:latest,audrey_passthrough/muse-glimmer:latest,audrey_passthrough/deepseek-v4.1-flash:1214-cloud,audrey_passthrough/kimi-k3.1-pro:cloud,audrey_passthrough/glm-5.4:cloud' \
+  MODELS='audrey_passthrough/qwen4:latest,audrey_passthrough/muse-glimmer-1.5:latest,audrey_passthrough/deepseek-v4.1-flash:1214-cloud,audrey_passthrough/kimi-k3.1-pro:cloud,audrey_passthrough/glm-5.4:cloud' \
   evals/eval-onbox.sh > testing-out/last-models-ab-run.log 2>&1 &
 
 # virtual-model A-B (task role on vs off)

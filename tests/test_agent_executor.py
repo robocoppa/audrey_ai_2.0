@@ -23,6 +23,7 @@ from audrey.agent_code_snapshots import (
 from audrey.agent_dispatch import (
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentStepTimer,
     agent_dispatch_scope,
     agent_tool_execution,
     authorize_agent_tool,
@@ -187,7 +188,8 @@ async def state(tmp_path, monkeypatch):
             if value.on_title:
                 await value.on_title()
             return httpx.Response(200, json=value.title_responses.pop(0) if value.title_responses else _answer("Public Release Notes Research"))
-        return httpx.Response(200, json=value.responses.pop(0) if value.responses else _answer())
+        result = value.responses.pop(0) if value.responses else _answer()
+        return result if isinstance(result, httpx.Response) else httpx.Response(200, json=result)
 
     async def tool(request):
         value.tool_requests.append(request)
@@ -316,6 +318,8 @@ async def test_titles_and_every_research_round_enter_background_admission_at_tra
     # The optional title and every real model dispatch use the same admission
     # policy. Inspect the HTTP boundary rather than a caller-supplied argument.
     assert len(state.model_admissions) == (4 if step_id == "research" else 2)
+    for request in _content_requests(state, include_titles=True):
+        assert not request["stream"] and "num_ctx" not in request["options"]
     for workload, inflight, gpu in state.model_admissions:
         assert workload == "background"
         assert inflight.get(state.owner.storage_namespace) == 1
@@ -1082,6 +1086,27 @@ async def test_coding_review_has_one_fresh_pass_with_untrusted_finding_and_reche
     assert sum(c.get("format") is not None for c in _content_requests(s)) == 2
 
 
+async def test_coding_review_continues_across_committed_fixes_and_incomplete_reports(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        objective="Create the library, add validation and check the version.", request_id="review-edits",
+    )
+    gap = _answer(json.dumps({"status": "edits_missing", "remaining": "Check version."}))
+    state.responses.extend([
+        _answer("Plan."), _save_module(1), _answer("Saved."),
+        _answer("Missing version check."), gap,
+        _save_module(2), _answer("First fix."), gap,
+        _save_module(3), _answer("", done_reason="length"), _answer(""),
+        _answer("Checked version 3."), _coding_status(),
+    ])
+    assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not state.responses, saved
+    assert saved["result"] == "Checked version 3."
+    assert _task_context(_content_requests(state)[-2])["current_workspace"]["revision"] == 3
+
+
 async def test_coding_agent_can_read_existing_project_then_edit_and_download_in_one_pass(file_state):
     s = file_state
     config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
@@ -1112,7 +1137,9 @@ async def test_coding_agent_can_read_existing_project_then_edit_and_download_in_
     requests = _content_requests(s)
     assert json.loads(requests[-1]["messages"][-1]["content"])["saved_downloads"] == ["library.zip"]
     assert requests[0]["options"]["num_predict"] == 2048
-    assert all(req["options"]["num_predict"] == 16384 for req in requests[1:-1])
+    assert all(req["options"]["num_predict"] == 32768 and req["stream"] for req in requests[1:-1])
+    assert all(req["options"]["num_ctx"] == 49152 for req in _content_requests(s, include_titles=True))
+    assert not requests[0]["stream"] and not requests[-1]["stream"]
     assert requests[-1]["options"]["num_predict"] == 128
     calls = [req for req in requests[:-1] if _task_context(req)["current_stage"] == "Work"]
     assert len(calls) == 9 and all(req.get("tools") for req in calls)
@@ -1418,6 +1445,67 @@ def _save_module(revision):
                         changes=[{"path": "module.py", "content": f"VERSION = {revision}\n"}])
 
 
+def _frame(body):
+    return (json.dumps(body) + "\n").encode()
+
+
+@pytest.mark.parametrize("unusable", ["", "x" * 60001], ids=["empty", "oversize"])
+async def test_coding_stream_refreshes_stall_timer_and_retries_only_the_report(state, unusable, caplog):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "research", project_id=project.project_id, coding_workspace=True)
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+
+    class Frames(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            before = deadline.when()
+            yield _frame({"done": False, "message": {"content": ""}})
+            assert deadline.when() == before
+            yield _frame({"done": False, "message": {"thinking": "PRIVATE_THOUGHT"}})
+            assert deadline.when() > before
+            yield _frame({"done": False, "message": _save_module(1)["message"]})
+            with state.store._lock:
+                assert state.store.coding_workspaces.snapshot_locked(**owner)["revision"] == 0
+            yield _frame(_answer(""))
+
+    state.responses.extend([
+        httpx.Response(200, stream=Frames()), _answer(unusable),
+        httpx.Response(200, content=_frame({"done": False, "message": {"content": "Version "}})
+                       + _frame(_answer("saved."))),
+    ])
+    async with asyncio.timeout(10) as deadline:
+        task["_step_timer"] = AgentStepTimer(deadline, 10)
+        assert await state.executor(task, "research") == "Version saved."
+    with state.store._lock:
+        assert state.store.coding_workspaces.snapshot_locked(**owner)["revision"] == 1
+    calls = _content_requests(state)
+    assert len(calls) == 3 and all(call["stream"] for call in calls)
+    assert calls[-1]["think"] is False and calls[-1]["messages"][-1]["role"] == "tool"
+    assert "PRIVATE_THOUGHT" not in caplog.text + json.dumps(calls)
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+
+
+@pytest.mark.parametrize("ending", [
+    b"", b"BAD_STREAM_LINE\n" + _frame(_answer("")),
+    _frame(_answer("", eval_count=None)),
+    _frame(_answer("", done_reason="error")),
+    _frame(_answer("", message={"tool_calls": [{"function": {"name": "coding_workspace", "arguments": "{"}}]})),
+], ids=["eof", "malformed", "unmetered", "error", "broken-second-call"])
+async def test_invalid_coding_stream_never_dispatches_buffered_calls(state, ending, caplog):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "research", project_id=project.project_id, coding_workspace=True)
+    first = _frame({"done": False, "message": _save_module(1)["message"]})
+    state.responses.append(httpx.Response(200, content=first + ending))
+    with pytest.raises(OllamaError):
+        await state.executor(task, "research")
+    with state.store._lock:
+        snapshot = state.store.coding_workspaces.snapshot_locked(user_id=state.owner.user_id,
+                                                                  project_id=project.project_id)
+    assert snapshot["revision"] == 0 and not snapshot["files"]
+    assert "BAD_STREAM_LINE" not in caplog.text
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+
+
 async def _coding_export_task(s, *, private=False):
     if private:
         s.app.state.cfg.raw["private_processing"] = {"enabled": True}
@@ -1682,31 +1770,31 @@ async def test_coding_zip_refresh_quota_failure_retains_pending_edit_for_review_
     assert "workspace revision 2" in saved["result"]
 
 
-async def test_configured_coding_run_can_use_four_work_passes_and_review_the_export(file_state):
+async def test_configured_coding_run_outlives_256_operations_and_reviews_the_export(file_state):
     s = file_state
     config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
     s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
-    s.responses.append(_answer("Update all ten modules in four passes and package the final revision."))
-    for revision in range(1, 5):
+    s.responses.append(_answer("Update all ten modules in eleven passes and package the final revision."))
+    for revision in range(1, 12):
         changes = [{"path": f"module_{n}.py", "content": f"VERSION = {revision}\n"} for n in range(10)]
         s.responses.append(_coding_call(action="apply", expected_revision=revision - 1, changes=changes))
         reads = [_coding_call(action="read", path=change["path"], revision=revision) for change in changes]
         s.responses.extend(reads)
-        if revision < 4:
+        if revision < 11:
             s.responses.append(_answer(json.dumps({"work_checkpoint": {
                 "label": f"Revision {revision}", "summary": f"Checked revision {revision}.",
                 "next_step": f"Prepare revision {revision + 1}.", "replanned": False,
             }})))
     s.responses.extend([
-        _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=4),
-        _answer("Exported the fourth revision."), _coding_status(),
+        _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=11),
+        _answer("Exported the eleventh revision."), _coding_status(),
         *reads, _answer("Verified all ten modules."), _coding_status(),
     ])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
         started = await client.post("/api/agents", json={
-            "objective": "Update all ten modules in four passes and export the library.",
-            "request_id": "four-passes", "project_id": project.project_id, "coding_workspace": True,
+            "objective": "Update all ten modules in eleven passes and export the library.",
+            "request_id": "eleven-passes", "project_id": project.project_id, "coding_workspace": True,
         })
         assert started.status_code == 201, started.text
         limits = s.store._conn.execute("SELECT limits_json FROM app_agent_tasks").fetchone()[0]
@@ -1714,8 +1802,10 @@ async def test_configured_coding_run_can_use_four_work_passes_and_review_the_exp
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
         saved = (await client.get(f"/api/agents/{started.json()['id']}")).json()
         assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses, saved
-        assert len(saved["steps"][1]["work_checkpoints"]) == 3
-        assert s.store._conn.execute("SELECT operations FROM app_agent_tasks").fetchone()[0] > 96
+        assert [c["label"] for c in saved["steps"][1]["work_checkpoints"]] == [
+            f"Revision {revision}" for revision in range(6, 11)
+        ]
+        assert s.store._conn.execute("SELECT operations FROM app_agent_tasks").fetchone()[0] > 256
         assert all(e["state"] == "completed" for e in await _activity(s, saved) if e["kind"] == "tool")
         download = await client.get(saved["outputs"][0]["download_url"])
         assert json.loads(read_code_snapshot(download.content))["files"] == changes
@@ -1735,7 +1825,8 @@ async def test_coding_rerun_recovers_exhausted_review_with_the_same_zip(file_sta
         # Simulate a busy first claim. The stage itself is already charged.
         # Leave exactly three operations for the retry's stage, model and ZIP read.
         assert task["limits"]["max_operations"] == 96
-        for _ in range(task["operations"] + 1, 93):
+        limits = json.loads(s.store._conn.execute("SELECT limits_json FROM app_agent_tasks").fetchone()[0])
+        for _ in range(task["operations"] + 1, limits["operation_base"] + 93):
             await agents.reserve_operation(**AgentRuntime._lease(task), step_id=stage)
         raise RuntimeError("Worker interrupted")
 
@@ -2004,7 +2095,7 @@ async def test_coding_recovers_separate_cutoffs_and_a_rejected_large_export(file
     calls = [req for req in requests[:-1] if _task_context(req)["current_stage"] == "Work"]
     assert len(calls) == 9
     retry = calls[6]
-    assert retry["think"] is False and retry["options"]["num_predict"] == 16384
+    assert retry["think"] is False and retry["options"]["num_predict"] == 32768
     assert "PARTIAL" not in json.dumps(requests) and "Truncated draft" not in json.dumps(requests)
     assert "INVALID_EXPORT" not in json.dumps(retry) and "ITEM_2599" not in json.dumps(retry)
     outcomes = [json.loads(m["content"]) for m in retry["messages"] if m["role"] == "tool"]

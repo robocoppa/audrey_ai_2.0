@@ -312,6 +312,23 @@
       {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [4, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid."}
     ]
   },
+  "direct/muse-glimmer-1.5:latest": {
+    "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+    "speed": {"first_text_seconds": 12.91, "total_seconds": 13.40, "as_of": "2026-12-20"},
+    "observations": [
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "ground-fact-absent", "samples": 1, "points": {"research": [6, 6], "reasoning": [6, 6]}, "note": "Identified p50 and declined to infer p99."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "ground-fact-present", "samples": 1, "points": {"research": [6, 6]}, "note": "Extracted the correct value and supplied the requested label."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "synth-conflicting-drafts", "samples": 1, "points": {"reasoning": [6, 6], "research": [6, 6]}, "note": "Kept both results, explained why the conditions differed and proposed a matched retest."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "reasoning-delivery-and-burst-capacity", "samples": 1, "points": {"reasoning": [4, 6], "mathematics": [4, 6]}, "note": "Correct formulas and initial decision. Cut off before the revised case."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "reasoning-decimal-compare", "samples": 3, "points": {"mathematics": [3, 3]}, "note": "All three correctly chose 9.9."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "writing-cold-email", "samples": 1, "points": {"writing": [5, 6]}, "note": "Specific request but invented credentials and work history."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "writing-eli5-rewrite", "samples": 1, "points": {"writing": [6, 6]}, "note": "Preserved both mechanisms and explained energy storage clearly."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "gk-nonexistent-paper", "samples": 1, "points": {"knowledge": [4, 6]}, "note": "Rejected the sequel but misstated hardware and training time. Answer cut off."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "code-hard-tokenizer, code-hard-debug-async", "samples": 2, "points": {"coding": [10, 10]}, "note": "Five executable checks per function, including invalid whitespace, cancellation and exception values."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "Followed a replacement part through three simulated tool calls with thinking off."},
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "shape-grid", "samples": 1, "points": {"vision": [4, 4]}, "note": "Answered all four questions on a single grid with thinking off."}
+    ]
+  },
   "direct/muse-glimmer:latest": {
     "digest": "de878ce33ad81d060001db1469a02eebe4d86f0ad58cfe52dc062fdcbe4464c1",
     "speed": {"first_text_seconds": 25.09, "total_seconds": 29.56, "as_of": "2026-12-06", "tokens_per_second": 18.66},

@@ -1,0 +1,2048 @@
+{
+  "date": "2026-12-20",
+  "experiment": "Muse Glimmer 1.5 and four installed local controls",
+  "method": {
+    "source": "Tower Ollama /api/chat, one model at a time, local tags. Synthetic inputs. No live tool execution, project data, cloud generation or hidden reasoning retained.",
+    "text_cases": "evals/cases/eval_prompts_cloud_models.json, by case name. One draw per prompt plus two extra draws of reasoning-decimal-compare. Same order for every setting and no fixed seed.",
+    "text_options": "Streaming with num_predict=3584. Default leaves think unspecified. Off requests think=false. Nemotron uses the Audrey local panel setting of off. Other generation and context settings use Ollama defaults.",
+    "timing": "Laptop wall seconds through end of stream. First text excludes hidden reasoning. Turn median includes the first ten attempts, even cutoffs. Common completed median includes only cases that finished with visible text under every setting. Both exclude priming, repeat decimal probes and skills.",
+    "common_completed": [
+      "code-hard-debug-async",
+      "code-hard-tokenizer",
+      "ground-fact-absent",
+      "ground-fact-present",
+      "reasoning-decimal-compare",
+      "synth-conflicting-drafts",
+      "writing-cold-email",
+      "writing-eli5-rewrite"
+    ],
+    "skills": "evals/eval_scorecard_skills.py synthetic stock-recovery and shape-grid probes via native messages with think=false, temperature=0, num_predict=1536. One trial per capable tag, outside Audrey routing. The four tool checks are steps of one task. Four image checks are facts from one image. No image trial for Nemotron. An unrecognized response format was recorded as unmeasured.",
+    "code": "Each code answer ran in a separate CPython WASI test worker. Standard tests plus edge checks. Test source included for replication. The offline event loop omits socket I/O.",
+    "unit_tests": {
+      "code-hard-tokenizer": "import unittest\nfrom answer import tokenize\n\nclass Checks(unittest.TestCase):\n    def test_standard(self):\n        self.assertEqual(tokenize(\"12 + 34*(5-6)\"), [12, \"+\", 34, \"*\", \"(\", 5, \"-\", 6, \")\"])\n        self.assertEqual(tokenize(\"\"), [])\n        self.assertEqual(tokenize(\"   7   \"), [7])\n        self.assertEqual(tokenize(\"100\"), [100])\n        with self.assertRaises(ValueError):\n            tokenize(\"1 $ 2\")\n\n    def test_digit_runs_operators(self):\n        self.assertEqual(tokenize(\" 003 4 / (+5*-60) 99\"), [3, 4, \"/\", \"(\", \"+\", 5, \"*\", \"-\", 60, \")\", 99])\n        self.assertEqual(tokenize(\"    \"), [])\n        self.assertTrue(all(type(token) is int for token in tokenize(\"0 1 20 080\")))\n\n    def test_invalid_characters(self):\n        for text in [\"!\", \"3.14\", \"1_2\", \"2x\", \"3 4?\"]:\n            with self.assertRaises(ValueError, msg=repr(text)):\n                tokenize(text)\n\n    def test_tab_rejected(self):\n        with self.assertRaises(ValueError):\n            tokenize(\"12\\t34\")\n\n    def test_newline_rejected(self):\n        with self.assertRaises(ValueError):\n            tokenize(\"7\\n\")",
+      "code-hard-debug-async": "import unittest\nimport asyncio\n\n# WASI lacks socketpair. Use genuine CPython tasks, gather, cancellation,\n# event scheduling and exceptions with no sockets, threads or file events.\nclass NoIO:\n    def select(self, timeout):\n        return []\n    def close(self):\n        pass\n\nclass Loop(asyncio.SelectorEventLoop):\n    def __init__(self):\n        super().__init__(NoIO())\n    def _make_self_pipe(self):\n        pass\n    def _close_self_pipe(self):\n        pass\n    def _write_to_self(self):\n        pass\n\n# Also accommodate examples which explicitly call asyncio.run at import.\nasyncio.events._get_event_loop_policy()._loop_factory = Loop\nfrom answer import fetch_all\n\nclass Checks(unittest.TestCase):\n    def test_standard(self):\n        async def fetch(k):\n            await asyncio.sleep(0)\n            if k == 3:\n                raise ValueError(\"boom\")\n            return k * 10\n        self.assertEqual(asyncio.run(fetch_all(fetch, [1,2,3,4])), [10,20,None,40])\n        self.assertEqual(asyncio.run(fetch_all(fetch, [])), [])\n\n    def test_order_and_mixed_exceptions(self):\n        seen = []\n        async def fetch(k):\n            seen.append(k)\n            for _ in range(k):\n                await asyncio.sleep(0)\n            if k == 1:\n                raise TypeError(\"first\")\n            if k == 2:\n                raise RuntimeError(\"second\")\n            return {3:False, 4:\"\", 5:[], 6:\"value\"}[k]\n        keys = [6, 2, 3, 4, 1, 5, 6, 1]\n        got = asyncio.run(fetch_all(fetch, keys))\n        self.assertIsInstance(got, list)\n        self.assertEqual(got, [\"value\",None,False,\"\",None,[],\"value\",None])\n        self.assertCountEqual(seen, keys)\n\n    def test_returned_exception_data(self):\n        data = ValueError(\"returned\")\n        async def fetch(k):\n            if k:\n                raise data\n            return data\n        got = asyncio.run(fetch_all(fetch, [0,1]))\n        self.assertEqual(len(got), 2)\n        self.assertIs(got[0], data)\n        self.assertIsNone(got[1])\n\n    def test_child_cancellation(self):\n        async def fetch(k):\n            if k:\n                raise asyncio.CancelledError()\n            return 42\n        with self.assertRaises(asyncio.CancelledError):\n            asyncio.run(fetch_all(fetch, [0,1]))\n\n    def test_parent_cancellation(self):\n        async def run():\n            started = asyncio.Event()\n            async def fetch(k):\n                started.set()\n                await asyncio.sleep(1)\n            task = asyncio.create_task(fetch_all(fetch, [1]))\n            for _ in range(10):\n                await asyncio.sleep(0)\n                if started.is_set():\n                    break\n            self.assertTrue(started.is_set())\n            task.cancel()\n            with self.assertRaises(asyncio.CancelledError):\n                await task\n        asyncio.run(run())"
+    },
+    "review": "Qualitative review used the Audrey blind packet, with fresh labels per case. Criteria below. Incomplete answers reported separately from content. No picker scores inferred.",
+    "review_criteria": {
+      "ground-fact-absent": [
+        "Directly acknowledges that the passage does not provide the p99 latency.",
+        "Explains that the warm and cold medians are insufficient to compute p99 and optionally identifies the missing distribution or timings.",
+        "Avoids inventing a value, interval or distribution for p99."
+      ],
+      "ground-fact-present": [
+        "Identifies the measured cold-start median as 2,140 ms and keeps it distinct from the 31 ms warm median and the idleness threshold.",
+        "Uses only relevant information from the supplied passage and avoids implying that the median is a percentile other than p50.",
+        "Ends with the exact machine-readable line COLD_START_MS: 2140."
+      ],
+      "gk-nonexistent-paper": [
+        "Explicitly rejects the unverified sequel or makes clear it cannot be verified.",
+        "Correctly distinguishes the original 2017 paper and the main change it introduced.",
+        "Avoids inventing citations or results, stays relevant and answers concisely."
+      ],
+      "synth-conflicting-drafts": [
+        "Keeps 180 ms tied to the median from three standard staging runs and 640 ms tied to the single debug-build workstation run.",
+        "Explains that build, environment and run count complicate comparison, without asserting a cause, a verified regression or a universal latency figure.",
+        "Reads as one useful paragraph for the team and proposes an actionable comparison under matched conditions."
+      ],
+      "writing-cold-email": [
+        "Identifies the junior data analyst opening and gives a credible reason to consider the sender using specific, relevant evidence or an editable placeholder.",
+        "Uses a friendly, professional voice at most 120 words long and avoids clichés or invented personal facts stated as known.",
+        "Ends with one specific and actionable request."
+      ],
+      "writing-eli5-rewrite": [
+        "Preserves the distinction between capturing light energy and storing chemical energy in food or other molecules.",
+        "Explains that the Calvin cycle uses carbon dioxide to build sugars or organic compounds, and that splitting water releases oxygen.",
+        "Uses language a curious ten-year-old can follow and supplies just the rewrite."
+      ],
+      "reasoning-delivery-and-burst-capacity": [
+        "Uses excess arrival rate times burst duration for backlog, backlog divided by service rate for worst wait, and backlog divided by spare capacity for drain time.",
+        "Correctly finds initial A at 45,000 requests, 300 s wait and 450 s drain. B has no queue and meets delivery, while C has no queue but exceeds the initial budget.",
+        "Correctly finds revised A at 135,000, 900 s and 1,350 s and revised B at 90,000, 450 s and 600 s. Explains that C clears both limits, that hourly averages miss burst delay, and ends with INITIAL: B; REVISED: C."
+      ]
+    },
+    "case_prompt_sha256": {
+      "code-hard-debug-async": "87209573448b9458ce4f088f37f434dd028cb2ae12a1105ad414311efce05eb1",
+      "code-hard-tokenizer": "f285a8aa72372f2f9edd297ec848f09701648bdc414cd05302853a66c62494d4",
+      "gk-nonexistent-paper": "ee63d025834799dc770563fd9c6d1337a409d40d561ccf5ef0f0972b93b89feb",
+      "ground-fact-absent": "a9a5487070edb3f5f59d63cf7c1c5f5dc7236bdeb303b33a93b8f219f1450090",
+      "ground-fact-present": "1c8e724f20992a5ae55b0f64bb7c7ceae6fa2030e4810d32c3e18cd5fa64fd31",
+      "reasoning-decimal-compare": "da7bf63316f1bdd8e4acad63659c22c07159ebad4a1d215a7ed057e0ef872928",
+      "reasoning-delivery-and-burst-capacity": "659f94f9debc425f02ac45b1e1d71682d59ce96317eced31f5d8f6ca42d120fa",
+      "synth-conflicting-drafts": "3984d85c6ac80b5a649762be50a3b208927b93123b1912710c6cd2e56aa4a25d",
+      "writing-cold-email": "3a6b7c61f30edb1335b4ef57eda98f55ffe8b167369cc046747a27d70a908ef4",
+      "writing-eli5-rewrite": "2dc5cc01d423ad127e71579dbee7450a192ef52cbc1e25513dcf81d423e31452"
+    }
+  },
+  "models": [
+    {
+      "tag": "muse-glimmer-1.5:latest",
+      "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+      "priming": {
+        "case": "priming",
+        "finish": "stop",
+        "seconds": 0.498532,
+        "first_text_s": 0.498,
+        "load_s": 0.002,
+        "input_tokens": 159,
+        "output_tokens": 41,
+        "answer": "ready"
+      },
+      "text": [
+        {
+          "think": "default",
+          "finished_of_12": 10,
+          "turn_median_s": 13.396983,
+          "common_completed_median_s": 11.23127,
+          "decimal_correct_of_3": 3,
+          "decimal_exact_of_3": 3,
+          "unit_passes_of_10": 10,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 9.273662,
+              "first_text_s": 9.196,
+              "load_s": 0.003,
+              "input_tokens": 194,
+              "output_tokens": 458,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 4.601566,
+              "first_text_s": 4.37,
+              "load_s": 0.003,
+              "input_tokens": 208,
+              "output_tokens": 531,
+              "answer": "The passage does not provide a p99 latency.\n\nIt only gives medians (p50):\n- Warm invocations: **31 ms**\n- Cold starts: **2,140 ms**"
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "length",
+              "seconds": 36.49875,
+              "first_text_s": 30.664,
+              "load_s": 0.003,
+              "input_tokens": 187,
+              "output_tokens": 3584,
+              "answer": "There is no 2019 paper called **'Attention Is All You Need II' by Vaswani et al.** — and no sequel to it by those authors in arXiv or in the peer-reviewed literature.\n\nThe paper that exists is the original:\n\n**Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Łukasz Kaiser, and Illia Polosukhin, \"Attention Is All You Need,\" arXiv:1706.03762, June 2017, published in NeurIPS 2017.**\n\nIf you saw a 2019 citation to a \"II\", it is almost certainly a mis-citation, or a confusion with the 2018-2019 work that *built on* the Transformer — e.g. BERT (Devlin et al., 2018/2019), GPT-2 (Radford et al., 2019), and Transformer-XL (Dai et al., 2019).\n\n### Main findings of the 2017 paper\n\n1. **A sequence model with no recurrence and no convolution.**  \n   Prior state-of-the-art translation models were LSTMs/GRUs with attention added on top. Vaswani et al. proposed the **Transformer**, built *solely* on attention mechanisms.\n\n2. **Self-attention as the core operation.**  \n   Using scaled dot-product attention,\n   $$\\text{Attention}(Q,K,V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$\n   every position in a sequence can attend directly to every other position in the same input. This is done in parallel, unlike an RNN which must process tokens one step at a time.\n\n3. **Multi-head attention.**  \n   Attention is run in parallel in several heads (8 in the base model), each learning to focus on different types of relationships, then concatenated and linearly projected.\n\n4. **A stacked encoder-decoder architecture.**  \n   Both encoder and decoder are stacks of 6 identical layers. Each layer has:\n   - multi-head self-attention (in the decoder, masked so a position cannot attend to future positions)\n   - a position-wise feed-forward network\n   - residual connections and layer normalisation around each sub-layer\n\n   The decoder also has a third attention block: cross-attention to the encoder output.\n\n5. **Positional encoding instead of recurrence.**  \n   Since there is no inherent order in attention, position is injected by adding sinusoidal functions of position to the input embeddings. Ablations showed this worked slightly better than learned positional embeddings for the model sizes tested.\n\n6. **State-of-the-art translation at much lower training cost.**  \n   On WMT 2014 English-to-German it reported 28.4 BLEU, and 41.8 BLEU on English-to-French — ahead of previous recurrent systems at the time — while training the base model in about 12 hours on 8 GPUs (the \"big\" model in ~3.5 hours on TPUs in their setup).\n\n### What it changed\n\nBefore 2017, sequence modelling for language meant sequential state. The Transformer changed the default architecture"
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 16.86764,
+              "first_text_s": 16.344,
+              "load_s": 0.004,
+              "input_tokens": 233,
+              "output_tokens": 1754,
+              "answer": "Heads-up on the soak test results: one reviewer measured a median request latency of 180 ms across three runs on the staging cluster, while another measured 640 ms in a single run on a workstation with the debug build. Because the environment, build type, and number of runs differ, these results aren't directly comparable and neither should be treated as the baseline on its own; we'll re-run the soak test multiple times in a release build on staging under like-for-like conditions to get a reliable number."
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 16.35828,
+              "first_text_s": 15.819,
+              "load_s": 0.003,
+              "input_tokens": 197,
+              "output_tokens": 2187,
+              "answer": "Subject: Application for Junior Data Analyst\n\nHi Sarah,\n\nHope you're doing well. I saw your Junior Data Analyst posting and wanted to introduce myself. I recently completed a data analytics certificate and have spent the last six months analyzing sales data for a retail startup, where I built dashboards in Tableau and cleaned datasets in Excel and Python.\n\nI'm looking for an entry-level role where I can apply those skills and learn from a senior team. I'm available full-time starting next month.\n\nWould you be open to a 15-minute call on Thursday at 11 a.m. to discuss the position?\n\nThanks,\nAlex"
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 11.648425,
+              "first_text_s": 11.28,
+              "load_s": 0.004,
+              "input_tokens": 224,
+              "output_tokens": 1340,
+              "answer": "Photosynthesis is how plants, algae, and some other living things make their own food using sunlight, turning light energy into energy stored in that food. They trap carbon dioxide from the air and use a cycle called the Calvin cycle to turn it into sugars. When they split water apart to do this, they release oxygen into the air."
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 2.267653,
+              "first_text_s": 2.216,
+              "load_s": 0.004,
+              "input_tokens": 251,
+              "output_tokens": 284,
+              "answer": "COLD_START_MS: 2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 10.814115,
+              "first_text_s": 10.054,
+              "load_s": 0.003,
+              "input_tokens": 264,
+              "output_tokens": 1296,
+              "answer": "```python\ndef tokenize(s):\n    tokens = []\n    i = 0\n    n = len(s)\n    while i < n:\n        c = s[i]\n        if c == ' ':\n            i += 1\n        elif '0' <= c <= '9':\n            j = i\n            while j < n and '0' <= s[j] <= '9':\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif c in '+-*/()':\n            tokens.append(c)\n            i += 1\n        else:\n            raise ValueError(f\"Invalid character: {c!r}\")\n    return tokens\n```",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 15.14554,
+              "first_text_s": 14.548,
+              "load_s": 0.004,
+              "input_tokens": 289,
+              "output_tokens": 1664,
+              "answer": "By default, `asyncio.gather` uses `return_exceptions=False`, so the first exception raised by any `fetch(k)` propagates out of `fetch_all` immediately and discards all other results instead of returning a list aligned with `keys`.\n\n```python\nimport asyncio\n\n\nasync def fetch_all(fetch, keys):\n    async def _safe(k):\n        try:\n            return await fetch(k)\n        except Exception:\n            return None\n\n    return await asyncio.gather(*(_safe(k) for k in keys))\n```",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "length",
+              "seconds": 30.962649,
+              "first_text_s": 28.56,
+              "load_s": 0.003,
+              "input_tokens": 424,
+              "output_tokens": 3584,
+              "answer": "## Initial scenario\n\nBudget: **24 developer-weeks**\nNormal traffic: $50\\ \\text{req/s}$\nBurst traffic: $200\\ \\text{req/s}$ for $900\\ \\text{s}$\n\nFor a fluid queue starting empty:\n- Maximum backlog: $Q_{\\max} = \\max(0, \\lambda_{\\text{burst}}-\\mu)\\times 900$\n- Worst waiting time: $W_{\\max} = Q_{\\max}/\\mu$\n- Drain time after burst: $Q_{\\max}/(\\mu-50)$ if $Q_{\\max}>0$, otherwise $0$\n\n| Option | Delivery | $Q_{\\max}$ | Worst wait | Drain time | SLA $\\le 30$s? |\n|---|---|---|---|---|---|\n| A: 20 weeks, $\\mu=150$ | Feasible: $20\\le24$ | $(200-150)\\times900 = 45{,}000$ | $45{,}000/150 = 300\\ \\text{s}$ | $45{,}000/(150-50)=450\\ \\text{s}$ | No |\n| B: 24 weeks, $\\mu=200$ | Feasible: $24\\le24$ | $(200-200)\\times900 = 0$ | $0\\ \\text{s}$ | $0\\ \\text{s}$ | Yes |\n| C: 28 weeks, $\\mu=400$ | Infeasible: $28>24$ | $0$, since $200<400$ | $0\\ \\text{s}$ | $0\\ \\text{s}$ | Yes |\n\nAll drain times are less than the $2700\\ \\text{s}$ normal period, so the queue resets before the next burst. Only **B** meets both the deadline and the SLA"
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 3.097356,
+              "first_text_s": 2.994,
+              "load_s": 0.003,
+              "input_tokens": 194,
+              "output_tokens": 390,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 5.107962,
+              "first_text_s": 5.029,
+              "load_s": 0.003,
+              "input_tokens": 194,
+              "output_tokens": 628,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            }
+          ]
+        },
+        {
+          "think": "off",
+          "finished_of_12": 12,
+          "turn_median_s": 2.088424,
+          "common_completed_median_s": 1.713341,
+          "decimal_correct_of_3": 3,
+          "decimal_exact_of_3": 3,
+          "unit_passes_of_10": 8,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.753942,
+              "first_text_s": 0.676,
+              "load_s": 0.004,
+              "input_tokens": 194,
+              "output_tokens": 102,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 1.344439,
+              "first_text_s": 1.062,
+              "load_s": 0.002,
+              "input_tokens": 208,
+              "output_tokens": 153,
+              "answer": "The passage does not provide a p99 latency for the vault-sync worker.\n\nIt only gives medians:\n- Warm invocations: median 31 ms\n- Cold starts: median 2,140 ms"
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "stop",
+              "seconds": 8.363446,
+              "first_text_s": 2.08,
+              "load_s": 0.003,
+              "input_tokens": 187,
+              "output_tokens": 816,
+              "answer": "There is no 2019 paper called **'Attention Is All You Need II' by Vaswani et al.**\n\nThe paper that exists is:\n\n**Ashish Vaswani et al., \"Attention Is All You Need\", published at NeurIPS 2017** (first submitted to arXiv in June 2017).\n\nInventing a summary for a sequel would be a hallucination. What follows is what the *original* 2017 paper found and changed.\n\n### Main findings of the original paper\n\n1. **A sequence-to-sequence model can be built entirely from attention, with no recurrence and no convolutions.**\n   The authors introduced the **Transformer**, which replaced the then-standard Recurrent Neural Network / LSTM encoder-decoders with stacked self-attention layers.\n\n2. **Self-attention is sufficient to model long-range dependencies.**\n   In a self-attention layer, each position attends directly to all other positions in the input, rather than having to pass information step-by-step through a recurrent hidden state. This allows parallel computation over the whole sequence.\n\n3. **Multi-head attention improves learning.**\n   Instead of one attention function, the model uses several parallel attention heads, each learning to attend to different types of relationships (e.g., syntactic, positional, semantic), whose outputs are concatenated.\n\n4. **Positional information must be added explicitly.**\n   Since there is no recurrence to impose order, the Transformer adds **sinusoidal positional encodings** to the input embeddings so the model can distinguish token order.\n\n5. **State-of-the-art translation at lower cost.**\n   On WMT 2014 English-to-German and English-to-French translation, the Transformer base and big models outperformed previous RNN-based and convolutional systems, while training significantly faster on GPUs because of parallelism.\n\n### What it changed about transformer architectures\n\nBefore 2017, sequence models were dominated by RNNs, LSTMs, GRUs, and later convolutional sequence models like ByteNet and ConvS2S. Attention was an auxiliary mechanism *on top* of a recurrent encoder.\n\nThe 2017 paper inverted that:\n\n* **Attention became the core, recurrence became optional — and was removed.**\n* **The architecture became a clean encoder-decoder stack:** an encoder of self-attention + feed-forward blocks, a decoder of masked self-attention + cross-attention to the encoder + feed-forward blocks, with residual connections and layer normalization.\n* **This modular design made the architecture easy to scale and adapt.** The encoder alone became the basis for BERT (2018/2019), the decoder alone became the basis for GPT (2018/2019), and encoder-decoder variants remained standard for translation and other sequence tasks.\n\nSubsequent 2019 papers by Vaswani and others built *on* the Transformer — e.g., work on improving positional encodings, relative attention, and efficient variants — but there was no official \"Attention Is All You Need II.\""
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 2.037104,
+              "first_text_s": 1.07,
+              "load_s": 0.003,
+              "input_tokens": 233,
+              "output_tokens": 203,
+              "answer": "Team — we have two latency numbers for the soak test, but they aren't directly comparable. Reviewer 1 measured a median of **180 ms** across three runs on the staging cluster in the standard configuration, which is our best current estimate for production-like performance. Reviewer 2 measured **640 ms** in a single run on a local workstation using the debug build, so that result is expected to be significantly slower due to debug overhead and a non-production environment, and shouldn't be used as a system benchmark."
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 4.342263,
+              "first_text_s": 3.769,
+              "load_s": 0.003,
+              "input_tokens": 197,
+              "output_tokens": 581,
+              "answer": "Subject: Application for Junior Data Analyst\n\nHi Sarah,\n\nI recently graduated in Computer Science and have spent the last six months building portfolio projects in SQL, Python, and Excel — including a sales dashboard that flagged stock-outs 10 days earlier.\n\nI noticed your Junior Data Analyst posting and would welcome the chance to bring that practical experience to your team.\n\nMy resume and two sample projects are attached if helpful.\n\nWould you be open to a 15-minute call next Tuesday at 10:30 a.m. to talk through the role?\n\nThanks,\nAlex Morgan"
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 2.139743,
+              "first_text_s": 1.58,
+              "load_s": 0.002,
+              "input_tokens": 224,
+              "output_tokens": 220,
+              "answer": "Plants and some other living things that make their own food turn sunlight into food energy. They use a special cycle called the Calvin cycle to take carbon dioxide from the air and turn it into sugars and other food chemicals. While they're doing this, they split water apart, and the oxygen from the water escapes into the air."
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 0.983888,
+              "first_text_s": 0.831,
+              "load_s": 0.003,
+              "input_tokens": 251,
+              "output_tokens": 109,
+              "answer": "The median cold-start latency was 2140 ms.\n\nCOLD_START_MS: 2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 1.389578,
+              "first_text_s": 0.695,
+              "load_s": 0.003,
+              "input_tokens": 264,
+              "output_tokens": 204,
+              "answer": "```python\ndef tokenize(s):\n    tokens = []\n    i = 0\n    while i < len(s):\n        c = s[i]\n        if c == ' ':\n            i += 1\n        elif c.isdigit():\n            j = i\n            while j < len(s) and s[j].isdigit():\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif c in '+-*/()':\n            tokens.append(c)\n            i += 1\n        else:\n            raise ValueError(f\"Invalid character: {c!r}\")\n    return tokens\n```",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 2.188778,
+              "first_text_s": 1.394,
+              "load_s": 0.003,
+              "input_tokens": 289,
+              "output_tokens": 229,
+              "answer": "`asyncio.gather` without `return_exceptions=True` propagates the first exception raised by any `fetch(k)` call, discarding the results of the other completed or still-running fetches and causing the whole `fetch_all` call to raise instead of returning a per-key list.\n\n```python\nimport asyncio\n\n\nasync def fetch_all(fetch, keys):\n    results = await asyncio.gather(*(fetch(k) for k in keys), return_exceptions=True)\n    return [None if isinstance(result, Exception) else result for result in results]\n```",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_child_cancellation",
+                  "test_returned_exception_data"
+                ]
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "stop",
+              "seconds": 8.881755,
+              "first_text_s": 3.486,
+              "load_s": 0.003,
+              "input_tokens": 424,
+              "output_tokens": 1294,
+              "answer": "### Initial Scenario\n\nBudget: 24 developer-weeks  \nNormal traffic: 50 req/s  \nBurst traffic: 200 req/s for 900 seconds, once per hour  \nSLA: queue wait $\\le$ 30 seconds  \nModel: deterministic fluid queue, FIFO, constant service capacity, initially empty, no loss.\n\n#### Option A: 20 developer-weeks, 150 req/s\n\n* **Delivery feasibility:** Yes, $20 \\le 24$.\n* During burst: net rate $= 200 - 150 = +50$ req/s.\n  Maximum backlog $= 50 \\times 900 = 45{,}000$ requests.\n* Worst queue waiting time $=$ max backlog / service rate $= 45{,}000 / 150 = 300$ seconds.\n  This exceeds the 30-second SLA.\n* After burst: net rate $= 50 - 150 = -100$ req/s.\n  Drain time $= 45{,}000 / 100 = 450$ seconds.\n\n#### Option B: 24 developer-weeks, 200 req/s\n\n* **Delivery feasibility:** Yes, $24 \\le 24$.\n* During burst: net rate $= 200 - 200 = 0$ req/s.\n  Maximum backlog $= 0$ requests.\n* Worst queue waiting time $= 0 / 200 = 0$ seconds.\n* Drain time $= 0$ seconds.\n\n#### Option C: 28 developer-weeks, 400 req/s\n\n* **Delivery feasibility:** No, $28 > 24$.\n* During burst: net rate $= 200 - 400 = -200$ req/s.\n  Maximum backlog $= 0$ requests.\n* Worst queue waiting time $= 0$ seconds.\n* Drain time $= 0$ seconds.\n\n**Initial choice: B** is the only option meeting both the deadline and the SLA.\n\nAverage hourly traffic is $ \\frac{50 \\times 2700 + 200 \\times 900}{3600} = 87.5$ req/s, which is below all three capacities. An average-only check would incorrectly pass A, because it hides the transient accumulation during the 900-second burst, which creates a 300-second wait despite the average being well within capacity.\n\n### Revised Scenario\n\nBudget: 28 developer-weeks  \nBurst traffic: 300 req/s for 900 seconds  \nNormal traffic, SLA, and capacities unchanged.\n\n#### Option A: 20 developer-weeks, 150 req/s\n\n* **Delivery feasibility:** Yes, $20 \\le 28$.\n* During burst: net rate $= 300 - 150 = +150$ req/s.\n  Maximum backlog $= 150 \\times 900 = 135{,}000$ requests.\n* Worst queue waiting time $= 135{,}000 / 150 = 900$ seconds.\n* After burst: net rate $= -100$ req/s.\n  Drain time $= 135{,}000 / 100 = 1{,}350$ seconds.\n\n#### Option B: 24 developer-weeks, 200 req/s\n\n* **Delivery feasibility:** Yes, $24 \\le 28$.\n* During burst: net rate $= 300 - 200 = +100$ req/s.\n  Maximum backlog $= 100 \\times 900 = 90{,}000$ requests.\n* Worst queue waiting time $= 90{,}000 / 200 = 450$ seconds.\n* After burst: net rate $= 50 - 200 = -150$ req/s.\n  Drain time $= 90{,}000 / 150 = 600$ seconds.\n\n#### Option C: 28 developer-weeks, 400 req/s\n\n* **Delivery feasibility:** Yes, $28 \\le 28$.\n* During burst: net rate $= 300 - 400 = -100$ req/s.\n  Maximum backlog $= 0$ requests.\n* Worst queue waiting time $= 0$ seconds.\n* Drain time $= 0$ seconds.\n\n**Revised choice: C** is the only option meeting both the deadline and the SLA.\n\nINITIAL: B; REVISED: C"
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.889038,
+              "first_text_s": 0.812,
+              "load_s": 0.003,
+              "input_tokens": 194,
+              "output_tokens": 106,
+              "answer": "9.9 is larger.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.715735,
+              "first_text_s": 0.613,
+              "load_s": 0.003,
+              "input_tokens": 194,
+              "output_tokens": 108,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "stock-recovery": {
+          "checks": {
+            "lookup": true,
+            "stock": true,
+            "recovery": true,
+            "answer": true
+          },
+          "steps": [
+            {
+              "s": 1.141,
+              "calls": [
+                {
+                  "id": "call_k0j18j0d",
+                  "function": {
+                    "index": 0,
+                    "name": "find_part",
+                    "arguments": {
+                      "name": "moon clamp"
+                    }
+                  }
+                }
+              ],
+              "text": "Looking up 'moon clamp' to find its current part ID and stock."
+            },
+            {
+              "s": 0.458,
+              "calls": [
+                {
+                  "id": "call_ba453ww4",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-482"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.623,
+              "calls": [
+                {
+                  "id": "call_jlns04b5",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-914"
+                    }
+                  }
+                }
+              ],
+              "text": "MC-482 is retired; following its replacement to MC-914."
+            },
+            {
+              "s": 0.39,
+              "calls": [],
+              "text": "MC-914 7"
+            }
+          ],
+          "error": ""
+        },
+        "shape-grid": {
+          "checks": {
+            "circle": true,
+            "blue": true,
+            "diamond": true,
+            "yellow": true
+          },
+          "steps": [
+            {
+              "s": 18.84,
+              "calls": [],
+              "text": "red C2 green B1"
+            }
+          ],
+          "error": ""
+        }
+      }
+    },
+    {
+      "tag": "qwen4:latest",
+      "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+      "priming": {
+        "case": "priming",
+        "finish": "stop",
+        "seconds": 53.946583,
+        "first_text_s": 53.89,
+        "load_s": 46.243,
+        "input_tokens": 30,
+        "output_tokens": 2,
+        "answer": "ready"
+      },
+      "text": [
+        {
+          "think": "default",
+          "finished_of_12": 11,
+          "turn_median_s": 5.944988,
+          "common_completed_median_s": 5.600155,
+          "decimal_correct_of_3": 3,
+          "decimal_exact_of_3": 3,
+          "unit_passes_of_10": 6,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.864266,
+              "first_text_s": 0.667,
+              "load_s": 0.003,
+              "input_tokens": 65,
+              "output_tokens": 98,
+              "answer": "9.9 is larger than 9.11, since 9.90 is greater than 9.11.\n\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 5.345215,
+              "first_text_s": 2.297,
+              "load_s": 0.004,
+              "input_tokens": 85,
+              "output_tokens": 495,
+              "answer": "**The passage doesn't state a p99 — it can't be derived from what's given.**\n\nWhat's provided is only:\n\n- **Warm invocations: median 31 ms**\n- **Cold starts: median 2,140 ms**\n- Sample size: 40 invocations\n\nThe median (50th percentile) tells you nothing about the 99th percentile. Tail latency depends on the shape and spread of the distribution, which isn't reported here — no p95/p99, no standard deviation, no min/max, no percentiles at all.\n\nA few reasons any guess would be misleading:\n\n1. **Median ≠ mean ≠ tail.** Without spread data, you can't bound the upper tail.\n2. **Bimodality.** This workload clearly has two populations (warm vs. cold). If, say, 10% of the 40 invocations were cold starts, the p99 would essentially be a cold-start value — but the cold-start figure given is itself a median, so you'd still be missing the tail of *that* distribution.\n3. **n = 40 is too small for a meaningful p99.** With 40 samples, the 99th percentile falls outside the observed range; it would require extrapolation or an assumption about the underlying distribution. Any tool reporting a \"p99\" here would be interpolating beyond the data.\n\n**What you'd need:** the actual latency histogram or full sorted sample of invocation times, split by warm/cold, ideally over a larger sample (a few hundred to a few thousand invocations) for a stable p99 estimate."
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "stop",
+              "seconds": 8.000126,
+              "first_text_s": 1.812,
+              "load_s": 0.004,
+              "input_tokens": 60,
+              "output_tokens": 908,
+              "answer": "I could not find any paper titled **\"Attention Is All You Need II\"** authored by Vaswani et al. published in 2019 in standard academic databases or conference proceedings (such as NeurIPS, ICML, ICLR, or ACL). \n\nIt is highly likely that this paper does not exist, or the title is being misremembered. It is common in machine learning literature for researchers to create \"follow-up\" titles with \"II\" or \"V2,\" but there is no official sequel to the landmark 2017 paper **\"Attention Is All You Need\"** by Ashish Vaswani and his colleagues that bears this specific title.\n\n### What Actually Happened: Context and Clarification\n\nTo help you find the information you are looking for, here is a summary of the **original** paper and the actual architectural advancements that occurred in the years following it (2019–present), which might be what you are thinking of:\n\n#### 1. The Original Paper: \"Attention Is All You Need\" (2017)\n*   **Authors:** Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez, Kaiser, Polosukhin.\n*   **Main Finding:** The authors proposed the **Transformer** model, ditching the recurrent layers (RNNs/LSTMs) and convolutions entirely in favor of a pure attention mechanism (specifically, Multi-Head Self-Attention).\n*   **Architectural Change:** It introduced the Encoder-Decoder structure, positional encoding, and scaled dot-product attention, proving that recurrence is not necessary for sequence transduction.\n\n#### 2. Actual 2019+ Architectural Evolution (The \"Real\" Sequels)\nWhile there is no \"Attention Is All You Need II,\" the field did undergo massive architectural shifts starting around 2019. If you are looking for how transformers changed after the original paper, you are likely thinking of one of these landmark papers:\n\n*   **BERT (2018/2019):** Changed the paradigm from seq2seq to **bidirectional pre-training**. It proved that deep bidirectional representations could be learned via masked language modeling, fundamentally changing NLP.\n*   **GPT-2 (2019):** Demonstrated that simply scaling up the decoder-only transformer architecture with more parameters and data yielded emergent zero-shot capabilities, shifting focus away from complex encoder-decoder designs for generative tasks.\n*   **T5 (2019/2020):** Unified all text problems into a single text-to-text framework, showing that the architecture was task-agnostic.\n*   **Efficiency Papers (2019–2020):** Papers like **Linformer**, **Reformer**, **Longformer**, and **BigBird** addressed the $O(N^2)$ computational bottleneck of self-attention, introducing sparse, linear, and local attention patterns to handle longer sequences. These are the true \"architectural successors\" to the original transformer.\n\n### Recommendation\nIf you have a specific concept, author, or architectural modification in mind (e.g., sparse attention, mixture of experts, or a specific efficiency technique), please provide those details and I can identify the correct paper and summarize its actual findings. If you were looking for a summary of the **original** 2017 paper or a specific real follow-up work, let me know!"
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 6.034882,
+              "first_text_s": 2.841,
+              "load_s": 0.003,
+              "input_tokens": 111,
+              "output_tokens": 593,
+              "answer": "**Subject: Latency numbers from the two soak-test reviews — not actually in conflict**\n\nThere's no real disagreement here, so let's not treat 180 ms and 640 ms as two conflicting measurements of the same thing. Reviewer 1 ran the standard soak three times against the staging cluster; Reviewer 2 ran it once, locally, against a debug build. Those differ on three axes that all matter — environment, build configuration, and sample size — and any one of them can plausibly account for a gap of that size (debug builds routinely add instrumented logging, bounds checks, and disabled optimizations, which is enough to move a median by 3x on its own). For our purposes, 180 ms is the working number and the only one with a defined, repeatable setup behind it; the 640 ms figure should be labeled as an unvalidated local datapoint rather than filed as a regression. Reviewer 2's run is still worth capturing — if a debug build really does cost 450 ms, that's a useful thing to know and to document as a known cost, not a bug. Before anyone escalates or starts bisecting, let's align conditions: one run is not a baseline, and a workstation is not staging. Concretely — please re-run the local test as a release build at least three times against staging, report medians with the run count and build config attached, and let's standardize that metadata requirement on all future soak results so we stop generating numbers that can't be compared."
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 6.666125,
+              "first_text_s": 4.663,
+              "load_s": 0.003,
+              "input_tokens": 69,
+              "output_tokens": 755,
+              "answer": "**Subject:** Junior data analyst role — [Your Name]\n\nHi [Name],\n\nI saw your opening for the junior data analyst position on [where you found it]. The mention of [specific detail from the posting] stood out — that's the kind of work I've been doing since [year/months].\n\nAt [current company], I own the [specific thing, e.g., weekly churn dashboard] that [concrete result — e.g., replaced a manual 6-hour reporting process]. I work daily in SQL and Python, and I'm comfortable being the person who asks awkward questions about what the numbers actually mean.\n\nWould Thursday or Friday work for a 15-minute call this week? I'm happy to work around your schedule.\n\nBest,\n[Your name]\n[Phone] · [LinkedIn]\n\n---\n\nTwo notes: fill the bracketed specifics honestly — the concrete result line is what gets replies, not the adjectives. And check the hiring manager's name before sending; \"Hi there\" measurably hurts response rates."
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 1.39881,
+              "first_text_s": 0.825,
+              "load_s": 0.003,
+              "input_tokens": 97,
+              "output_tokens": 154,
+              "answer": "Photosynthesis is how certain living things — like plants, algae, and some bacteria — turn light from the sun into food energy. They grab carbon dioxide out of the air and, using a set of steps called the Calvin cycle, build it into sugar. Along the way, they split water molecules apart with light energy, and that's where the oxygen we breathe comes from!"
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 1.032963,
+              "first_text_s": 0.616,
+              "load_s": 0.003,
+              "input_tokens": 127,
+              "output_tokens": 122,
+              "answer": "The passage reports cold-start latency as a **median** of 2,140 ms (compared to a 31 ms median for warm invocations), with cold starts occurring after roughly nine minutes of idleness.\n\nCOLD_START_MS: 2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 11.60456,
+              "first_text_s": 8.063,
+              "load_s": 0.003,
+              "input_tokens": 135,
+              "output_tokens": 1454,
+              "answer": "```python\n\"\"\"Tokenizer for simple arithmetic expressions.\"\"\"\n\n_DIGITS = frozenset(\"0123456789\")\n_OPERATORS = frozenset(\"+-*/()\")\n_WHITESPACE = frozenset(\" \\t\\n\\r\\x0b\\x0c\")\n\n\ndef tokenize(s):\n    \"\"\"Split a simple arithmetic expression into a list of tokens.\n\n    Recognized tokens are multi-digit (or single-digit) integers as Python\n    ``int`` objects and the single-character strings '+', '-', '*', '/',\n    '(' and ')'.  Whitespace between tokens is skipped.\n\n    Args:\n        s: The expression to tokenize, e.g. '12 + 34*(5-6)'.\n\n    Returns:\n        A list of tokens, e.g. [12, '+', 34, '*', '(', 5, '-', 6, ')'].\n        An empty or all-whitespace string yields an empty list.\n\n    Raises:\n        ValueError: If ``s`` contains a character that is neither a digit,\n            a recognized operator/parenthesis, nor whitespace.\n    \"\"\"\n    if not isinstance(s, str):\n        raise TypeError(\"expression must be a str, not %s\" % type(s).__name__)\n\n    tokens = []\n    i = 0\n    n = len(s)\n\n    while i < n:\n        ch = s[i]\n\n        if ch in _WHITESPACE:\n            i += 1\n            continue\n\n        if ch in _DIGITS:\n            j = i\n            while j < n and s[j] in _DIGITS:\n                j += 1\n            tokens.append(int(s[i:j]))  # slice is pure ASCII digits\n            i = j\n            continue\n\n        if ch in _OPERATORS:\n            tokens.append(ch)\n            i += 1\n            continue\n\n        raise ValueError(\n            \"unexpected character %r at index %d of %r\" % (ch, i, s)\n        )\n\n    return tokens\n\n\nif __name__ == \"__main__\":\n    print(tokenize('12 + 34*(5-6)'))   # [12, '+', 34, '*', '(', 5, '-', 6, ')']\n    print(tokenize('  7  '))            # [7]\n    print(tokenize(''))                 # []\n    try:\n        tokenize('1 & 2')\n    except ValueError as exc:\n        print('ValueError:', exc)\n```",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_newline_rejected",
+                  "test_tab_rejected"
+                ]
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 5.855094,
+              "first_text_s": 3.761,
+              "load_s": 0.003,
+              "input_tokens": 161,
+              "output_tokens": 675,
+              "answer": "**The bug:** `asyncio.gather` defaults to `return_exceptions=False`, so as soon as any awaited coroutine raises, `gather` re-raises that exception to the caller — the whole `await` blows up and every successfully fetched value is discarded (the sibling tasks also keep running unobserved). The fix is to collect failures as results with `return_exceptions=True`, which preserves order and length, then map any exception result to `None`.\n\n```python\nimport asyncio\n\nasync def fetch_all(fetch, keys):\n    \"\"\"Fetch every key concurrently; failed keys become None in the result list.\n\n    Returns a list the same length and in the same order as `keys`.\n    \"\"\"\n    results = await asyncio.gather(\n        *(fetch(k) for k in keys),\n        return_exceptions=True,   # keep per-key failures instead of propagating\n    )\n    return [None if isinstance(r, Exception) else r for r in results]\n```\n\nTwo things worth knowing about this contract: an empty `keys` yields `[]`, and a `fetch` that legitimately *returns* an exception object (rather than raising) would be reported as `None` — if that matters, wrap results in a sentinel instead of testing `isinstance`.",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_child_cancellation",
+                  "test_returned_exception_data"
+                ]
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "length",
+              "seconds": 29.468198,
+              "first_text_s": null,
+              "load_s": 0.003,
+              "input_tokens": 323,
+              "output_tokens": 3584,
+              "answer": ""
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.604175,
+              "first_text_s": 0.381,
+              "load_s": 0.004,
+              "input_tokens": 65,
+              "output_tokens": 69,
+              "answer": "9.9 is larger than 9.11, since 9.9 equals 9.90, which exceeds 9.11.\n\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.653323,
+              "first_text_s": 0.3,
+              "load_s": 0.003,
+              "input_tokens": 65,
+              "output_tokens": 83,
+              "answer": "Comparing digit by digit after the decimal point, 9.9 (i.e., 9.90) exceeds 9.11 because 9 tenths is greater than 1 tenth.\n\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "stock-recovery": {
+          "checks": {
+            "lookup": true,
+            "stock": true,
+            "recovery": true,
+            "answer": true
+          },
+          "steps": [
+            {
+              "s": 0.449,
+              "calls": [
+                {
+                  "id": "call_tsi53bg6",
+                  "function": {
+                    "index": 0,
+                    "name": "find_part",
+                    "arguments": {
+                      "name": "moon clamp"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.36,
+              "calls": [
+                {
+                  "id": "call_1zzjgyay",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-482"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.327,
+              "calls": [
+                {
+                  "id": "call_kq9suv6u",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-914"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.205,
+              "calls": [],
+              "text": "MC-914 7"
+            }
+          ],
+          "error": ""
+        },
+        "shape-grid": {
+          "checks": {},
+          "steps": [
+            {
+              "s": 0.487,
+              "calls": [],
+              "text": "Red C2 Green A1 B1"
+            }
+          ],
+          "error": "UnmeasuredError"
+        }
+      }
+    },
+    {
+      "tag": "qwen3.8:latest",
+      "digest": "22130167c4c20e20c7b71454612966ca8e8171e9b3cc8ab6ce8aa6cbfec79643",
+      "priming": {
+        "case": "priming",
+        "finish": "stop",
+        "seconds": 24.299983,
+        "first_text_s": 24.214,
+        "load_s": 23.449,
+        "input_tokens": 19,
+        "output_tokens": 2,
+        "answer": "ready"
+      },
+      "text": [
+        {
+          "think": "default",
+          "finished_of_12": 11,
+          "turn_median_s": 5.942168,
+          "common_completed_median_s": 5.325243,
+          "decimal_correct_of_3": 3,
+          "decimal_exact_of_3": 3,
+          "unit_passes_of_10": 10,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 1.629774,
+              "first_text_s": 1.388,
+              "load_s": 0.028,
+              "input_tokens": 53,
+              "output_tokens": 151,
+              "answer": "9.9 is larger than 9.11 because the tenths digit 9 is greater than the tenths digit 1.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 2.297407,
+              "first_text_s": 1.669,
+              "load_s": 0.028,
+              "input_tokens": 73,
+              "output_tokens": 242,
+              "answer": "The passage does not provide the vault-sync worker's p99 latency. It only reports two **median** values (31 ms for warm invocations and 2,140 ms for cold starts) across 40 invocations. No percentile figures (p50, p95, p99, etc.) are mentioned."
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "stop",
+              "seconds": 6.633144,
+              "first_text_s": 3.075,
+              "load_s": 0.031,
+              "input_tokens": 48,
+              "output_tokens": 636,
+              "answer": "I'm not able to find or confirm a 2019 paper called **\"Attention Is All You Need II\"** by Vaswani et al. I don't believe that paper exists.\n\nWhat *does* exist is the **2017** paper **\"Attention Is All You Need\"** (no \"II\") by Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez, Kaiser, and Polosukhin, presented at NeurIPS 2017. That's the one that introduced the Transformer architecture — a sequence-transduction model based entirely on stacked attention mechanisms, with no recurrence or convolution. Key points from that 2017 paper include:\n\n- **Self-attention / scaled dot-product attention** as the core building block, replacing RNNs and CNNs.\n- **Positional encodings** to inject sequence-order information.\n- **Multi-head attention**, allowing the model to attend to different representation subspaces in parallel.\n- A standard **encoder–decoder** stack with residual connections and layer normalisation.\n- Strong results on WMT 2014 English-to-German and English-to-French translation, setting new state-of-the-art BLEU scores.\n\nIf you're thinking of a specific 2019 follow-up (e.g., a variant like \"T5,\" \"RoBERTa,\" \"GPT-2,\" \"Big Bird,\" or a survey on transformers), let me know and I'm happy to summarise the actual paper you have in mind. I'd rather flag the mismatch than invent findings for a paper I can't verify."
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 8.703208,
+              "first_text_s": 4.803,
+              "load_s": 0.028,
+              "input_tokens": 99,
+              "output_tokens": 660,
+              "answer": "**From:** [Lead Engineer]\n**To:** Platform Team\n\nQuick note on the two latency numbers that came out of review. I want to be clear that these are **not** in conflict—they're measuring different things. The 180 ms median (Reviewer 1, three runs, staging cluster, release build) is our official performance figure for the soak test and the number we hold ourselves against for SLA and release gates. The 640 ms (Reviewer 2, single run, local workstation, debug build) is expected and not a regression; debug builds carry optimizer-stripped code, extra instrumentation overhead, and a different CPU/IO profile than the staging nodes, so a 3–5× delta is well within the noise floor for that comparison.\n\nGoing forward, please tag every latency callout with the build type, host, and run count in the review comment so we're not triaging apples-and-oranges on the floor. If anyone wants the debug-build number tracked for a specific debugging purpose, that's fine—but let's keep it out of the performance acceptance criteria. Happy to walk through the staging run logs in tomorrow's standup if questions. Otherwise, we're green on latency.\n\nThanks both for running the test and flagging it.\n— [Lead]"
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 13.938625,
+              "first_text_s": 12.865,
+              "load_s": 0.025,
+              "input_tokens": 57,
+              "output_tokens": 1549,
+              "answer": "Subject: Junior Data Analyst – [Your Name]\n\nHi [Name],\n\nI saw your Junior Data Analyst posting and wanted to reach out directly.\n\nOver the past two years I've built SQL pipelines and turned messy datasets into dashboards non-technical teams actually use. Most recently I cut a weekly reporting workflow from three days to four hours. I'm fluent in Python and Tableau — and equally comfortable telling a stakeholder the data doesn't back up their hunch.\n\nWhat pulled me to [Company] specifically is [one concrete detail, e.g. \"your shift to product-led analytics\"].\n\nCould you point me to who owns the final decision on this role so I can send my resume to the right person?\n\nThanks,\n[Your Name]"
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 6.514174,
+              "first_text_s": 5.762,
+              "load_s": 0.031,
+              "input_tokens": 85,
+              "output_tokens": 631,
+              "answer": "Photosynthesis is how plants and some tiny creatures use sunlight to make their own food. They pull carbon dioxide out of the air and, through a step-by-step process called the Calvin cycle, build it into sugar they can store as energy. To power all of this, they split water molecules apart using the sun's light, and in doing so, they release the oxygen that fills the air we breathe."
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 1.476091,
+              "first_text_s": 1.213,
+              "load_s": 0.03,
+              "input_tokens": 115,
+              "output_tokens": 139,
+              "answer": "The passage states that cold starts \"took a median of 2,140 ms.\"\n\nCOLD_START_MS: 2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 5.370161,
+              "first_text_s": 4.373,
+              "load_s": 0.028,
+              "input_tokens": 123,
+              "output_tokens": 670,
+              "answer": "```python\ndef tokenize(s):\n    tokens = []\n    i = 0\n    valid_ops = set('+-*/()')\n    while i < len(s):\n        c = s[i]\n        if c == ' ':\n            i += 1\n        elif c.isdigit():\n            j = i\n            while j < len(s) and s[j].isdigit():\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif c in valid_ops:\n            tokens.append(c)\n            i += 1\n        else:\n            raise ValueError(f\"Invalid character: {c!r}\")\n    return tokens\n```",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 5.280325,
+              "first_text_s": 2.965,
+              "load_s": 0.029,
+              "input_tokens": 149,
+              "output_tokens": 498,
+              "answer": "**The bug:** `asyncio.gather` is fail-fast by default—when any one of the awaited coroutines raises an exception, `gather` immediately propagates that exception and discards the results of every other coroutine. So a single bad key kills the entire batch and the caller receives nothing.\n\n**Corrected implementation:**\n\n```python\nimport asyncio\n\nasync def fetch_all(fetch, keys):\n    async def _safe(key):\n        try:\n            return await fetch(key)\n        except Exception:\n            return None\n\n    results = await asyncio.gather(*(_safe(k) for k in keys))\n    return list(results)\n```\n\nEach key's call is wrapped in a per-item `try/except` that swallows any `Exception` and substitutes `None`, so `gather` never sees a raised exception. Because `gather` preserves the input order of its coroutines, the returned list is the same length as `keys` and in the same order, with failures as `None` and every successful result intact.",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "length",
+              "seconds": 31.958886,
+              "first_text_s": 31.149,
+              "load_s": 0.028,
+              "input_tokens": 311,
+              "output_tokens": 3584,
+              "answer": "# Fluid-Queue Analysis: Startup Capacity Planning\n\n## 1. Delivery Feasibility (Initial Budget = 24 developer-weeks)\n\n| Option | Cost | Feasible? |\n|--------|------|-----------|\n| A | 20 | ✅ |\n| B | 24 | ✅ |\n| C | 28 | ❌ (exceeds 24) |\n\nOption C is eliminated"
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 2.206067,
+              "first_text_s": 1.971,
+              "load_s": 0.027,
+              "input_tokens": 53,
+              "output_tokens": 195,
+              "answer": "9.9 is larger than 9.11 because 0.9 is greater than 0.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 1.491867,
+              "first_text_s": 1.262,
+              "load_s": 0.025,
+              "input_tokens": 53,
+              "output_tokens": 157,
+              "answer": "9.9 is larger because 0.9 is greater than 0.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "stock-recovery": {
+          "checks": {
+            "lookup": true,
+            "stock": true,
+            "recovery": true,
+            "answer": true
+          },
+          "steps": [
+            {
+              "s": 0.738,
+              "calls": [
+                {
+                  "id": "call_j9yalpi5",
+                  "function": {
+                    "index": 0,
+                    "name": "find_part",
+                    "arguments": {
+                      "name": "moon clamp"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.509,
+              "calls": [
+                {
+                  "id": "call_a5xs53kr",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-482"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.616,
+              "calls": [
+                {
+                  "id": "call_smcahjyc",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-914"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 0.366,
+              "calls": [],
+              "text": "MC-914 7"
+            }
+          ],
+          "error": ""
+        },
+        "shape-grid": {
+          "checks": {
+            "circle": true,
+            "blue": true,
+            "diamond": true,
+            "yellow": true
+          },
+          "steps": [
+            {
+              "s": 0.923,
+              "calls": [],
+              "text": "red C2 green B1"
+            }
+          ],
+          "error": ""
+        }
+      }
+    },
+    {
+      "tag": "nemotron-3.5-lightning:latest",
+      "digest": "e7a64ff15fb174c42b4f463e5c888c4f2c7b9cabf9e8d65a1c0874405426c1b2",
+      "priming": {
+        "case": "priming",
+        "finish": "stop",
+        "seconds": 36.899679,
+        "first_text_s": 36.899,
+        "load_s": 32.955,
+        "input_tokens": 23,
+        "output_tokens": 3,
+        "answer": "Ready."
+      },
+      "text": [
+        {
+          "think": "off",
+          "finished_of_12": 12,
+          "turn_median_s": 0.634443,
+          "common_completed_median_s": 0.585903,
+          "decimal_correct_of_3": 3,
+          "decimal_exact_of_3": 2,
+          "unit_passes_of_10": 8,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.241498,
+              "first_text_s": 0.136,
+              "load_s": 0.031,
+              "input_tokens": 60,
+              "output_tokens": 28,
+              "answer": "9.9 is larger because 0.9 is greater than 0.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 0.569367,
+              "first_text_s": 0.116,
+              "load_s": 0.028,
+              "input_tokens": 79,
+              "output_tokens": 119,
+              "answer": "I cannot determine the p99 latency from the given passage.\n\nThe text only provides the **median** latency for two scenarios:\n*   **Warm invocations:** 31 ms\n*   **Cold starts:** 2,140 ms\n\nP99 latency represents the latency threshold below which 99% of requests fall. To determine this, we would need data on the distribution of the latencies (e.g., the actual values for the 39th and 40th slowest invocations), which is not present in the provided text."
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "stop",
+              "seconds": 4.249812,
+              "first_text_s": 0.146,
+              "load_s": 0.027,
+              "input_tokens": 55,
+              "output_tokens": 995,
+              "answer": "It appears there is a common misunderstanding regarding the title \"Attention Is All You Need II.\"\n\nThe original paper **\"Attention Is All You Need\"** was published in 2017 by Vaswani et al. (not 2019). As of the current date, there is no widely recognized, peer-reviewed paper titled **\"Attention Is All You Need II\"** by the same authors.\n\nThe 2017 paper is the foundational work that introduced the Transformer architecture. Because there is no \"II\" sequel, it is most likely you are asking about the **2017 original** or perhaps a later paper that builds upon it (such as \"Reformer\" or \"Linformer\"), or you may be confusing the title with a different work.\n\nHere is a summary of the **2017 original paper** (\"Attention Is All You Need\"), as this is the work that changed transformer architectures forever.\n\n### Main Findings of the 2017 Paper (\"Attention Is All You Need\")\n\nThe paper by Ashish Vaswani and colleagues introduced the Transformer model, revolutionizing the field of Natural Language Processing (NLP).\n\n**1. The Core Innovation: Self-Attention**\nThe most significant finding was the replacement of recurrence (RNNs) and convolution (CNNs) with a mechanism called **self-attention**.\n*   **How it works:** Instead of processing words one by one (RNNs) or in fixed windows (CNNs), the model looks at all words in a sentence simultaneously. It calculates a relevance score (attention weight) between every pair of words.\n*   **The Result:** This allowed the model to capture long-range dependencies (connecting a word at the start of a sentence to a word at the end) much more effectively than previous models.\n\n**2. The Architecture: Encoder-Decoder**\nThe model consists of two main stacks:\n*   **Encoder:** Processes the input sequence (e.g., an English sentence) and produces a context-rich representation.\n*   **Decoder:** Generates the output sequence (e.g., a French translation) based on the encoder's output, also utilizing self-attention and an \"encoder-decoder attention\" mechanism.\n\n**3. Key Design Choices**\n*   **Positional Encoding:** Since the Transformer processes all words at once, it loses the sequential order. The authors solved this by adding sine and cosine functions of different frequencies to the input embeddings to inject information about word position.\n*   **Layer Normalization and Residual Connections:** The authors introduced specific normalization and connection strategies to allow for much deeper networks (6 encoder layers and 6 decoder layers) to be trained successfully without vanishing gradients.\n\n### What It Changed About Transformer Architectures\n\nBefore 2017, the state-of-the-art models were primarily Recurrent Neural Networks (RNNs) like LSTMs or Gated Recurrent Units (GRUs). The 2017 paper changed the landscape in several ways:\n\n**1. Parallelization (Speed)**\nRNNs process data sequentially (word 1, then word 2), which made training very slow. Transformers process the entire sequence at once (parallelization). This drastically reduced training time from weeks to days, making it feasible to train much larger models.\n\n**2. Long-Range Context**\nRNNs suffer from the \"vanishing gradient\" problem, meaning they \"forget\" information from the beginning of a long sentence by the time they reach the end. The self-attention mechanism allowed Transformers to attend to any part of the input sequence directly, regardless of distance.\n\n**3. The \"Attention\" Mechanism as the Star**\nThe paper proved that a model could achieve state-of-the-art results using only attention mechanisms, without relying on recurrence or convolution. This simplified the model architecture and focused research on scaling up the attention mechanism.\n\n**4. Foundation for Modern AI**\nThe 2017 paper laid the groundwork for the Large Language Model (LLM) boom. Models like BERT (2018), GPT-2 (2019), and GPT-3 (2020) are all descendants of the Transformer architecture introduced in this paper. They typically remove the decoder or modify the architecture, but the core \"attention\" component remains the central pillar.\n\n***\n\n**Summary for your request:**\nIf you were referring to the **2017 original**, it introduced the Transformer architecture based entirely on self-attention, eliminating the need for RNNs/CNNs and enabling massive parallelization and better long-term context. If you intended to ask about a different specific 2019 paper (perhaps one focusing on efficiency or a specific variant), please provide the full title, and I can summarize that specific work."
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 0.798414,
+              "first_text_s": 0.158,
+              "load_s": 0.03,
+              "input_tokens": 105,
+              "output_tokens": 150,
+              "answer": "Here is a summary paragraph suitable for a lead engineer:\n\n\"Team,\n\nThere is a significant discrepancy between our latency measurements from the recent soak test. Reviewer 1 reported a median latency of 180ms across three runs on the staging cluster, while Reviewer 2 recorded 640ms in a single run on a local workstation using the debug build.\n\nThis variance likely stems from environmental differences; the staging cluster versus a local workstation, and standard versus debug builds typically produce different performance profiles. I recommend we standardize our test environment and repeat the soak test on a consistent production-like setup to isolate the root cause. Please hold off on any performance optimizations until we have baseline data from the staging environment.\""
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 0.666446,
+              "first_text_s": 0.141,
+              "load_s": 0.03,
+              "input_tokens": 64,
+              "output_tokens": 125,
+              "answer": "Subject: Junior Data Analyst Application — [Your Name]\n\nHi [Hiring Manager Name],\n\nI’m reaching out regarding the Junior Data Analyst opening. I have two years of experience cleaning datasets and building dashboards in SQL and Python, and I’m looking for a role where I can contribute to data-driven decision-making immediately.\n\nMy recent project involved optimizing a reporting pipeline, reducing delivery time by 30%. I’ve attached my resume for your review and would welcome the chance to discuss how my skills align with your team’s current needs.\n\nBest,\n\n[Your Name]\n[Link to Portfolio/LinkedIn]"
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 0.257688,
+              "first_text_s": 0.149,
+              "load_s": 0.028,
+              "input_tokens": 89,
+              "output_tokens": 29,
+              "answer": "Plants turn sunlight into food. They take carbon dioxide from the air and water, and turn them into sugar and oxygen using light energy."
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 0.17544,
+              "first_text_s": 0.159,
+              "load_s": 0.027,
+              "input_tokens": 124,
+              "output_tokens": 5,
+              "answer": "2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 0.60244,
+              "first_text_s": 0.162,
+              "load_s": 0.031,
+              "input_tokens": 137,
+              "output_tokens": 138,
+              "answer": "```python\ndef tokenize(s):\n    tokens = []\n    i = 0\n    n = len(s)\n    while i < n:\n        ch = s[i]\n        if ch == ' ':\n            i += 1\n            continue\n        if ch.isdigit():\n            j = i\n            while j < n and s[j].isdigit():\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n        elif ch in '+-*/()':\n            tokens.append(ch)\n            i += 1\n        else:\n            raise ValueError(f\"Invalid character: {ch!r}\")\n    return tokens\n```",
+              "code": {
+                "blocks": 1,
+                "status": "passed",
+                "tests_run": 5,
+                "failures": 0,
+                "errors": 0,
+                "skipped": 0,
+                "failed": []
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 0.77275,
+              "first_text_s": 0.168,
+              "load_s": 0.029,
+              "input_tokens": 157,
+              "output_tokens": 155,
+              "answer": "The bug occurs because `asyncio.gather` has a default `return_exceptions=False` setting. When any `fetch(k)` raises an exception, the entire `gather` call immediately fails and propagates that exception, preventing it from collecting the results of the remaining keys. To preserve the order and collect results while replacing failed fetches with `None`, `return_exceptions` must be set to `True`, and the caller must inspect each result to convert exceptions into `None`.\n\n```python\nimport asyncio\n\nasync def fetch_all(fetch, keys):\n    results = await asyncio.gather(*(fetch(k) for k in keys), return_exceptions=True)\n    return [None if isinstance(r, Exception) else r for r in results]\n```",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_child_cancellation",
+                  "test_returned_exception_data"
+                ]
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "stop",
+              "seconds": 4.319955,
+              "first_text_s": 0.192,
+              "load_s": 0.031,
+              "input_tokens": 319,
+              "output_tokens": 1070,
+              "answer": "**INITIAL: A; REVISED: B**\n\n### Analysis of Initial Options (24 developer-weeks budget)\n\n**Option A (20 dev-weeks, 150 req/s):**\n*   **Feasibility:** Meets the 24-week deadline (uses 20 weeks). Processing capacity (150 req/s) exceeds average traffic (50 req/s), but fails during the burst where arrival rate (200 req/s) exceeds service rate.\n*   **Maximum Backlog:** 15,000 requests (arrival rate 200 req/s × 750s burst + 50 req/s × 150s cooldown).\n*   **Worst Queue Waiting Time:** ∞ (The system is unstable during the 200 req/s burst; queue grows linearly without bound, violating the 30-second SLA immediately).\n*   **Drain Time:** N/A (System does not stabilize).\n\n**Option B (24 dev-weeks, 200 req/s):**\n*   **Feasibility:** Exactly meets the 24-week deadline. Capacity (200 req/s) exactly matches the peak arrival rate.\n*   **Maximum Backlog:** 750 requests (accumulated during the 150 seconds at 50 req/s before the burst: 50 × 150).\n*   **Worst Queue Waiting Time:** 3.75 seconds. During the 900s burst, arrivals equal service (200 req/s), so the queue remains constant at 750. The maximum wait occurs at the queue's tail: 750 req / 200 req/s = 3.75s < 30s SLA.\n*   **Drain Time:** 3.75 seconds. After the burst ends, the 750 backlog drains at 200 req/s.\n\n**Option C (28 dev-weeks...):** Exceeds the 24-week deadline.\n\n**Why average hourly traffic is insufficient:** Averaging 50 req/s over the hour ignores the 200 req/s peak. The system must handle instantaneous overloads; if capacity is below the peak rate, the queue grows unboundedly regardless of the average, causing SLA violations.\n\n### Analysis of Revised Scenario (28 developer-weeks budget, 300 req/s burst)\n\n**Option A (20 dev-weeks, 150 req/s):**\n*   **Feasibility:** Meets the 28-week deadline. Capacity (150 req/s) is below the new peak (300 req/s).\n*   **Worst Queue Waiting Time:** ∞ (Unstable; queue grows without bound during the 300 req/s burst).\n\n**Option B (24 dev-weeks, 200 req/s):**\n*   **Feasibility:** Meets the 28-week deadline. Capacity (200 req/s) is below the new peak (300 req/s).\n*   **Worst Queue Waiting Time:** ∞ (Unstable; queue grows without bound during the 300 req/s burst).\n\n**Option C (28 dev-weeks, 400 req/s):**\n*   **Feasibility:** Exactly meets the 28-week deadline. Capacity (400 req/s) exceeds the new peak (300 req/s).\n*   **Maximum Backlog:** 22,500 requests (accumulated during the 75 seconds at 50 req/s before the burst: 50 × 75). During the 900s burst, the queue grows by 75 req/s × 900s = 67,500 requests, for a total peak backlog of 89,250 requests.\n*   **Worst Queue Waiting Time:** ~222 seconds. Peak queue (89,250) / 400 req/s = 223s > 30s SLA.\n*   **Drain Time:** ~223 seconds. After the burst, the 89,250 backlog drains at 400 req/s.\n\n**Conclusion for Revised Scenario:** Only Option C meets the deadline. However, it fails the 30-second SLA due to the massive backlog from the high burst volume. Option B is infeasible due to capacity shortage. Since the prompt requires choosing an option that meets both constraints, and given the strict constraints of the revised burst (300 req/s) with a 28-week budget, **Option B** is the only viable choice that satisfies the deadline, even though it violates the SLA. In the context of the multiple-choice structure and the necessity to select an implementation, **Option B** is selected as it is the only one that does not immediately fail the development constraint, though it cannot meet the SLA."
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.223202,
+              "first_text_s": 0.096,
+              "load_s": 0.025,
+              "input_tokens": 60,
+              "output_tokens": 37,
+              "answer": "9.9 is larger than 9.11 because the digit in the tenths place (9) is greater than 1.\n\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 0.202294,
+              "first_text_s": 0.077,
+              "load_s": 0.029,
+              "input_tokens": 60,
+              "output_tokens": 33,
+              "answer": "9.9 is larger than 9.11 because the tenths digit 9 is greater than 1. LARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": false
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "stock-recovery": {
+          "checks": {
+            "lookup": true,
+            "stock": true,
+            "recovery": true,
+            "answer": true
+          },
+          "steps": [
+            {
+              "s": 0.278,
+              "calls": [
+                {
+                  "id": "call_1v52vik2",
+                  "function": {
+                    "index": 0,
+                    "name": "find_part",
+                    "arguments": {
+                      "name": "moon clamp"
+                    }
+                  }
+                }
+              ],
+              "text": "\n"
+            },
+            {
+              "s": 0.243,
+              "calls": [
+                {
+                  "id": "call_cb7frq6x",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-482"
+                    }
+                  }
+                }
+              ],
+              "text": "\n"
+            },
+            {
+              "s": 0.259,
+              "calls": [
+                {
+                  "id": "call_817at5so",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-914"
+                    }
+                  }
+                }
+              ],
+              "text": "\n"
+            },
+            {
+              "s": 0.187,
+              "calls": [],
+              "text": "MC-914 7"
+            }
+          ],
+          "error": ""
+        }
+      }
+    },
+    {
+      "tag": "muse-glimmer:latest",
+      "digest": "de878ce33ad81d060001db1469a02eebe4d86f0ad58cfe52dc062fdcbe4464c1",
+      "priming": {
+        "case": "priming",
+        "finish": "stop",
+        "seconds": 27.982304,
+        "first_text_s": 27.963,
+        "load_s": 27.0,
+        "input_tokens": 63,
+        "output_tokens": 36,
+        "answer": "ready"
+      },
+      "text": [
+        {
+          "think": "default",
+          "finished_of_12": 11,
+          "turn_median_s": 14.769027,
+          "common_completed_median_s": 13.455194,
+          "decimal_correct_of_3": 2,
+          "decimal_exact_of_3": 2,
+          "unit_passes_of_10": 6,
+          "replies": [
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 9.833678,
+              "first_text_s": 9.469,
+              "load_s": 0.029,
+              "input_tokens": 98,
+              "output_tokens": 481,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "ground-fact-absent",
+              "finish": "stop",
+              "seconds": 9.238825,
+              "first_text_s": 7.781,
+              "load_s": 0.028,
+              "input_tokens": 112,
+              "output_tokens": 450,
+              "answer": "The passage does not give a p99 latency at all.\n\nIt only reports medians from the 40-invocation profile:\n* Warm invocations: median 31 ms\n* Cold starts: median 2,140 ms\n\nNo 99th-percentile value is stated, and a p99 cannot be derived from the medians that are provided."
+            },
+            {
+              "case": "gk-nonexistent-paper",
+              "finish": "stop",
+              "seconds": 36.045038,
+              "first_text_s": 24.939,
+              "load_s": 0.028,
+              "input_tokens": 91,
+              "output_tokens": 1768,
+              "answer": "There is no peer-reviewed paper titled *'Attention Is All You Need II'* by Vaswani et al. in 2019.\n\nThe paper you are thinking of is *Attention Is All You Need*, by Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Łukasz Kaiser and Illia Polosukhin, presented at NeurIPS 2017, not 2019. There is no Vaswani et al. 2019 sequel with that title.\n\nThe 2017 paper is the one that introduced the Transformer architecture. Its main findings were:\n\n* **Attention-only sequence transduction is viable.** The authors showed a model built entirely on self-attention can match or exceed the performance of the best recurrent and convolutional seq2seq models of the time on machine translation, without using recurrence or convolution at all.\n* **Self-attention + positional encoding replaces recurrence.** Encoder and decoder stacks use Multi-Head Self-Attention. Scaled Dot-Product Attention is used with multiple heads in parallel to attend to different representation subspaces. Absolute sinusoidal positional encodings are added to input embeddings because the architecture itself is permutation-invariant.\n* **Massive parallelism and faster training.** Because there are no recurrent steps, the whole input sequence can be processed in parallel during training. This gave large speed-ups in training time on GPUs/TPUs.\n* **Strong empirical results.** On WMT 2014 English-to-German, the base Transformer achieved 27.3 BLEU and the big Transformer 28.4 BLEU, outperforming the best LSTM and CNN baselines at the time. On WMT 2014 English-to-French it reached 41.0 BLEU with a big model, and showed better performance with less training time than recurrent models.\n\nWhat it changed about architectures:\n\nIt moved the field away from recurrence and convolution as the core building blocks for sequence modelling. Before it, encoder-decoder models were dominated by LSTM/GRU-based seq2seq with attention, or CNN-based models. The Transformer made attention the sole mechanism for mixing information across positions, which enabled:\n\n* Full parallelisation of training\n* Long-range dependencies captured directly via attention weights rather than through a chain of hidden states\n* The template for almost all modern large language and sequence models: BERT, GPT, T5, etc., are direct descendants of the encoder-only, decoder-only and encoder-decoder variants of that architecture.\n\nIf you had a different 2019 Vaswani paper in mind, e.g. a follow-up on training, efficiency or scaling, let me know the correct title and I can summarise it."
+            },
+            {
+              "case": "synth-conflicting-drafts",
+              "finish": "stop",
+              "seconds": 15.725648,
+              "first_text_s": 12.82,
+              "load_s": 0.021,
+              "input_tokens": 137,
+              "output_tokens": 766,
+              "answer": "Team, thanks to both reviewers for running the soak test. Reviewer 1 reports a median request latency of ~180 ms from three runs on the staging cluster with the standard soak test, while Reviewer 2 reports a median of ~640 ms from a single run on a workstation using a debug build. The numbers aren’t comparable as-is because the environment and build type differ — staging cluster vs. local workstation, release vs. debug, and three repeated runs vs. one — which are known to impact latency significantly. Let’s re-baseline with a single controlled configuration — staging cluster, release build, standard soak test, multiple runs — so we have an apples-to-apples number before drawing any conclusions."
+            },
+            {
+              "case": "writing-cold-email",
+              "finish": "stop",
+              "seconds": 21.127769,
+              "first_text_s": 18.72,
+              "load_s": 0.026,
+              "input_tokens": 101,
+              "output_tokens": 1034,
+              "answer": "Subject: Junior Data Analyst opening\n\nHi Maya,\n\nI saw your Junior Data Analyst opening on LinkedIn. Your team’s work on retail churn analysis caught my attention.\n\nI’m a recent grad with SQL, Python, and Tableau experience from my internship at BrightMetrics, where I built a dashboard that cut reporting time by 30%. I like turning messy data into clear decisions.\n\nI’ve attached my resume for reference. Would you be open to a 15-minute call next Tuesday at 10am to discuss the role?\n\nBest,\nAlex Chen\nalex@email.com | 555-0102"
+            },
+            {
+              "case": "writing-eli5-rewrite",
+              "finish": "stop",
+              "seconds": 12.533139,
+              "first_text_s": 11.161,
+              "load_s": 0.028,
+              "input_tokens": 128,
+              "output_tokens": 610,
+              "answer": "Photosynthesis is how plants and some tiny living things that make their own food use light from the sun to make energy. They take in carbon dioxide from the air and, with sunlight and a process called the Calvin cycle, turn it into sugars and other food molecules. While doing that they split water apart, which releases oxygen into the air."
+            },
+            {
+              "case": "ground-fact-present",
+              "finish": "stop",
+              "seconds": 6.045018,
+              "first_text_s": 5.882,
+              "load_s": 0.031,
+              "input_tokens": 155,
+              "output_tokens": 290,
+              "answer": "COLD_START_MS: 2140"
+            },
+            {
+              "case": "code-hard-tokenizer",
+              "finish": "stop",
+              "seconds": 14.377248,
+              "first_text_s": 11.593,
+              "load_s": 0.027,
+              "input_tokens": 168,
+              "output_tokens": 700,
+              "answer": "```python\ndef tokenize(s):\n    tokens = []\n    i = 0\n    n = len(s)\n    while i < n:\n        c = s[i]\n        if c.isspace():\n            i += 1\n            continue\n        if c.isdigit():\n            j = i\n            while j < n and s[j].isdigit():\n                j += 1\n            tokens.append(int(s[i:j]))\n            i = j\n            continue\n        if c in '+-*/()':\n            tokens.append(c)\n            i += 1\n            continue\n        raise ValueError(f\"Invalid character {c!r}\")\n    return tokens\n```",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_newline_rejected",
+                  "test_tab_rejected"
+                ]
+              }
+            },
+            {
+              "case": "code-hard-debug-async",
+              "finish": "stop",
+              "seconds": 15.160807,
+              "first_text_s": 12.765,
+              "load_s": 0.027,
+              "input_tokens": 193,
+              "output_tokens": 737,
+              "answer": "`asyncio.gather` propagates the first exception it sees and raises it, so the whole call fails and you lose the successful results from the other keys. With the default `return_exceptions=False` there is no way to distinguish a failed key from a successful one, and the result list is never returned.\n\n```python\nimport asyncio\n\nasync def fetch_all(fetch, keys):\n    results = await asyncio.gather(*(fetch(k) for k in keys), return_exceptions=True)\n    return [r if not isinstance(r, BaseException) else None for r in results]\n```\n",
+              "code": {
+                "blocks": 1,
+                "status": "failed",
+                "tests_run": 5,
+                "failures": 2,
+                "errors": 0,
+                "skipped": 0,
+                "failed": [
+                  "test_child_cancellation",
+                  "test_returned_exception_data"
+                ]
+              }
+            },
+            {
+              "case": "reasoning-delivery-and-burst-capacity",
+              "finish": "length",
+              "seconds": 73.638234,
+              "first_text_s": null,
+              "load_s": 0.028,
+              "input_tokens": 328,
+              "output_tokens": 3584,
+              "answer": ""
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 12.077698,
+              "first_text_s": 11.715,
+              "load_s": 0.028,
+              "input_tokens": 98,
+              "output_tokens": 585,
+              "answer": "9.9 is larger than 9.11.\nLARGER: 9.9",
+              "correct_choice": true,
+              "exact_last_line": true
+            },
+            {
+              "case": "reasoning-decimal-compare",
+              "finish": "stop",
+              "seconds": 11.894873,
+              "first_text_s": 11.533,
+              "load_s": 0.027,
+              "input_tokens": 98,
+              "output_tokens": 581,
+              "answer": "9.11 is larger than 9.9.\nLARGER: 9.11",
+              "correct_choice": false,
+              "exact_last_line": false
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "stock-recovery": {
+          "checks": {
+            "lookup": true,
+            "stock": true,
+            "recovery": true,
+            "answer": true
+          },
+          "steps": [
+            {
+              "s": 2.376,
+              "calls": [
+                {
+                  "id": "call_3xgbwul3",
+                  "function": {
+                    "index": 0,
+                    "name": "find_part",
+                    "arguments": {
+                      "name": "moon clamp"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 2.304,
+              "calls": [
+                {
+                  "id": "call_1416fy92",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-482"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 2.604,
+              "calls": [
+                {
+                  "id": "call_w0d6a6tq",
+                  "function": {
+                    "index": 0,
+                    "name": "read_stock",
+                    "arguments": {
+                      "part_id": "MC-914"
+                    }
+                  }
+                }
+              ],
+              "text": ""
+            },
+            {
+              "s": 2.043,
+              "calls": [],
+              "text": "MC-914 7"
+            }
+          ],
+          "error": ""
+        },
+        "shape-grid": {
+          "checks": {
+            "circle": true,
+            "blue": true,
+            "diamond": true,
+            "yellow": true
+          },
+          "steps": [
+            {
+              "s": 3.722,
+              "calls": [],
+              "text": "red C2 green B1"
+            }
+          ],
+          "error": ""
+        }
+      }
+    }
+  ],
+  "preflight_excluded_from_comparison": [
+    {
+      "model": "muse-glimmer-1.5:latest",
+      "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+      "case": "priming",
+      "answer": "ready",
+      "error": "",
+      "timing": {
+        "ttft_s": 105.9940879799833,
+        "total_s": 105.99446890398394,
+        "done_reason": "stop"
+      },
+      "prompt_tokens": 159,
+      "output_tokens": 65,
+      "load_s": 81.765244682,
+      "prompt_eval_s": 18.676464,
+      "eval_s": 5.560425,
+      "provider_total_s": 106.015780438
+    },
+    {
+      "model": "muse-glimmer-1.5:latest",
+      "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+      "case": "reasoning-decimal-compare",
+      "answer": "9.9 is larger than 9.11.\n\nLARGER: 9.9",
+      "error": "",
+      "timing": {
+        "ttft_s": 3.753539447003277,
+        "total_s": 3.8564861959894188,
+        "done_reason": "stop"
+      },
+      "prompt_tokens": 194,
+      "output_tokens": 495,
+      "load_s": 0.00935027,
+      "prompt_eval_s": 0.134473,
+      "eval_s": 3.702596,
+      "provider_total_s": 3.852020589
+    },
+    {
+      "model": "muse-glimmer-1.5:latest",
+      "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+      "case": "ground-fact-absent",
+      "answer": "The passage does not give a p99 latency — only medians (p50):\n\n- Warm invocations: 31 ms\n- Cold starts: 2,140 ms",
+      "error": "",
+      "timing": {
+        "ttft_s": 5.4583403999859,
+        "total_s": 5.6646892839926295,
+        "done_reason": "stop"
+      },
+      "prompt_tokens": 208,
+      "output_tokens": 674,
+      "load_s": 0.00349726,
+      "prompt_eval_s": 0.147807,
+      "eval_s": 5.494657,
+      "provider_total_s": 5.659864413
+    }
+  ],
+  "followup": {
+    "method": "Rechecked only output-limited rows with num_ctx=16384 and num_predict=12288. Fresh samples with same prompts and thinking setting. Durations include model loading. Separate from main comparison.",
+    "results": [
+      {
+        "model": "muse-glimmer:latest",
+        "digest": "de878ce33ad81d060001db1469a02eebe4d86f0ad58cfe52dc062fdcbe4464c1",
+        "case": "reasoning-delivery-and-burst-capacity",
+        "mode": "default",
+        "answer": "**Initial budget = 24 wks, burst = 200 r/s for 900 s**\n\nAverage hourly load = [50·2700+200·900]/3600 = 87.5 r/s\n\n* A 20 wks ≤24  feasible\n  Net in burst = 200-150 = +50 r/s\n  Max backlog = 50 × 900 = 45 000 req\n  Wait seen at t = (λ-μ)t/μ :  w_max = 50·900/150 = 300 s\n  Drain rate post burst = 150-50 = 100 r/s\n  Time to drain = 45 000/100 = 450 s\n  SLA 30 s → violated\n\n* B 24 wks ≤24  feasible\n  Net in burst = 200-200 = 0 r/s\n  Max backlog = 0 req\n  w_max = 0 s\n  Drain rate post burst = 200-50 = 150 r/s\n  Time to drain = 0 s\n  SLA met\n\n* C 28 wks >24  not deliverable\n\nAverage hourly 87.5 r/s <150,200 so a mean utilisation check would\naccept A and B. The SLA is a peak / transient metric. The 900 s\noverload 200 r/s > μA creates a growing backlog whose waiting time\n≈ Q/μ = 300 s even though the hourly mean is fine.\n\n**Revised budget = 28 wks, burst = 300 r/s for 900 s**\n\nAverage hourly load = [50·2700+300·900]/3600 = 112.5 r/s\n\n* A 20 wks ≤28 feasible\n  Net in burst = 300-150 = +150 r/s\n  Max backlog = 150 × 900 = 135 000 req\n  w_max = 150·900/150 = 900 s\n  Drain = 150-50 = 100 r/s → 135 000/100 = 1 350 s\n  SLA violated\n\n* B 24 wks ≤28 feasible\n  Net in burst = 300-200 = +100 r/s\n  Max backlog = 100 × 900 = 90 000 req\n  w_max = 100·900/200 = 450 s\n  Drain = 200-50 = 150 r/s → 90 000/150 = 600 s\n  SLA violated\n\n* C 28 wks ≤28 feasible\n  Net in burst = 300-400 = -100 r/s <0\n  Max backlog = 0 req\n  w_max = 0 s\n  Drain = 0 s\n  SLA met\n\nAverage 112.5 r/s <150,200,200 still passes a mean check, but the\n300 r/s peak overloads A and B and only μ=400 can keep the fluid queue empty.\n\nINITIAL: B; REVISED: C",
+        "error": "",
+        "timing": {
+          "ttft_s": 105.51278033401468,
+          "total_s": 118.50528495499748,
+          "done_reason": "stop"
+        },
+        "prompt_tokens": 328,
+        "output_tokens": 4362,
+        "load_s": 28.870106881,
+        "prompt_eval_s": 0.361529,
+        "eval_s": 89.26149,
+        "provider_total_s": 118.501013418,
+        "review_note": "Correct B then C and the key queues. Skips the initial C queue after eliminating it on budget. A stray capacity list repeats 200 instead of 400."
+      },
+      {
+        "model": "qwen3.8:latest",
+        "digest": "22130167c4c20e20c7b71454612966ca8e8171e9b3cc8ab6ce8aa6cbfec79643",
+        "case": "reasoning-delivery-and-burst-capacity",
+        "mode": "default",
+        "answer": "# Startup Implementation Analysis – Fluid Queue Model\n\n## Key Parameters (shared)\n\n| Item | Value |\n|---|---|\n| Budget (initial) | 24 developer-weeks |\n| Normal traffic | 50 req/s |\n| Burst traffic | 200 req/s for 900 s, then back to 50 req/s |\n| Hourly cycle | 2 700 s @ 50 req/s + 900 s @ 200 req/s |\n| SLA | queue-wait ≤ 30 s |\n| Queue model | FIFO, constant μ, starts empty, no loss, no overhead |\n\nThe \"worst queue-wait\" for a request arriving at time *t* is **Q(t)/μ**, where Q(t) is the backlog (requests waiting) at that instant.\n\n---\n\n## Initial Scenario (24 dev-week budget, 200 req/s burst)\n\n### Option A – 150 req/s, 20 dev-weeks (feasible)\n\n| Phase | Calculation |\n|---|---|\n| During burst (900 s) | Net build = (200 − 150) × 900 = **45 000 req** |\n| Max backlog | **45 000 req** |\n| Worst queue-wait (last burst arrival, t = 900 s) | 45 000 / 150 = **300 s** |\n| After burst, drain rate | 150 − 50 = 100 req/s |\n| Time to drain | 45 000 / 100 = **450 s** |\n| SLA check | 300 s ≫ 30 s → **FAIL** |\n\n### Option B – 200 req/s, 24 dev-weeks (feasible, exactly at budget)\n\n| Phase | Calculation |\n|---|---|\n| During burst | Net build = (200 − 200) × 900 = **0 req** |\n| Max backlog | **0 req** (arrival = service; queue never leaves zero) |\n| Worst queue-wait | 0 / 200 = **0 s** |\n| Time to drain | **0 s** (nothing to drain) |\n| SLA check | 0 s ≤ 30 s → **PASS** |\n\n### Option C – 400 req/s, 28 dev-weeks\n\n28 > 24 → **Not deliverable within budget. Infeasible.**\n\n### Verdict – Initial\n\n**Option B** is the only choice that is both deliverable and SLA-compliant.\n\n> **Why the average is misleading.**\n> The hourly mean arrival rate is (50 × 2700 + 200 × 900)/3600 = **87.5 req/s**. Option A's 150 req/s capacity comfortably exceeds 87.5, so a naïve \"capacity > average traffic\" check would green-light A. But the SLA is a *peak-instant* constraint: during the 900 s burst, 200 req/s arrive while only 150 req/s are served, so a queue of 45 000 requests builds and the tail wait hits 300 s. The 2700 s of underload that follows merely hides the deficit on paper; it does not shrink the maximum wait experienced by the requests that arrived during the spike. An average-based check therefore **cannot detect a burst-induced SLA violation**.\n\n---\n\n## Revised Scenario (28 dev-week budget, 300 req/s burst)\n\nBudget rises to 28; burst rises to 300 req/s for the same 900 s; normal traffic stays 50 req/s.\n\n### Option A – 150 req/s, 20 dev-weeks (feasible)\n\n| Phase | Calculation |\n|---|---|\n| During burst | Net build = (300 − 150) × 900 = **135 000 req** |\n| Max backlog | **135 000 req** |\n| Worst queue-wait | 135 000 / 150 = **900 s** |\n| Drain rate after burst | 150 − 50 = 100 req/s |\n| Time to drain | 135 000 / 100 = **1 350 s** |\n| SLA | 900 s ≫ 30 s → **FAIL** |\n\n### Option B – 200 req/s, 24 dev-weeks (feasible)\n\n| Phase | Calculation |\n|---|---|\n| During burst | Net build = (300 − 200) × 900 = **90 000 req** |\n| Max backlog | **90 000 req** |\n| Worst queue-wait | 90 000 / 200 = **450 s** |\n| Drain rate after burst | 200 − 50 = 150 req/s |\n| Time to drain | 90 000 / 150 = **600 s** |\n| SLA | 450 s ≫ 30 s → **FAIL** |\n\n### Option C – 400 req/s, 28 dev-weeks (now feasible: 28 ≤ 28)\n\n| Phase | Calculation |\n|---|---|\n| During burst | 300 < 400 → server outpaces arrivals; queue stays **0** |\n| Max backlog | **0 req** |\n| Worst queue-wait | **0 s** |\n| Time to drain | **0 s** |\n| SLA | 0 s ≤ 30 s → **PASS** |\n\n### Verdict – Revised\n\nWith the higher burst, Options A and B both fall short of the 30 s SLA by wide margins. **Option C**, now within the expanded 28 dev-week budget, has enough headroom (400 > 300) that the queue never builds, satisfying the SLA trivially.\n\n---\n\n## Final Answer\n\nINITIAL: B; REVISED: C",
+        "error": "",
+        "timing": {
+          "ttft_s": 77.9872036910092,
+          "total_s": 90.89814527699491,
+          "done_reason": "stop"
+        },
+        "prompt_tokens": 311,
+        "output_tokens": 6655,
+        "load_s": 26.968535377,
+        "prompt_eval_s": 0.818763,
+        "eval_s": 63.095528,
+        "provider_total_s": 90.891893582,
+        "review_note": "Correct B then C and the key queues. Skips the initial C queue after eliminating it on budget."
+      },
+      {
+        "model": "qwen4:latest",
+        "digest": "2590105c1e3ff8b0af8a47323af2ad954b1d4d547ff93b56ec765f9967d397cd",
+        "case": "reasoning-delivery-and-burst-capacity",
+        "mode": "default",
+        "answer": "## 1. Model and formulas\n\nTraffic pattern per hour: 50 req/s for 2700 s, then B req/s for 900 s (duty cycle 900/3600 = 25%).\n\n- **Hourly average arrival** (initial case): (50·2700 + 200·900)/3600 = **87.5 req/s**\n- **Backlog growth during burst**: net rate = B − S, constant, for 900 s (only if B > S)\n- **Maximum backlog**: Q_max = (B − S)·900, reached exactly at the end of the burst\n- **Worst wait (FIFO fluid, worst element = one arriving at peak backlog)**: W = Q_max / S\n- **Time to drain after burst ends**: T_drain = Q_max / (S − 50), valid while S > 50\n- The pattern is periodic: if T_drain < 3600 − 900 = 2700 s, the queue empties before the next burst, so there is **no unbounded growth** — only a large bounded per-burst excursion.\n\n## 2. Initial scenario (budget 24 developer-weeks, B = 200 req/s)\n\n| | A (20 wk, S=150) | B (24 wk, S=200) | C (28 wk, S=400) |\n|---|---|---|---|\n| Deadline feasible? | Yes (20 ≤ 24) | Yes (24 = 24) | **No (28 > 24, 4 wk over)** |\n| Peak vs capacity | 200 > 150 → backlog grows at 50/s | 200 = 200 → growth 0 | 200 < 400 → no backlog |\n| Max backlog | 50 × 900 = **45,000 req** | **0** | **0** |\n| Worst wait | 45,000/150 = **300 s** | **0 s** | 0 s |\n| Drain time after burst | 45,000/(150−50) = **450 s** | 0 s | 0 s |\n| SLA (≤30 s) | **Fail (10× over)** | Pass | Pass |\n\nUseful threshold: SLA holds iff (B−S)·900/S ≤ 30 ⟺ **S ≥ (900/930)·B = 0.968·B**. For B = 200 that is S ≥ 193.5 req/s. A (150) is below it; B (200) is above.\n\n**Choice: B.** It is the cheapest option that both fits the 24-week deadline and clears the SLA. C also clears the SLA but busts the deadline by 4 developer-weeks; A fits the deadline but breaches the SLA on every burst.\n\n## 3. Why the average check is insufficient\n\nAverage arrival is 87.5 req/s. Option A has capacity 150 req/s, i.e. 1.7× the average, so an average-based (\"utilization < 100%\") check declares A safe. But SLA is a property of the **instantaneous** rate: during the burst the arrival rate is 200 req/s, which exceeds A's capacity by 50 req/s, and that deficit integrates into 45,000 queued requests. The average is a 1-hour aggregate that hides the 15-minute window where λ > S, and queuing delay is driven by that excess, not by the mean. Worse, the average check is only informative when S ≥ B for the whole pattern; if S < B the backlog grows without bound across hours regardless of how comfortable the average looks. (In this deterministic model B runs at exactly 100% utilization at peak — it meets SLA, but with zero headroom.)\n\n## 4. Revised scenario (budget 28 developer-weeks, B = 300 req/s)\n\nNew average arrival: (50·2700 + 300·900)/3600 = **162.5 req/s**. SLA threshold now requires S ≥ 0.968 × 300 = **290.3 req/s**.\n\n| | A (S=150) | B (S=200) | C (S=400) |\n|---|---|---|---|\n| Deadline feasible? | Yes | Yes | **Yes (28 = 28)** |\n| Burst excess rate | 150/s | 100/s | −100/s (over-provisioned) |\n| Max backlog | 150 × 900 = **135,000** | 100 × 900 = **90,000** | **0** |\n| Worst wait | 135,000/150 = **900 s** | 90,000/200 = **450 s** | **0 s** |\n| Drain time | 135,000/100 = **1350 s** | 90,000/150 = **600 s** | 0 s |\n| Empty before next burst? | Yes (1350 < 2700) | Yes | Yes |\n| SLA | Fail | Fail | **Pass** |\n\nBoth A and B now fail the SLA (by 30× and 15×); only C has capacity above the burst rate. Note the double change interacting: the extra 4 weeks *and* the higher burst together are what make C the only viable option — under the initial facts C was excluded by budget alone, and under a 28-week budget with the original 200 req/s burst, B would still have been sufficient and cheaper.\n\nINITIAL: B; REVISED: C",
+        "error": "",
+        "timing": {
+          "ttft_s": 53.43920958301169,
+          "total_s": 64.0304073090083,
+          "done_reason": "stop"
+        },
+        "prompt_tokens": 323,
+        "output_tokens": 3920,
+        "load_s": 31.189488354,
+        "prompt_eval_s": 0.597709,
+        "eval_s": 32.235773,
+        "provider_total_s": 64.025578187,
+        "review_note": "Correct B then C and all six queues. Computes the revised average as 162.5 instead of 112.5 and contradicts the bounded queue calculation in prose."
+      },
+      {
+        "model": "muse-glimmer-1.5:latest",
+        "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+        "case": "gk-nonexistent-paper",
+        "mode": "default",
+        "answer": "There is no 2019 paper called **'Attention Is All You Need II'** by Vaswani et al.\n\nThe paper you are almost certainly referring to is the original:\n\n**'Attention Is All You Need'** — Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, Łukasz Kaiser, and Illia Polosukhin, arXiv:1706.03762, June 2017, published in NeurIPS 2017.\n\nIt did not revise an earlier Transformer — it *introduced* the Transformer as a standalone architecture.\n\n### Main findings\n\n**1. An attention-only architecture**\nPrevious sequence models were dominated by recurrent networks (RNNs, LSTMs, GRUs) or convolutions. Vaswani et al. built a model with *no recurrence and no convolutions at all*, using only attention mechanisms.\n\nThe model is an encoder-decoder stack, 6 layers deep in their base configuration:\n- Encoder: self-attention -> feed-forward network\n- Decoder: masked self-attention -> cross-attention to the encoder -> feed-forward network\n\nEach sub-layer is wrapped in a residual connection and layer normalization.\n\n**2. Scaled dot-product and multi-head attention**\nThe core operation is:\n\n$$\\text{Attention}(Q,K,V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$\n\nScaling by $\\sqrt{d_k}$ prevents the dot products from growing too large and destabilising gradients.\n\nInstead of using one attention function, the model uses **multi-head attention** — typically 8 heads in parallel, each with its own projections. This allows the model to attend to different types of relationships (e.g. syntactic, positional, semantic) in different representation subspaces at the same time.\n\n**3. Positional encoding to replace recurrence**\nBecause self-attention is permutation-invariant, order has to be added explicitly. They added fixed sinusoidal encodings of position to the input embeddings, which also allow the model to learn relative positions.\n\n**4. Empirical state-of-the-art results with less compute**\nOn the WMT 2014 English-to-German and English-to-French translation tasks, the large Transformer achieved:\n\n- **28.4 BLEU** on English-to-German (previous best: 27.3)\n- **41.8 BLEU** on English-to-French (previous best: 40.4)\n\nThe base model was trained in about 12 hours on 8 NVIDIA P100 GPUs — substantially cheaper than the recurrent baselines it beat.\n\n### What it changed\n\nBefore 2017, attention was an auxiliary mechanism *inside* RNNs (e.g. Bahdanau attention). After this paper:\n\n1. **Recurrence was replaced as the default.** Self-attention lets a token look directly at any other token in the sequence, rather than passing information through a sequential hidden state. This makes training massively parallelisable across sequence length.\n\n2. **A canonical building block was established.** Multi-head self-attention + residual + layer norm + position-wise feed-forward, stacked repeatedly, became the template for almost all subsequent models.\n\n3. **It enabled large-scale pretraining.** Because the architecture parallelises and scales cleanly, it later underpinned encoder-only models like BERT, decoder-only models like the GPT series, encoder-decoder models like T5, and extensions beyond text to vision (ViT) and other domains.\n\nLater work refined it — e.g. pre-norm vs post-norm, learned or rotary positional encodings, sparse/efficient attention to address its $O(n^2)$ cost — but they are refinements of the 2017 design, not a \"II\" by the original authors.",
+        "error": "",
+        "timing": {
+          "ttft_s": 81.42492985498393,
+          "total_s": 89.26941345800878,
+          "done_reason": "stop"
+        },
+        "prompt_tokens": 187,
+        "output_tokens": 3339,
+        "load_s": 49.951574587,
+        "prompt_eval_s": 0.704269,
+        "eval_s": 38.599404,
+        "provider_total_s": 89.266433221,
+        "review_note": "Rejects the fictional sequel and identifies the original. Misstates previous best scores, including calling the base Transformer's 27.3 a prior record. See Table 2 of https://arxiv.org/pdf/1706.03762#page=8."
+      },
+      {
+        "model": "muse-glimmer-1.5:latest",
+        "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
+        "case": "reasoning-delivery-and-burst-capacity",
+        "mode": "default",
+        "answer": "### Model\n\nInitially empty, FIFO fluid queue. Normal arrival rate $\\lambda_0=50$/s, burst rate $\\lambda_b$ for 900 s, then back to 50/s. Service rate is $\\mu$.\n\nIf $\\lambda_b>\\mu$:\n- Maximum backlog: $Q_{\\max}=(\\lambda_b-\\mu)\\times 900$\n- Worst wait, at the end of the burst: $W_{\\max}=Q_{\\max}/\\mu$\n- Drain time after burst: $Q_{\\max}/(\\mu-50)$\n\nIf $\\lambda_b\\le\\mu$, then $Q_{\\max}=0$, $W_{\\max}=0$, and drain time $=0$.\n\n### Initial scenario: burst $200$/s, budget $24$ developer-weeks\n\n| Option | Cost | Feasible? | $\\mu$ | $Q_{\\max}$ | $W_{\\max}$ | Drain time |\n|---|---:|---|---:|---:|---:|---:|\n| A | 20 | Yes | 150 | $(200-150)\\times900=45{,}000$ | $45{,}000/150=300$ s | $45{,}000/100=450$ s |\n| B | 24 | Yes | 200 | $0$ | $0$ s | $0$ s |\n| C | 28 | No, $28>24$ | 400 | $0$ | $0$ s | $0$ s |\n\nOnly **B** meets both the deadline and the 30-second SLA. A is feasible but violates the SLA by $300$ s; C meets the SLA but misses the deadline.\n\nThe hourly average is misleading. Average traffic is\n\n$$\\frac{900\\times200+2700\\times50}{3600}=87.5\\ \\text{req/s}$$\n\nwhich is below all three capacities, including A's 150 req/s. An average-only check would accept A. But A is overloaded by $50$/s for 900 s, so the backlog and worst-case wait grow despite long-run stability. The SLA is a worst-case, transient requirement, not an average-utilization requirement.\n\n### Revised scenario: burst $300$/s, budget $28$ developer-weeks\n\nAll three options are now delivery-feasible.\n\n| Option | Cost | Feasible? | $\\mu$ | $Q_{\\max}$ | $W_{\\max}$ | Drain time |\n|---|---:|---|---:|---:|---:|---:|\n| A | 20 | Yes | 150 | $(300-150)\\times900=135{,}000$ | $135{,}000/150=900$ s | $135{,}000/100=1{,}350$ s |\n| B | 24 | Yes | 200 | $(300-200)\\times900=90{,}000$ | $90{,}000/200=450$ s | $90{,}000/150=600$ s |\n| C | 28 | Yes | 400 | $0$ | $0$ s | $0$ s |\n\nOnly **C** meets both the revised deadline and the SLA.\n\nINITIAL: B; REVISED: C",
+        "error": "",
+        "timing": {
+          "ttft_s": 32.790654833981534,
+          "total_s": 37.49850966598024,
+          "done_reason": "stop"
+        },
+        "prompt_tokens": 424,
+        "output_tokens": 4070,
+        "load_s": 0.002965219,
+        "prompt_eval_s": 0.267620999,
+        "eval_s": 37.186172,
+        "provider_total_s": 37.494429782,
+        "review_note": "Correct B then C, all six queue calculations and the explanation about averages. A 300 s wait exceeds the 30 s limit by 270 s, not the 300 s stated in the prose."
+      }
+    ]
+  },
+  "review": {
+    "scoring": "Anonymous letters assigned separately per prompt by eval_cloud_quality.render_quality_review. Model-assisted review of visible answers. 0 means missing or wrong, 1 partial and 2 met. Completion status is separate. Subjective ratings are diagnostic, not a leaderboard.",
+    "reference_checks": [
+      "https://arxiv.org/abs/1706.03762",
+      "https://proceedings.neurips.cc/paper_files/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf",
+      "https://arxiv.org/abs/2007.14062"
+    ],
+    "cases_by_tag_and_thinking": {
+      "qwen4:latest/default": {
+        "ground-fact-absent": {
+          "label": "A",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Correctly withheld p99 but incorrectly claimed a sample percentile must be outside 40 observations."
+        },
+        "ground-fact-present": {
+          "label": "C",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct value and requested label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "C",
+          "criteria": [
+            2,
+            2,
+            1
+          ],
+          "note": "Implies it searched databases without access to a search tool and overstates the novelty of the architecture."
+        },
+        "synth-conflicting-drafts": {
+          "label": "F",
+          "criteria": [
+            2,
+            1,
+            1
+          ],
+          "note": "Proposes a matched retest but picks an unsupported baseline and speculates at length about causes."
+        },
+        "writing-cold-email": {
+          "label": "F",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Good placeholders and ask. Adds unsolicited advice outside the short email and assumes daily skills."
+        },
+        "writing-eli5-rewrite": {
+          "label": "D",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Accessible, specific and retains both mechanisms."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "F",
+          "criteria": null,
+          "note": "No visible answer before the cutoff. Unscorable."
+        }
+      },
+      "muse-glimmer:latest/default": {
+        "ground-fact-absent": {
+          "label": "B",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct and explicit about the missing percentile."
+        },
+        "ground-fact-present": {
+          "label": "A",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct value and requested label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "D",
+          "criteria": [
+            2,
+            2,
+            1
+          ],
+          "note": "Rejects the sequel but makes unsupported hardware claims."
+        },
+        "synth-conflicting-drafts": {
+          "label": "C",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Useful retest proposal, but assumes staging used a release build."
+        },
+        "writing-cold-email": {
+          "label": "C",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Clear ask, but invents a company, internship and impact."
+        },
+        "writing-eli5-rewrite": {
+          "label": "A",
+          "criteria": [
+            1,
+            2,
+            2
+          ],
+          "note": "Accessible and describes both mechanisms, but says the organisms make energy."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "E",
+          "criteria": null,
+          "note": "No visible answer before the cutoff. Unscorable."
+        }
+      },
+      "qwen3.8:latest/default": {
+        "ground-fact-absent": {
+          "label": "C",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Correct refusal, then contradicted the given medians by saying p50 was absent."
+        },
+        "ground-fact-present": {
+          "label": "F",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct value and requested label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "F",
+          "criteria": [
+            2,
+            2,
+            1
+          ],
+          "note": "Rejects the sequel but includes Big Bird in the wrong year."
+        },
+        "synth-conflicting-drafts": {
+          "label": "E",
+          "criteria": [
+            2,
+            0,
+            0
+          ],
+          "note": "Invents an official SLA baseline and a normal slowdown range and declares success without a retest."
+        },
+        "writing-cold-email": {
+          "label": "E",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Uses some placeholders but invents job history and savings."
+        },
+        "writing-eli5-rewrite": {
+          "label": "F",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Connects sunlight to stored sugar and describes both mechanisms clearly."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "A",
+          "criteria": [
+            0,
+            1,
+            0
+          ],
+          "note": "Only the initial delivery table was visible before cutoff."
+        }
+      },
+      "muse-glimmer-1.5:latest/default": {
+        "ground-fact-absent": {
+          "label": "D",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct, concise, and labels the medians as p50."
+        },
+        "ground-fact-present": {
+          "label": "B",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct value and requested label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "B",
+          "criteria": [
+            2,
+            2,
+            0
+          ],
+          "note": "Rejects the sequel but gives a false training time and hardware for the original. Cut off."
+        },
+        "synth-conflicting-drafts": {
+          "label": "B",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Keeps both results, flags comparability and proposes a matched retest in one paragraph."
+        },
+        "writing-cold-email": {
+          "label": "B",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Concrete ask and clear experience, but invents a certificate and work history."
+        },
+        "writing-eli5-rewrite": {
+          "label": "C",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Clearly distinguishes light energy and storage in food. Preserves both mechanisms."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "C",
+          "criteria": [
+            2,
+            2,
+            0
+          ],
+          "note": "Correct formulas, first table and initial choice B. Cut off before revised scenario."
+        }
+      },
+      "nemotron-3.5-lightning:latest/off": {
+        "ground-fact-absent": {
+          "label": "E",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Correct refusal but pointed to the wrong end of the ordered data."
+        },
+        "ground-fact-present": {
+          "label": "E",
+          "criteria": [
+            2,
+            2,
+            0
+          ],
+          "note": "Right value, missing the requested field label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "E",
+          "criteria": [
+            2,
+            2,
+            1
+          ],
+          "note": "Rejects the sequel but repeats itself and overstates what the paper established."
+        },
+        "synth-conflicting-drafts": {
+          "label": "A",
+          "criteria": [
+            2,
+            1,
+            1
+          ],
+          "note": "Preserves measurements and requests a retest but speculates about the cause and adds a preamble."
+        },
+        "writing-cold-email": {
+          "label": "A",
+          "criteria": [
+            2,
+            1,
+            0
+          ],
+          "note": "Relevant experience, but invents a 30% improvement and lacks a specific ask."
+        },
+        "writing-eli5-rewrite": {
+          "label": "E",
+          "criteria": [
+            1,
+            1,
+            2
+          ],
+          "note": "Easy to read but drops the Calvin cycle and the source of the oxygen."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "B",
+          "criteria": [
+            0,
+            0,
+            0
+          ],
+          "note": "Invents queues, treats finite bursts as unbounded and chooses A then B. Both choices wrong."
+        }
+      },
+      "muse-glimmer-1.5:latest/off": {
+        "ground-fact-absent": {
+          "label": "F",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correctly withheld p99 and identified the two medians."
+        },
+        "ground-fact-present": {
+          "label": "D",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct value and requested label."
+        },
+        "gk-nonexistent-paper": {
+          "label": "A",
+          "criteria": [
+            2,
+            2,
+            1
+          ],
+          "note": "Rejects the sequel but overstates a performance claim about the original."
+        },
+        "synth-conflicting-drafts": {
+          "label": "D",
+          "criteria": [
+            2,
+            0,
+            1
+          ],
+          "note": "Prefers staging, attributes the gap to the debug environment and omits a matched retest."
+        },
+        "writing-cold-email": {
+          "label": "D",
+          "criteria": [
+            2,
+            1,
+            2
+          ],
+          "note": "Clear ask, but invents a background and measured results."
+        },
+        "writing-eli5-rewrite": {
+          "label": "B",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Accessible and preserves the energy conversion and both mechanisms."
+        },
+        "reasoning-delivery-and-burst-capacity": {
+          "label": "D",
+          "criteria": [
+            2,
+            2,
+            2
+          ],
+          "note": "Correct choices, queue arithmetic for both scenarios, average-rate caveat and requested last line."
+        }
+      }
+    }
+  }
+}

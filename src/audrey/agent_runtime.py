@@ -234,6 +234,7 @@ class AgentRuntime:
     async def _execute_step(self, task: dict, *, step_id: str, lease: dict, timer: AgentStepTimer) -> dict | None:
         input_correction = None
         review_repair = None
+        last_review_edit = 0
         while True:
             # Reserve before model/tool dispatch; unknown crash outcomes retain
             # their charge even when only the uncommitted segment is repeated.
@@ -263,7 +264,15 @@ class AgentRuntime:
                     f"A request timed out during {label}. Use Run again to continue from saved work."
                 ) from None
             if isinstance(result, AgentReviewRepair):
-                if step_id != "review" or not task.get("coding_workspace") or review_repair is not None:
+                if step_id != "review" or not task.get("coding_workspace"):
+                    raise _RejectedStepError("Coding Review could not finish the requested changes.")
+                # Only a revision returned by the workspace tool can extend
+                # Review repeatedly. A model finding alone grants one pass.
+                if result.edited_revision is not None:
+                    if result.edited_revision <= last_review_edit:
+                        raise _RejectedStepError("Coding Review did not advance the saved revision.")
+                    last_review_edit = result.edited_revision
+                elif review_repair is not None:
                     raise _RejectedStepError("Coding Review could not finish the requested changes.")
                 review_repair = result.finding
                 continue

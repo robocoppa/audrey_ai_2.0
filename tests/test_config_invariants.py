@@ -31,7 +31,7 @@ import yaml
 from audrey.model_catalog import configured_models
 from audrey.models.health import HealthTracker
 from audrey.models.registry import ModelRegistry
-from audrey.pipeline.classify import classify
+from audrey.pipeline.classify import classify, keyword_classify
 from audrey.pipeline.deep_panel import select_researchers, select_workers
 from audrey.routes.openai.routes import VIRTUAL_MODELS
 
@@ -141,6 +141,23 @@ def test_cloud_only_panels_keep_draft_order_and_kimi_synthesis(cfg):
     assert "hy4:cloud" in cfg["fast_path"]["tool_capable_models"]
 
 
+def test_local_general_and_review_use_glimmer_15_with_default_thinking(cfg):
+    muse, qwen = "muse-glimmer-1.5:latest", "qwen4:latest"
+    review = keyword_classify("Review this code for edge cases.")
+    assert review and review.task == "reasoning"
+    registry = ModelRegistry(SimpleNamespace(model_registry=cfg["model_registry"]))
+    for task in ("general", review.task):
+        local = [model.name for model in registry.candidates(task) if model.location == "local"]
+        assert local[:2] == [qwen, muse]
+        pool = cfg["deep_panel_local"][task]
+        assert pool["workers"] == [muse, qwen]
+        assert pool["synthesizer"] == pool["fallback_synth"] == qwen
+    assert muse in cfg["passthrough"]["allowed_models"]
+    assert muse not in cfg["thinking"]["no_thinking_models"] and not cfg["thinking"]["deep_worker"]
+    assert cfg["deep_panel_local"]["code"]["workers"] == ["nemotron-3.5-lightning:latest", qwen]
+    assert cfg["agent_tasks"]["model"] == qwen
+
+
 def test_all_configured_panel_workers_fit_their_runtime_cloud_caps(cfg):
     """Appending a model beyond a cap must not create an unreachable draft."""
     runtime = SimpleNamespace(raw=cfg, model_registry=cfg["model_registry"])
@@ -248,6 +265,7 @@ def test_retired_models_are_absent_from_runtime_config_and_pull_script(cfg):
     authorities prevents a partial removal from recreating that failure.
     """
     retired = {
+        "muse-glimmer:latest",
         "glm-5.2:cloud", "glm-5.3:cloud", "glm-5.3-flash:cloud",
         "kimi-k2.6:cloud", "kimi-k2.7-code:cloud", "kimi-k3:cloud", "muse-spark-open:cloud",
         "deepseek-v4-pro:cloud", "deepseek-v4-pro:0813", "deepseek-v4-pro:0813-cloud",

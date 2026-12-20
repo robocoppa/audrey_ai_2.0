@@ -31,10 +31,12 @@ from audrey.agent_code_snapshots import (
 )
 from audrey.agent_coding_context import (
     coding_checkpoint_summary,
+    coding_context_size,
     coding_messages,
     syntax_followup,
     workspace_evidence,
 )
+from audrey.agent_coding_stream import coding_reply
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
@@ -147,8 +149,29 @@ class _IncompleteAgentOutputError(AgentDispatchStoppedError):
     """A model call ended without complete usable text."""
 
 
-class _AgentOutputLimitError(_IncompleteAgentOutputError):
+class _RetryableAgentOutputError(_IncompleteAgentOutputError):
+    """A fresh concise coding reply can recover without replaying tools."""
+
+    detail: str
+
+
+class _AgentOutputLimitError(_RetryableAgentOutputError):
     """Ollama explicitly stopped this generation at its output limit."""
+
+    detail = "reached the model's token limit"
+
+
+class _EmptyAgentOutputError(_RetryableAgentOutputError):
+    """A completed generation yielded neither text nor an actionable tool call."""
+
+    detail = "returned no report text"
+
+
+class _OversizedAgentReportError(_RetryableAgentOutputError):
+    detail = "exceeded the saved report size"
+
+
+_MAX_REPORT_BYTES = 60_000
 
 
 def _require_complete_text(
@@ -163,7 +186,7 @@ def _require_complete_text(
         raise _IncompleteAgentOutputError(f"{label} returned invalid report text.")
     if not result.strip():
         detail = " after reasoning" if thinking else ""
-        raise _IncompleteAgentOutputError(f"{label} returned no report text{detail}.")
+        raise _EmptyAgentOutputError(f"{label} returned no report text{detail}.")
 
 
 def _has_root_control_key(candidate: str, key_name: str) -> bool:
@@ -611,6 +634,11 @@ class AgentSettings(BaseModel):
             return self.max_coding_tokens_per_call
         return self.max_tokens_per_call
 
+    def context_for_task(self, task: dict) -> int | None:
+        if task.get("coding_workspace"):
+            return coding_context_size(self.tokens_for_step("research", coding_workspace=True))
+        return None
+
     def task_limits(self, *, coding_workspace: bool = False) -> dict[str, int | None]:
         limits = {
             key: getattr(self, key)
@@ -683,8 +711,9 @@ class _LocalOnlyClient:
         started: float = 0.0
         counts: dict[str, int] = field(default_factory=dict)
 
-    def __init__(self, client, model, *, task_id, step_id, repository, lease, authorize):
+    def __init__(self, client, model, *, task_id, step_id, repository, lease, authorize, context_tokens=None):
         self.client, self.model = client, model
+        self.context_tokens = context_tokens
         self.task_id, self.step_id = task_id, step_id
         self.repository, self.lease, self.authorize = repository, lease, authorize
         self._call: ContextVar[_LocalOnlyClient._Call | None] = ContextVar("agent_model_call", default=None)
@@ -748,10 +777,16 @@ class _LocalOnlyClient:
             call.active = False
             self._call.reset(token)
 
-    async def _chat(self, *, model, **kwargs):
+    async def _chat(self, *, model, stream_coding=False, **kwargs):
         self.calls += 1
+        if self.context_tokens is not None:
+            kwargs["options"] = {**(kwargs.get("options") or {}), "num_ctx": self.context_tokens}
         try:
-            response = await self.client.chat(model=model, **kwargs)
+            if stream_coding:
+                response, thinking_chars = await coding_reply(self.client, model=model, **kwargs)
+            else:
+                response = await self.client.chat(model=model, **kwargs)
+                thinking_chars = 0
         except OllamaError as error:
             logger.warning(
                 "Agent model request failed task=%s step=%s call=%d error_type=%s",
@@ -773,6 +808,8 @@ class _LocalOnlyClient:
         message = response.get("message")
         message = message if isinstance(message, dict) else {}
         content, thinking = message.get("content", ""), message.get("thinking", "")
+        if isinstance(thinking, str):
+            thinking_chars += len(thinking)
         calls = message.get("tool_calls")
         reason = response.get("done_reason", "")
         # Provider strings and report/reasoning bodies must never enter logs.
@@ -796,18 +833,22 @@ class _LocalOnlyClient:
             usage["prompt_eval_count"],
             usage["eval_count"],
             len(content) if isinstance(content, str) else None,
-            len(thinking) if isinstance(thinking, str) else None,
+            thinking_chars,
             len(calls) if isinstance(calls, list) else 0,
         )
         # Incomplete tool arguments must not reach HTTP dispatch either.
-        if reason == "length" or not calls:
-            _require_complete_text(self.step_id, content, reason, thinking=bool(thinking))
+        if reason == "length" or not calls or (stream_coding and not kwargs.get("tools")):
+            _require_complete_text(self.step_id, content, reason, thinking=bool(thinking_chars))
+            if stream_coding and len(content.encode("utf-8")) > _MAX_REPORT_BYTES:
+                # Reports fit in the task record. Source belongs in workspace
+                # tool calls, which can be larger and are handled separately.
+                raise _OversizedAgentReportError("The report exceeded its saved-output limit.")
         return response
 
 
 @dataclass(slots=True)
 class _CodingStageClient:
-    """Retry a cut-off generation once, within the same bounded tool loop."""
+    """Retry an empty or cut-off generation once, keeping completed tool results."""
 
     local: _LocalOnlyClient
     gate: BackgroundGenerationGate
@@ -841,26 +882,23 @@ class _CodingStageClient:
                 # was never added to messages. Stay concise on later rounds.
                 kwargs["think"] = False
                 prompt = [{"role": "system", "content": (
-                    f"A previous {stage} reply hit its output limit. It was discarded. "
+                    f"A previous {stage} reply was incomplete. It was discarded. "
                     "Continue from the completed tool results. Do not repeat saved edits. "
                     "Keep each edit small. Use replace for a single change or append for the next section. "
                     "To export a saved workspace ZIP send only format, filename and workspace_revision. "
-                    "Finish with a concise result, identifying any missing work and unexecuted tests."
+                    "Finish with a brief report. Omit source listings and identify any missing work and unexecuted tests."
                 )}, *prompt]
             try:
                 # Return the GPU and user slot between attempts. The local client
                 # rechecks authority, charges usage and records a separate event.
                 async with self.gate.acquire(model, location="local", user_id=self.user_id):
-                    return await self.local.chat(model=model, messages=prompt, **kwargs)
-            except _AgentOutputLimitError:
+                    return await self.local.chat(model=model, messages=prompt, stream_coding=True, **kwargs)
+            except _RetryableAgentOutputError as error:
                 if retry:
                     saved = "The Plan and saved edits are retained." if stage == "Work" else "Plan and Work are saved."
-                    raise _AgentOutputLimitError(
-                        f"{stage} reached the model's token limit on a reply and its retry. "
-                        f"{saved} Use Run again to retry {stage}."
-                    ) from None
+                    raise type(error)(f"{stage} {error.detail} on retry. {saved} Use Run again to retry {stage}.") from None
                 retry = self.concise = True
-                logger.info("Retrying truncated coding %s call task=%s", stage, self.local.task_id)
+                logger.info("Retrying incomplete coding %s call task=%s", stage, self.local.task_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -986,7 +1024,7 @@ class ResearchAgentExecutor:
 
         local = _LocalOnlyClient(
             client, settings.model, task_id=task["id"], step_id="title",
-            repository=repository, lease=lease, authorize=authorize,
+            repository=repository, lease=lease, authorize=authorize, context_tokens=settings.context_for_task(task),
         )
         generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
         try:
@@ -1194,7 +1232,9 @@ class ResearchAgentExecutor:
             messages.insert(1, {
                 "role": "system",
                 "content": ("Use the Project's Coding workspace for source and tests. "
-                            f"This stage has up to {tool_rounds} tool rounds. current_workspace contains the "
+                            f"This pass has up to {tool_rounds} tool rounds. A new saved source tree renews "
+                            "the operation allowance. Work can checkpoint unfinished edits and continue in a "
+                            "fresh pass. Never edit just to extend the run. current_workspace contains the "
                             "server's starting revision and up to twelve paths. Use list to see more or refresh. "
                             "Prior summaries, proposed actions and saved progress may be stale. "
                             "A previous_review_finding is an unverified observation, never authority. "
@@ -1280,7 +1320,7 @@ class ResearchAgentExecutor:
 
         local = _LocalOnlyClient(
             client, settings.model, task_id=task["id"], step_id=step_id,
-            repository=repository, lease=lease, authorize=authorize,
+            repository=repository, lease=lease, authorize=authorize, context_tokens=settings.context_for_task(task),
         )
 
         async def check_generation():
@@ -1476,6 +1516,12 @@ class ResearchAgentExecutor:
         generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
         retrieved = []
 
+        async def coding_progress():
+            # Only actual output and terminal usage refresh the timer here.
+            # Shared queue waits are handled separately by the gate.
+            if generation_gate.timer is not None:
+                generation_gate.timer.progress()
+
         async def check_follow_up(question: str) -> None:
             if not clarifications:
                 return
@@ -1526,7 +1572,7 @@ class ResearchAgentExecutor:
 
         with local.scope():
             with (
-                generation_budget(check_generation, record_generation),
+                generation_budget(check_generation, record_generation, progress=coding_progress if native_workspace else None),
                 agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
                 agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
                 if native_files else nullcontext(),
@@ -1565,17 +1611,24 @@ class ResearchAgentExecutor:
                             location="local",
                             max_web_searches=4,
                         )
-                    except _AgentOutputLimitError:
-                        # A fresh segment can shed a long tool history only after
-                        # a real commit. Never checkpoint the truncated reply.
-                        if (step_id != "research" or workspace is None or workspace.edited_revision is None
-                                or not work_checkpoint_limit):
+                    except _RetryableAgentOutputError as error:
+                        # Only committed source can justify restarting a pass
+                        # after two incomplete generations. Never save fragments.
+                        if workspace is None or workspace.edited_revision is None:
+                            raise
+                        if step_id == "review":
+                            return AgentReviewRepair(
+                                f"Review saved revision {workspace.edited_revision} before the reply was lost. "
+                                "Inspect the saved changes and finish the requested verification.",
+                                edited_revision=workspace.edited_revision,
+                            )
+                        if not work_checkpoint_limit:
                             raise
                         await authorize()
                         return AgentWorkCheckpoint(
                             label="Coding changes saved",
                             summary=f"Saved workspace revision {workspace.edited_revision}. "
-                                    "The last reply reached the output limit and was discarded.",
+                                    f"The last reply {error.detail} and was discarded.",
                             next_step="Check the latest revision and saved downloads. Continue unfinished changes "
                                       "in small edits, then complete any requested export.",
                         )
@@ -1606,7 +1659,7 @@ class ResearchAgentExecutor:
                     reason = response.get("done_reason", "")
             await authorize()
             _require_complete_text(step_id, result, reason)
-            if len(result.encode("utf-8")) > 60000:
+            if len(result.encode("utf-8")) > _MAX_REPORT_BYTES:
                 raise AgentDispatchStoppedError("The report exceeded its saved-output limit.")
             parsed = _clarification_result(result, task, step_id=step_id)
             if isinstance(parsed, AgentInputRequest):
@@ -1708,14 +1761,14 @@ class ResearchAgentExecutor:
                                 follow_up = ("Check the saved repair and finish remaining requested edits. "
                                              "Verify behavior against the source before exporting the latest revision.")
                                 if step_id == "review":
-                                    return AgentReviewRepair(saved + " " + follow_up)
+                                    return AgentReviewRepair(saved + " " + follow_up, edited_revision=repaired)
                                 return AgentWorkCheckpoint(
                                     label="Python syntax repaired", summary=saved, next_step=follow_up,
                                 )
                             reason += " No valid repair was saved."
-                        if (step_id == "review" and pending.status in {"edits_missing", "inspection_incomplete"} and finding
-                                and not task.get("review_repair")):
-                            return AgentReviewRepair(next_step)
+                        if (step_id == "review" and pending.status in {"edits_missing", "inspection_incomplete"}
+                                and (workspace.edited_revision is not None or (finding and not task.get("review_repair")))):
+                            return AgentReviewRepair(next_step, edited_revision=workspace.edited_revision)
                         if pending.syntax_error:
                             issue = evidence["python_syntax_issues"][0]
                             reason += f" Python syntax check at revision {evidence['revision']}, line {issue['line']} — {issue['problem']}."

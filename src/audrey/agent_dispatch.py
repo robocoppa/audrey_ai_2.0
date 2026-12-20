@@ -85,9 +85,10 @@ class AgentWorkCheckpoint:
 
 @dataclass(frozen=True, slots=True)
 class AgentReviewRepair:
-    """A coding Review may take one fresh pass on a concrete unresolved item."""
+    """Continue after a saved edit or give a read-only finding one fresh pass."""
 
     finding: str
+    edited_revision: int | None = None
 
 
 @dataclass

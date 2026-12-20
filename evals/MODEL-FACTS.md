@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 18, 2026 · Measurements collected July–December 2026
+Updated December 20, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -19,8 +19,10 @@ conclusion. It is a small practical study, not a general leaderboard.
   median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
   unsupported conclusions in its synthesis that the automated checks missed.
 
-- **Muse Glimmer had the strongest repeated local answer results**, but was
-  slower than the alternatives with comparable warm timings.
+- **Muse Glimmer 1.5** replaces the original Glimmer as the first worker
+  on Audrey Local's general and reasoning panels, including code review.
+  It handled conflicting evidence well and passed both Python tasks with
+  default thinking. Qwen 4 still synthesizes the answers and runs Agents.
 
 - **Qwen 3.8 combined good executable-code results with reliable tool selection
   in a narrow test.** It still made arithmetic, attribution, and source-handling
@@ -108,6 +110,59 @@ code. Manual inspection found both false failures and incorrect answers that
 passed. Timing comparisons apply to the measured workload and setup.
 
 ## 1. Local answers: strengths and weaknesses
+
+### Muse Glimmer 1.5 compared with local models, December 20
+
+**The local general and reasoning panels use 1.5 with default thinking.**
+With default thinking, `muse-glimmer-1.5:latest` gave the strongest synthesis
+of two conflicting measurements. It preserved the test conditions and proposed
+a matched retest. With thinking off it prematurely favored staging. Both
+settings extracted the requested latency and declined to invent a missing
+percentile. Both invented résumé details in a sample email.
+
+| Local model | Thinking | Median time | Finished replies | Decimal correct | Python checks |
+|---|---|---:|---:|---:|---:|
+| Muse Glimmer 1.5 | Default | 13.40s | 10/12 | 3/3 | 10/10 |
+| Muse Glimmer 1.5 | Off | 2.09s | 12/12 | 3/3 | 8/10 |
+| Original Muse Glimmer | Default | 14.77s | 11/12 | 2/3 | 6/10 |
+| Qwen 4 | Default | 5.94s | 11/12 | 3/3 | 6/10 |
+| Qwen 3.8 | Default | 5.94s | 11/12 | 3/3 | 10/10 |
+| Nemotron 3.5 Lightning | Off | 0.63s | 12/12 | 3/3 | 8/10 |
+
+Tower ran ten distinct prompts plus two extra decimal comparisons per
+setting via native Ollama. The median includes cutoffs and excludes priming
+and repeats. The first pass allowed 3,584 output tokens per reply. Only the two
+Muse 1.5 rows compare thinking settings on the same model. Nemotron used
+Audrey's current coding setting. These measurements used individual models
+before the routing change. The combined panel still needs live verification.
+
+All five cutoffs finished on fresh draws with a 16,384-token context and
+12,288-token output allowance. Default 1.5 chose both correct options on
+the queueing problem and filled all six rows. Its prose misstated the margin
+over the limit. A 300s wait exceeds a 30s limit by 270s. With thinking off,
+1.5 solved the same problem on the first pass. Nemotron finished fastest
+on that problem but chose both options incorrectly.
+
+The ten Python checks exercised **two generated functions** in isolated
+CPython WebAssembly guests. All six sets passed the basic examples. Original
+Muse and Qwen 4 skipped tabs and newlines where only spaces were allowed.
+Only default 1.5 and Qwen 3.8 handled both cancellation and exceptions
+returned as ordinary data. This supports trying 1.5 for code review. A
+multi-file Agent run would be a separate test.
+
+All five followed a retired stock ID through three simulated tool calls and
+returned the correct quantity. On one image, both Muse versions and Qwen 3.8
+gave the four expected answers. Qwen 4 added an extra cell, leaving its
+result unscored. Nemotron lacked image support. These probes used thinking
+off and temperature zero.
+
+The anonymous review found that every setting rejected a fictional sequel
+but added questionable details. Default 1.5 described the large Transformer's
+training as hours on TPUs. The [original paper](https://arxiv.org/abs/1706.03762)
+reports 3.5 days on eight GPUs. On retry, 1.5 still mislabeled prior
+results in [Table 2](https://arxiv.org/pdf/1706.03762#page=8). Check specific
+claims against primary sources.
+[Saved answers, digests, timings, tests and review](results/2026-12-20-muse-glimmer-1.5-local.json)
 
 ### Repeated comparison
 
@@ -1208,6 +1263,11 @@ scored. Laguna XS earned 10 for two basic Python tasks. Cloud and Deep
 earned three 10s on two short tasks each. Those results tell us little
 about larger software projects.
 
+Muse Glimmer 1.5 uses the December 20 comparison and carries an asterisk.
+The two code answers passed five checks each. The writing and reasoning
+scores include the original email with invented details and the incomplete
+queueing answer. Larger-budget retries are reported separately.
+
 In the [December 6 replies](results/2026-12-06-165624-qwen4-performance-onbox-answers.md),
 Qwen 4's third rewrite explains energy storage in cells with a battery
 analogy. The first two leave storage implicit. Hy4 recommended controlled
@@ -1311,7 +1371,8 @@ covers its intended use according to Ollama.
 | `llava:34b` | Image descriptions | Image-description fallback in Audrey workflows. Limited standalone measurements. |
 | `medgemma:27b` | Medical text and images | Local specialist for medical text and images. Limited Audrey measurements. |
 | `minimax-m3.1-flash:cloud` | Quick Python answers | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
-| `muse-glimmer:latest` | General and document questions | Highest combined score on general and document questions in local tests. Slower replies. |
+| `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Passed both Python tasks. Verify factual details. |
+| `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
 | `nemotron-3-super:cloud` | Multi-step reasoning | Got the seat and cost decisions right. Missed a requested regression test. |
 | `nemotron-3.5-lightning:latest` | Quick answers on short texts | Fast on short passages with thinking off. Verify numbers and missing facts. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
@@ -1353,8 +1414,8 @@ This revision includes the October 15 router and embedding comparisons,
 retrospective source-label repairs, October 16 personal-retrieval diagnostics,
 the October 17 matched document-layout comparison, the October 22 supplied-
 source worksheet check, the November 27 cloud bake-off and router comparison,
-the December 6 Qwen 4 benchmark, the December 16 cloud benchmark and the
-December 17 picker evaluations.
+the December 6 Qwen 4 benchmark, the December 16 cloud benchmark, the
+December 17 picker evaluations and the December 20 Muse Glimmer 1.5 comparison.
 The 48-chunk history
 comparison covers one positive exchange and no negative-query gate; its report
 contains no source conversation text or user identities. The document follow-up

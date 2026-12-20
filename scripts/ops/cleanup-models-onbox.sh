@@ -5,6 +5,7 @@ IFS=$'\n\t'
 
 # Explicit tags only. An unconfigured model may belong to another Ollama client.
 retired=(
+    muse-glimmer:latest
     glm-5.2:cloud glm-5.3:cloud glm-5.3-flash:cloud
     kimi-k2.6:cloud kimi-k2.7-code:cloud kimi-k3:cloud
     deepseek-v4-pro:cloud deepseek-v4-pro:0813 deepseek-v4-pro:0813-cloud
@@ -14,6 +15,7 @@ retired=(
     qwen3-embedding:0.6b qwen3-embedding:8b embeddinggemma-2:latest
 )
 keep=(
+    muse-glimmer-1.5:latest
     glm-5.4:cloud kimi-k3.1-pro:cloud deepseek-v4.1-flash:1214-cloud
     qwen3.8:latest qwen4:latest qwen3.5:4b qwen3-vl:32b
     qwen3-embedding:4b nomic-embed-text:latest

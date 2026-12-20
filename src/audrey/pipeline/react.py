@@ -124,9 +124,9 @@ def _context_census(messages: list[dict[str, Any]]) -> str:
     settles in one run, and no amount of answer-reading ever could.
 
     Reports live tool results, compaction stubs, and the total character count
-    of the whole conversation — the last because nothing in this repo sets
-    `num_ctx`, so Ollama's default applies and over-long contexts are
-    truncated from the FRONT, silently taking the system prompt with them.
+    of the whole conversation. Callers that omit `num_ctx` rely on Ollama's
+    default, so over-long contexts can lose the system prompt. Coding Agents
+    set their context and compact tool history before dispatch.
     """
     live: list[str] = []
     stubbed = 0

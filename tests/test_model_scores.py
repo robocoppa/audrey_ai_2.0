@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from statistics import median
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -114,11 +115,40 @@ def test_shipped_registry_is_valid_and_contains_real_evidence_for_all_three_colu
         assert card.primary_benchmark == validated.primary_benchmark
         if card.digest:
             assert key.startswith("direct/")
-            source = next(row.source for row in validated.observations if "onbox-answers" in row.source)
-            assert card.digest in (EVALS / "results" / source).read_text()
+            sources = {EVALS / "results" / row.source for row in validated.observations}
+            assert any(source.is_file() and card.digest in source.read_text() for source in sources)
     for key in ("auto", "fast", "deep", "direct/kimi-k3.1-pro:cloud", "direct/qwen4:latest",
                 "direct/glm-5.4:cloud", "direct/deepseek-v4.1-flash:1214-cloud", "direct/ergo:cloud"):
         assert {"reasoning", "writing", "coding"} <= _registry()[key].scores.keys()
+
+
+def test_muse_15_uses_its_own_default_thinking_results_and_distinct_prompt_mix():
+    tag = "muse-glimmer-1.5:latest"
+    name = "2026-12-20-muse-glimmer-1.5-local.json"
+    report = json.loads((EVALS / "results" / name).read_text())
+    model, = [row for row in report["models"] if row["tag"] == tag]
+    arm, = [row for row in model["text"] if row["think"] == "default"]
+    card = _registry()[f"direct/{tag}"]
+    assert card.digest == model["digest"] != _registry()["direct/muse-glimmer:latest"].digest
+    assert card.primary_benchmark == "other"
+    assert card.speed.total_seconds == round(arm["turn_median_s"], 2)
+    assert card.speed.first_text_seconds == round(median(r["first_text_s"] for r in arm["replies"][:10]), 2)
+    entry = json.loads((EVALS / "model-scorecards.json").read_text())[f"direct/{tag}"]
+    reviewed = report["review"]["cases_by_tag_and_thinking"][f"{tag}/default"]
+    for row in entry["observations"]:
+        assert row["source"] == name
+        case = row["case"]
+        if case in reviewed:
+            expected = [sum(reviewed[case]["criteria"]), 6]
+        elif case in model["skills"]:
+            checks = model["skills"][case]["checks"]
+            expected = [sum(checks.values()), len(checks)]
+        elif case == "reasoning-decimal-compare":
+            expected = [arm["decimal_correct_of_3"], 3]
+        else:
+            assert set(case.split(", ")) == {r["case"] for r in arm["replies"] if "code" in r}
+            expected = [arm["unit_passes_of_10"], 10]
+        assert all(points == expected for points in row["points"].values())
 
 
 def test_flash_replies_cover_the_same_eight_prompts_as_glm_54():

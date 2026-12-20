@@ -272,8 +272,8 @@ class AgentsRepository:
         for step in record["steps"]:
             step["label"] = labels.get(step["id"], step["label"])
         record["limits"] = json.loads(record.pop("limits_json"))
-        # Only an explicit coding rerun writes this private marker. Older
-        # tasks and first runs charge every operation since creation.
+        # Coding tasks keep lifetime charges. A new source tree or an explicit
+        # rerun can start a fresh window without discarding operation receipts.
         record["operation_base"] = record["limits"].pop("operation_base", 0)
         _integer(record["operation_base"], 0, record["operations"] if record["coding_workspace"] else 0)
         record["input_requests"], record["input_request_count"] = self._input_history(record["task_id"])
@@ -676,6 +676,23 @@ class AgentsRepository:
         self._save(live)
         return {**saved, "current": True}
 
+    def _new_workspace_content(self, record: dict, revision: int) -> bool:
+        """Compare the just-written head against this Project's retained trees."""
+        # apply_locked serializes a sorted file map. A revert to a recent tree
+        # or deleting every file must not fund an endless edit/revert loop.
+        head = self._conn.execute(
+            "SELECT w.revision, w.files_json!='{}' AND NOT EXISTS ("
+            "SELECT 1 FROM app_coding_workspace_revisions prev "
+            "WHERE prev.project_id=w.project_id AND prev.user_id=w.user_id "
+            "AND prev.revision<w.revision AND prev.files_json=w.files_json) AS new_content "
+            "FROM app_coding_workspace_revisions w WHERE w.project_id=? AND w.user_id=? "
+            "ORDER BY w.revision DESC LIMIT 1",
+            (record["project_context"]["project_id"], record["user_id"]),
+        ).fetchone()
+        if head is None or head["revision"] != revision:
+            raise AgentTaskConflictError("The coding workspace changed before the edit was recorded.")
+        return bool(head["new_content"])
+
     def record_workspace_edit(self, record: dict, revision: int) -> None:
         """Retire older snapshots in the same transaction as the edit.
 
@@ -684,13 +701,23 @@ class AgentsRepository:
         """
         if not self._conn.in_transaction or not record["coding_workspace"]:
             raise RuntimeError("Workspace changes require a coding task transaction.")
-        # A committed change in Work renews its checkpoint allowance without
-        # erasing the history or renewing operation, time or question limits.
         work = next(step for step in record["steps"] if step["id"] == "research")
-        advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
-        if advanced:
-            work.update(coding_checkpoint_count=0, coding_edit_revision=revision)
         review = _review_step(record["steps"])
+        advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
+        renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
+        if renew:
+            # A model/tool reservation is charged before dispatch. Start the
+            # next window at that charge, atomically with the workspace write.
+            # Time, retries, questions and the full operation history survive.
+            record["operation_base"] = record["operations"]
+            self._conn.execute(
+                "UPDATE app_agent_tasks SET limits_json=json_set(limits_json,'$.operation_base',operations) "
+                "WHERE task_id=?", (record["task_id"],),
+            )
+        if advanced:
+            work["coding_edit_revision"] = revision
+            if renew:
+                work["coding_checkpoint_count"] = 0
         last_id = review.get("pending_zip", {}).get("file_id")
         archives = {item["file_id"] for item in record["outputs"] if item["filename"].lower().endswith(".zip")}
         for step in record["steps"]:
@@ -703,7 +730,7 @@ class AgentsRepository:
                 step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
         if last_id:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
-        if last_id or advanced:
+        if last_id or advanced or renew:
             self._save(record)
 
     @staticmethod
@@ -1136,16 +1163,19 @@ class AgentsRepository:
                 if record["coding_workspace"]:
                     message += " Use Run again to continue from the last saved step."
                 raise AgentTaskLimitError(message)
+            # A long build can retain many receipts. Check for a single recent
+            # reservation before inserting instead of counting all prior calls.
+            first = self._conn.execute(
+                "SELECT 1 FROM app_agent_operations WHERE task_id=? AND fence=? AND step_id=? "
+                "ORDER BY rowid DESC LIMIT 1", (task_id, fence, step_id),
+            ).fetchone() is None
             operation_id = str(uuid.uuid4())
             self._conn.execute(
                 "INSERT INTO app_agent_operations "
                 "(operation_id,task_id,fence,step_id,status,created_at) VALUES (?,?,?,?,'reserved',?)",
                 (operation_id, task_id, fence, step_id, _stamp(self._clock())),
             )
-            if self._conn.execute(
-                "SELECT COUNT(*) FROM app_agent_operations WHERE task_id=? AND fence=? AND step_id=?",
-                (task_id, fence, step_id),
-            ).fetchone()[0] == 1:
+            if first:
                 self._start_event(record, stage=step_id, kind="stage")
             record["operations"] += 1
             self._save(record)

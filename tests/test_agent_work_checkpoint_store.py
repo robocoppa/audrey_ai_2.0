@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from test_agent_store import _create, _lease, _step
@@ -183,6 +184,92 @@ async def test_coding_edits_renew_allowance_and_roll_visible_history_without_dup
     fresh = await agents.claim()
     assert fresh["steps"][0] == task["steps"][0]
     assert not {"work_checkpoints", "coding_checkpoint_count", "coding_edit_revision"} & fresh["steps"][1].keys()
+
+
+@pytest.mark.parametrize("stage,window", [("research", 2), ("review", 3)])
+async def test_fresh_source_renews_coding_operations_in_place_and_across_reopen(state, stage, window):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    app = SimpleNamespace(state=SimpleNamespace(application_store=state.store, cfg=SimpleNamespace(raw={})))
+    agents = state.store.agents
+    task, operation = await _work(state, project_id=project.project_id, coding_workspace=True,
+                                  limits={"max_operations": window})
+    lease = _lease(task)
+    if stage == "review":
+        task = await agents.checkpoint(**lease, step_id="research", result="Work saved.")
+        operation = await agents.reserve_operation(**lease, step_id=stage)
+
+    # Each edit uses the final reservation in its window. Retain a single
+    # claim, all operation charges, and one stage event across the build.
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        for revision in range(1, 5):
+            if revision > 1:
+                for _ in range(window):
+                    operation = await agents.reserve_operation(**lease, step_id=stage)
+            saved = await edit({"action": "apply", "expected_revision": revision - 1,
+                                "changes": [{"path": "module.py", "content": f"VERSION = {revision}"}]})
+            assert saved["revision"] == revision
+            if stage == "research":
+                task = await _commit(state, task, operation, max_checkpoints=1)
+                assert await _commit(state, task, operation, max_checkpoints=1) == task
+    assert state.store._conn.execute(
+        "SELECT COUNT(*) FROM app_agent_events WHERE stage=? AND kind='stage'", (stage,),
+    ).fetchone()[0] == 1
+
+    reopened = ApplicationStore(state.store.path)
+    reopened.agents._clock = state.clock
+    try:
+        for _ in range(window):
+            await reopened.agents.reserve_operation(**lease, step_id=stage)
+        with pytest.raises(AgentTaskError, match="operation allowance exhausted"):
+            await reopened.agents.reserve_operation(**lease, step_id=stage)
+        after = await reopened.agents.heartbeat(**lease)
+        assert after["operations"] == 5 * window
+        assert after["attempts"] == 1
+        assert after["steps"][1] == task["steps"][1]
+        assert "operation_base" not in after["limits"]
+    finally:
+        reopened.close()
+
+
+async def test_repeated_and_empty_trees_do_not_refill_coding_operations_or_checkpoints(state):
+    app, task, _ = await _coding_task(state, "original")
+    agents = state.store.agents
+    lease = _lease(task)
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        revision = 1
+        for index, content in enumerate(("changed", "changed", "original", None, "changed")):
+            operation = await agents.reserve_operation(**lease, step_id="research")
+            saved = await edit({"action": "apply", "expected_revision": revision,
+                                "changes": [{"path": "pkg/data.py", "content": content}]})
+            revision = saved["revision"]
+            if index == 0:
+                task = await _commit(state, task, operation, max_checkpoints=1)
+            else:
+                with pytest.raises(AgentTaskError, match="checkpoint allowance"):
+                    await _commit(state, task, operation, max_checkpoints=1)
+            row = state.store._conn.execute("SELECT limits_json FROM app_agent_tasks").fetchone()
+            assert json.loads(row[0])["operation_base"] == task["operations"]
+    assert revision == 5
+    assert len((await _get(state, task))["steps"][1]["work_checkpoints"]) == 1
+
+
+async def test_coding_operation_renewal_rolls_back_with_a_failed_source_commit(state):
+    app, task, owner = await _coding_task(state, "original")
+    with state.store._lock, state.store._conn:
+        state.store._conn.execute(
+            "CREATE TRIGGER reject_edit BEFORE UPDATE OF steps_json ON app_agent_tasks "
+            "BEGIN SELECT RAISE(ABORT,'simulated task save failure'); END"
+        )
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        with pytest.raises(sqlite3.IntegrityError):
+            await edit({"action": "append", "expected_revision": 1, "path": "pkg/data.py", "new_text": "!"})
+    with state.store._lock:
+        assert state.store.coding_workspaces.snapshot_locked(**owner)["revision"] == 1
+        row = state.store._conn.execute("SELECT limits_json FROM app_agent_tasks").fetchone()
+        assert "operation_base" not in json.loads(row[0])
 
 
 async def test_unfinished_coding_renews_legacy_checkpoint_limit_only_on_explicit_rerun(state):

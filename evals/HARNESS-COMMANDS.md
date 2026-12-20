@@ -76,7 +76,7 @@ notice and attaches the comparison and answers on completion. The run's
 JSON and raw replies. `docker logs --follow audrey-eval` shows collection progress.
 
 The default runs the same eight saved coding, reasoning, grounding and writing
-cases three times on Qwen 4, Qwen 3.8, Muse Glimmer, Kimi K3.1 Pro,
+cases three times on Qwen 4, Qwen 3.8, Muse Glimmer 1.5, Kimi K3.1 Pro,
 DeepSeek V4.1 Flash 1214, GLM 5.4, MiniMax M3.1 Flash and Hy4. It records one separate priming request per
 model. The report shows first visible text, wall time, native token rates when
 reported, and automated quality checks. Provider thinking defaults and network
