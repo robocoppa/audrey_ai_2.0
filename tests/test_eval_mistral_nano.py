@@ -1,0 +1,184 @@
+"""Exercise the general local preset against a synthetic Ollama transport only."""
+import importlib
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+
+MODELS = ("mistral-5-nano:latest", "qwen4:latest", "qwen3.8:latest", "muse-glimmer-1.5:latest")
+
+
+@pytest.fixture
+def suite(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "evals"))
+    harness = importlib.import_module("eval_cloud_models")
+    capture = tmp_path / "capture.jsonl"
+    outputs = {name: tmp_path / name for name in ("compare", "answers", "results")}
+    client = httpx.Client
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["eval_cloud_models.py", *map(str, args)])
+        return harness.main()
+
+    def collect(*args, chat=None, rows=None, metadata=None):
+        def service(request):
+            assert "authorization" not in request.headers
+            if request.url.path == "/api/tags":
+                installed = rows() if callable(rows) else rows
+                return httpx.Response(200, json={"models": installed if installed is not None else [
+                    {"name": model, "digest": str(i) * 64} for i, model in enumerate(MODELS)
+                ]})
+            body = json.loads(request.content)
+            if request.url.path == "/api/show":
+                assert body["model"] in MODELS
+                return httpx.Response(200, json={
+                    "details": {"format": "gguf"},
+                    "model_info": {"general.architecture": "fixture", "general.parameter_count": 100},
+                    **(metadata or {}),
+                })
+            assert request.url.path == "/api/chat" and chat is not None
+            assert "options" not in body and "think" not in body
+            return chat(body)
+
+        monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(service), **kw))
+        return run("collect", "--capture", capture, "--preset", "mistral5-nano", *args)
+
+    def score(status):
+        monkeypatch.setattr(httpx, "Client", lambda **kw: pytest.fail("offline scorer tried to connect"))
+        assert run("score", "--capture", capture, "--compare", outputs["compare"],
+                   "--answers", outputs["answers"], "--results", outputs["results"]) == status
+        return (outputs["compare"].read_text(), outputs["answers"].read_text(),
+                json.loads(outputs["results"].read_text()))
+
+    return collect, score, capture
+
+
+def _reply(content="", calls=None, reason="stop"):
+    message = {"role": "assistant", "thinking": "hidden scratch", "content": content}
+    if calls:
+        message["tool_calls"] = calls
+    return httpx.Response(200, json={"message": message, "done": True, "done_reason": reason})
+
+
+def test_default_preflight_lists_local_models_and_counts_multi_turn_cases(suite, capsys):
+    collect, _, capture = suite
+    assert collect("--check") == 0
+    output = capsys.readouterr().out
+    assert all(tag in output for tag in MODELS)
+    assert "224 planned cases · up to 252 calls including 4 warm-ups" in output
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize(("tag", "row", "metadata"), [
+    ("alias:cloud", {}, {}),
+    (MODELS[0], {"remote_model": "elsewhere"}, {}),
+    (MODELS[0], {}, {"remote_host": "elsewhere"}),
+    (MODELS[0], {}, {"model_info": {"general.architecture": "fake"}}),
+    (MODELS[0], {}, {"details": {"format": "remote"}}),
+    (MODELS[0], {"digest": ""}, {}),
+])
+def test_refuses_unverified_models_before_generation(suite, tag, row, metadata):
+    collect, _, capture = suite
+    rows = [{"name": tag, "digest": "a" * 64, **row}]
+    assert collect("--models", tag, rows=rows, metadata=metadata) == 2
+    assert not capture.exists()
+
+
+def test_changed_local_digest_stops_before_priming(suite, capsys):
+    collect, _, capture = suite
+    digests = iter(["a" * 64, "b" * 64])
+
+    def inventory():
+        return [{"name": MODELS[0], "digest": next(digests)}]
+
+    assert collect("--models", MODELS[0], rows=inventory) == 2
+    assert "local tag changed since preflight" in capsys.readouterr().err
+    assert len(capture.read_text().splitlines()) == 1
+
+
+def test_full_capture_has_matched_repeats_and_blind_review(suite):
+    collect, score, capture = suite
+
+    def chat(body):
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "model does not support tools"})
+        assert body["stream"] is True
+        return _reply("A sample response for the quality review.")
+
+    assert collect("--models", ",".join(MODELS[:2]), chat=chat) == 0
+    manifest = json.loads(capture.read_text().splitlines()[0])
+    assert len(manifest["cases"]) == 56 and len(manifest["quality_rubrics"]) == 12
+    assert len({case["category"] for case in manifest["cases"]}) == 9
+    assert "hidden scratch" not in capture.read_text()
+    report, answers, records = score(1)
+    assert len(records) == 112
+    assert "| Tool use | Unsupported | Unsupported |" in report
+    assert "| Writing |" in report and "| Scientific explanation |" in report
+    assert "Single-request performance" in report
+    assert all(f"| `{tag}` | Local | " in report for tag in MODELS[:2])
+    assert report.count("/54 | 54 | 0 |") == 2
+    review = report.split("# Blind answer review")[1]
+    assert review.count("### Response A") == review.count("### Response B") == 24
+    assert "writing-cold-email#2" in review
+    assert all(model not in review for model in MODELS)
+    assert "Blind review answer key" in answers and "Blind review answer key" not in report
+
+
+@pytest.mark.parametrize("wrong_order", [False, True])
+def test_recall_checks_all_three_positions_in_order(suite, wrong_order):
+    collect, score, _ = suite
+
+    def chat(body):
+        lines = body["messages"][0]["content"].splitlines()
+        if len(lines) == 1:
+            return _reply("ready")
+        assert len(lines) == 276
+        seals = [lines[index-1].split()[-1] for index in (3, 139, 273)]
+        return _reply(" ".join(reversed(seals) if wrong_order else seals))
+
+    assert collect("--models", MODELS[0], "--only", "context", "--repeat", 1, chat=chat) == 0
+    report, _, (record,) = score(int(wrong_order))
+    assert record["checks"]["ordered_codes"] is not wrong_order
+    assert "Context recall" in report and "Blind answer review" not in report
+
+
+@pytest.mark.parametrize("outcome", ["complete", "invented", "wrong_argument", "cutoff", "extra_call"])
+def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome):
+    collect, score, capture = suite
+    steps = [
+        ("find_part", {"name": "moon clamp"}, {"part_id": "MC-482"}),
+        ("read_stock", {"part_id": "MC-482"}, {"error": "retired", "replacement_id": "MC-914"}),
+        ("read_stock", {"part_id": "MC-914"}, {"available": 7, "reserved": 4}),
+    ]
+    turns = []
+
+    def chat(body):
+        if "tools" not in body:
+            return _reply("ready")
+        assert body["stream"] is False and "hidden scratch" not in str(body)
+        assert {tool["function"]["name"] for tool in body["tools"]} == {"find_part", "read_stock"}
+        index = len(turns)
+        turns.append(body)
+        messages = body["messages"]
+        assert len(messages) == 1 + 2 * index
+        if index:
+            name, _, result = steps[index-1]
+            assert messages[-1]["tool_name"] == name and json.loads(messages[-1]["content"]) == result
+        if outcome == "invented":
+            return _reply("MC-914 7")
+        if index == 3:
+            extra = [{"function": {"name": "unknown"}}] if outcome == "extra_call" else []
+            return _reply("MC-914 7", extra, "length" if outcome == "cutoff" else "stop")
+        name, args, _ = steps[index]
+        if outcome == "wrong_argument" and index == 1:
+            args = {"part_id": "other"}
+        return _reply(calls=[{"function": {"name": name, "arguments": args}}])
+
+    assert collect("--models", MODELS[0], "--only", "tools", "--repeat", 1, chat=chat) == 0
+    assert len(turns) == {"invented": 1, "wrong_argument": 2}.get(outcome, 4)
+    assert "hidden scratch" not in capture.read_text()
+    report, _, (record,) = score(0 if outcome == "complete" else 1)
+    assert record["ok"] is (outcome == "complete")
+    assert "Simulated inventory lookup" in report and "Single-request performance" not in report

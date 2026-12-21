@@ -24,6 +24,8 @@
 #   nohup evals/eval-onbox.sh --cloud-bakeoff > testing-out/cloud-bakeoff.log 2>&1 &
 #   evals/eval-onbox.sh --qwen4-performance --check
 #   evals/eval-onbox.sh --qwen4-performance               # self-detaching
+#   evals/eval-onbox.sh --mistral5-nano --check
+#   evals/eval-onbox.sh --mistral5-nano                   # self-detaching
 #   evals/eval-onbox.sh --cloud-refresh-performance --check
 #   evals/eval-onbox.sh --cloud-refresh-performance       # self-detaching
 #   evals/eval-onbox.sh --cloud-refresh-quality --check
@@ -81,7 +83,7 @@ DIRECT_FOREGROUND=0
 DETACHED_PRESET=""
 DIRECT_ARGS=()
 case "${1:-}" in
-  --cloud-bakeoff|--qwen4-performance|--cloud-refresh-performance|--cloud-refresh-quality)
+  --cloud-bakeoff|--qwen4-performance|--mistral5-nano|--cloud-refresh-performance|--cloud-refresh-quality)
     DIRECT_BAKEOFF=1
     MODEL="${1#--}"
     shift
@@ -213,6 +215,7 @@ if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     </dev/null >>"${launch_log}" 2>&1 &
   case "${DETACHED_PRESET}" in
     qwen4-performance) run_name="Qwen 4 benchmark" ;;
+    mistral5-nano) run_name="Mistral 5 Nano benchmark" ;;
     cloud-refresh-quality) run_name="Cloud model quality review" ;;
     *) run_name="Cloud model benchmark" ;;
   esac

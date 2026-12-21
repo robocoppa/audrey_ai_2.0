@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
-import hashlib
 import io
 import json
 import os
@@ -21,6 +20,7 @@ from types import SimpleNamespace
 import httpx
 import yaml
 from eval_research import REPO_ROOT, _connection_setup_error, load_dotenv
+from eval_skill_cases import STOCK_ANSWER, STOCK_PROMPT, STOCK_STEPS, STOCK_TOOLS, dock_seals
 from PIL import Image, ImageDraw
 
 from audrey.pipeline.vision import vision_capable_models
@@ -50,31 +50,13 @@ def _chat(client, model, messages, tools=None):
     return msg
 
 
-def _tool(name, arg, description):
-    return {"type": "function", "function": {
-        "name": name, "description": description,
-        "parameters": {"type": "object", "properties": {arg: {"type": "string"}},
-                       "required": [arg], "additionalProperties": False},
-    }}
-
-
 def _agentic(client, model):
-    tools = [_tool("find_part", "name", "Look up a part ID by its exact product name."),
-             _tool("read_stock", "part_id", "Read inventory by part ID.")]
-    messages = [{"role": "user", "content": (
-        "Find current stock for the product named 'moon clamp'. Call one tool at a time. "
-        "Follow any replacement ID when an ID is retired. Return only the current part ID "
-        "and available quantity separated by a space."
-    )}]
+    messages = [{"role": "user", "content": STOCK_PROMPT}]
     checks = dict.fromkeys(("lookup", "stock", "recovery", "answer"), False)
     # Only these precise transitions can receive a canned result. Model-supplied
     # names never resolve to functions or resources on this machine.
-    for check, name, args, reply in (
-        ("lookup", "find_part", {"name": "moon clamp"}, {"part_id": "MC-482"}),
-        ("stock", "read_stock", {"part_id": "MC-482"}, {"error": "retired", "replacement_id": "MC-914"}),
-        ("recovery", "read_stock", {"part_id": "MC-914"}, {"available": 7, "reserved": 4}),
-    ):
-        msg = _chat(client, model, messages, tools)
+    for check, name, args, reply in STOCK_STEPS:
+        msg = _chat(client, model, messages, STOCK_TOOLS)
         calls = msg.get("tool_calls") or []
         if len(calls) != 1:
             return checks
@@ -88,17 +70,9 @@ def _agentic(client, model):
             return checks
         checks[check] = True
         messages.extend([msg, {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(reply)}])
-    msg = _chat(client, model, messages, tools)
-    checks["answer"] = not msg.get("tool_calls") and msg["content"].strip() == "MC-914 7"
+    msg = _chat(client, model, messages, STOCK_TOOLS)
+    checks["answer"] = not msg.get("tool_calls") and msg["content"].strip() == STOCK_ANSWER
     return checks
-
-
-def _context():
-    # Approximately 4,000 cl100k tokens. Adjacent events use unrelated codes.
-    seals = {i: hashlib.sha256(f"dock-code-{i}".encode()).hexdigest()[:6].upper() for i in range(1, 276)}
-    log = "\n".join(f"Event {i:03d} | dock {i % 11:02d} | seal {seal}" for i, seal in seals.items())
-    prompt = log + "\nReturn only the seal codes of events 003, 139 and 273 in that order, separated by spaces."
-    return prompt, {f"event_{i}": seals[i] for i in (3, 139, 273)}
 
 
 def _vision():
@@ -143,7 +117,7 @@ def _vision_answers(text: str) -> list[str]:
 def _probe(client, model, skill):
     if skill == "agentic":
         return _agentic(client, model)
-    content, expected = _context() if skill == "context" else _vision()
+    content, expected = dock_seals() if skill == "context" else _vision()
     msg = _chat(client, model, [{"role": "user", "content": content}])
     # Do not mistake punctuation or a preamble for a failure to read an
     # image or log. Keep ambiguous replies out of the numeric score.

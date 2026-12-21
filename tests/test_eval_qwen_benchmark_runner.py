@@ -15,7 +15,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
 _QUALITY_PRESET = "cloud-refresh-quality"
-_DETACHED_PRESETS = ("qwen4-performance", "cloud-refresh-performance", _QUALITY_PRESET)
+_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
 import json
@@ -147,6 +147,8 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
     try:
         assert result.returncode == 0, result.stderr
         assert "Safe to close this session." in result.stdout
+        if preset == "mistral5-nano":
+            assert "Mistral 5 Nano benchmark running detached." in result.stdout
         launch_log = Path(next(
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")

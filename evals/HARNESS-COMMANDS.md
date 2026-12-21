@@ -55,6 +55,38 @@ cat testing-out/last-research-run.log                                    # launc
 
 **Output:** `testing-out/<stamp>-<LABEL>-onbox-answers.md` (+ `-results.json`).
 
+### Mistral 5 Nano general comparison on Tower
+
+From `/mnt/user/appdata/audrey_ai_2.0`, check installed tags and local weight
+metadata without generating replies. The existing eval image reads the live checkout.
+
+```bash
+evals/eval-onbox.sh --mistral5-nano --check
+```
+
+Expect `224 planned cases` across `mistral-5-nano:latest`, `qwen4:latest`,
+`qwen3.8:latest` and `muse-glimmer-1.5:latest`. Start the detached run with
+
+```bash
+evals/eval-onbox.sh --mistral5-nano
+```
+
+Each model gets one warm-up and two passes over the same 28 prompts with
+Ollama defaults. The 26 general prompts cover reasoning, writing, factual
+accuracy, science, synthesis, grounding and coding. A 275-entry log tests
+recall. A simulated inventory lookup tests tool selection and recovery from
+a retired ID. Only matching calls receive canned responses. Up to 252 model
+calls include the warm-ups and multi-turn lookup. The speed table measures
+single requests separately. Python assertions run during offline scoring.
+
+Telegram sends start and finish notices, the comparison and the named answers.
+Use **Blind answer review** in the comparison for 12 prompts per pass before
+opening the key in the answers. Automated checks cover only part of answer
+quality. The reports and raw capture stay under
+`testing-out/<stamp>-mistral5-nano/`. Use `--only` with a case-name substring,
+`--repeat` or `--models` with comma-separated local tags to narrow a run.
+Apply the same options to preflight.
+
 ### Qwen 4 performance benchmark on Tower
 
 From `/mnt/user/appdata/audrey_ai_2.0`, check the installed Ollama tags and the

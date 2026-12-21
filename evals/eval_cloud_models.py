@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 from statistics import median
 
+import eval_local_general as local
 import httpx
 from eval_cloud_quality import load_quality_rubrics, render_quality_review
 from eval_compare import build_table
@@ -53,10 +54,12 @@ QWEN4_MODELS = (
     "hy4:cloud",
 )
 PERFORMANCE_MODELS = {
+    local.PRESET: local.MODELS,
     QWEN4_PRESET: QWEN4_MODELS,
     CLOUD_REFRESH_PRESET: _CLOUD_REFRESH_MODELS,
 }
 _PERFORMANCE_TITLES = {
+    local.PRESET: "Mistral 5 Nano and local alternatives",
     QWEN4_PRESET: "Qwen 4",
     CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
 }
@@ -96,13 +99,16 @@ def _selected_models(override: str | None, *, preset: str) -> tuple[str, ...]:
     return tags
 
 
-def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS) -> dict[str, str]:
+def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, local_only: bool = False) -> dict[str, str]:
     response = client.get("/api/tags", timeout=10)
     response.raise_for_status()
-    tags = {entry["name"]: entry.get("digest") or "" for entry in response.json()["models"]}
+    rows = response.json()["models"]
+    tags = {entry["name"]: entry.get("digest") or "" for entry in rows}
     missing = [tag for tag in models if tag not in tags]
     if missing:
         raise ValueError(f"missing Ollama tags: {', '.join(missing)}")
+    if local_only:
+        local.verify_local(client, rows, models)
     return {tag: tags[tag] for tag in models}
 
 
@@ -155,7 +161,8 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
 def collect(args: argparse.Namespace) -> int:
     benchmark = args.preset in PERFORMANCE_MODELS
     quality = args.preset == CLOUD_QUALITY_PRESET
-    default_repeat = 3 if benchmark else 2 if quality else 1
+    general = args.preset == local.PRESET
+    default_repeat = 2 if quality or general else 3 if benchmark else 1
     repeat = args.repeat if args.repeat is not None else default_repeat
     if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--repeat must be positive and --timeout must be positive and finite")
@@ -164,7 +171,10 @@ def collect(args: argparse.Namespace) -> int:
     models = _selected_models(args.models, preset=args.preset)
     cases = json.loads(SUITE.read_text())
     quality_rubrics = {}
-    if quality:
+    if general:
+        cases = local.general_cases(cases)
+        quality_rubrics = load_quality_rubrics()
+    elif quality:
         quality_rubrics = load_quality_rubrics()
         cases = [case for case in cases if case["name"] in quality_rubrics]
         if len(cases) != len(quality_rubrics) or {case["name"] for case in cases} != quality_rubrics.keys():
@@ -178,21 +188,29 @@ def collect(args: argparse.Namespace) -> int:
         cases = [case for case in cases if filter_text in case["name"].lower()]
     if not cases:
         raise ValueError(f"no cases match --only {args.only!r}")
-    planned_requests = len(cases) * len(models) * repeat
+    # The inventory exercise takes three tool calls and one final reply.
+    turns = sum(local.TOOL_TURNS if case.get("category") == local.TOOLS else 1 for case in cases)
+    planned_requests = turns * len(models) * repeat
     if benchmark:
         planned_requests += len(models)
     if (benchmark or quality) and planned_requests > _MAX_BENCHMARK_REQUESTS:
         raise ValueError(f"benchmark exceeds {_MAX_BENCHMARK_REQUESTS} requests; narrow the cases, models or repeats")
-    if quality:
-        quality_rubrics = {case["name"]: quality_rubrics[case["name"]] for case in cases}
+    if quality or general:
+        quality_rubrics = {case["name"]: quality_rubrics[case["name"]] for case in cases
+                           if case["name"] in quality_rubrics}
     cases = _expand_repeats(cases, repeat)
     requests = _expand_sweep(cases, list(models))
     with httpx.Client(base_url=args.ollama_url, timeout=args.timeout, trust_env=False) as client:
-        tags = inventory(client, models)
+        tags = inventory(client, models, local_only=general)
         for tag, digest in tags.items():
             print(f">> {tag} ({digest or 'no digest reported'})")
-        warmups = f" · {len(models)} additional priming requests" if benchmark else ""
-        print(f">> inventory OK · {len(requests)} planned requests{warmups} · provider defaults", flush=True)
+        if general:
+            plan = (f"{len(requests)} planned cases · up to {planned_requests} calls "
+                    f"including {len(models)} warm-ups")
+        else:
+            warmups = f" · {len(models)} additional priming requests" if benchmark else ""
+            plan = f"{len(requests)} planned requests{warmups}"
+        print(f">> inventory OK · {plan} · provider defaults", flush=True)
         if args.check:
             return 0
         # Flush each response so an interrupted collection still leaves the raw evidence.
@@ -200,7 +218,7 @@ def collect(args: argparse.Namespace) -> int:
             manifest = {"cases": cases, "tags": tags}
             if benchmark:
                 manifest.update(preset=args.preset, warmups=True)
-            elif quality:
+            if quality or general:
                 manifest.update(preset=args.preset, quality_rubrics=quality_rubrics)
             out.write(json.dumps(manifest) + "\n")
             out.flush()
@@ -208,13 +226,18 @@ def collect(args: argparse.Namespace) -> int:
             for case in requests:
                 model = case["model"]
                 if benchmark and model != previous_model:
+                    if general and inventory(client, (model,), local_only=True)[model] != tags[model]:
+                        raise ValueError(f"local tag changed since preflight: {model}")
                     print(f"priming: {model}…", file=sys.stderr)
                     response = fetch(client, model, _WARMUP_PROMPT)
                     out.write(json.dumps({"model": model, "warmup": True, **response}) + "\n")
                     out.flush()
                 previous_model = model
                 print(f"running: {case['name']}…", file=sys.stderr)
-                response = fetch(client, model, case["prompt"])
+                if general and case["category"] == local.TOOLS:
+                    response = local.fetch_stock(client, model)
+                else:
+                    response = fetch(client, model, case["prompt"])
                 out.write(json.dumps({"name": case["name"], **response}) + "\n")
                 out.flush()
     return 0
@@ -385,6 +408,7 @@ def score(args: argparse.Namespace) -> int:
     cases = _expand_sweep(manifest["cases"], list(tags))
     preset = manifest.get("preset")
     quality = preset == CLOUD_QUALITY_PRESET
+    general = preset == local.PRESET
     performance_title = _PERFORMANCE_TITLES.get(preset)
     performance = performance_title is not None
     if performance and manifest.get("warmups") is not True:
@@ -395,6 +419,7 @@ def score(args: argparse.Namespace) -> int:
         timing = StreamTiming(**reply["timing"])
         result = evaluate_case(
             case, case["model"], reply["answer"], [], reply["error"], timing, direct_ollama=True,
+            skill=case["category"] if general else "",
         )
         result.ollama = {
             "tag_digest": tags[result.model] or None,
@@ -406,7 +431,10 @@ def score(args: argparse.Namespace) -> int:
             result.ollama.update({
                 field: reply.get(field) for field in ("load_s", "prompt_eval_s", "eval_s", "provider_total_s")
             })
+        if general:
+            local.check_skills(case, reply, result)
         results.append(result)
+    reveal_key = ""
     if quality:
         title = "Audrey cloud model quality review diagnostics"
         report, reveal_key = render_quality_review(cases, results, manifest["quality_rubrics"])
@@ -417,15 +445,32 @@ def score(args: argparse.Namespace) -> int:
     render(results, show_answers=False, verbose=False, title=title)
     save_results(results, args.answers)
     save_json(results, args.results)
-    if quality:
-        with args.answers.open("a") as answers:
-            answers.write(f"\n{reveal_key.rstrip()}\n")
-    else:
+    if general:
+        records = json.loads(args.results.read_text())
+        parts = [local.overview(records, list(tags))]
+        single = [row for row in records if row["skill"] != local.TOOLS]
+        if single:
+            parts.append(performance_comparison(single, tags, warmups, title="Single-request"))
+        rubrics = manifest["quality_rubrics"]
+        if rubrics:
+            review_cases, review_results = [], []
+            for case, result in zip(cases, results, strict=True):
+                name = result.name.removesuffix(f" [{result.model}]").partition("#")[0]
+                if name in rubrics:
+                    review_cases.append(case)
+                    review_results.append(result)
+            review, reveal_key = render_quality_review(review_cases, review_results, rubrics)
+            parts.append(review)
+        report = "\n\n".join(parts)
+    elif not quality:
         records = json.loads(args.results.read_text())
         report = (
             performance_comparison(records, tags, warmups, title=performance_title)
             if performance_title is not None else comparison(records, tags)
         )
+    if reveal_key:
+        with args.answers.open("a") as answers:
+            answers.write(f"\n{reveal_key.rstrip()}\n")
     args.compare.write_text(report)
     return 0 if all(result.ok for result in results) else 1
 
@@ -442,7 +487,7 @@ def main() -> int:
     collector.add_argument("--models", help="comma-separated installed Ollama tags")
     collector.add_argument("--full", action="store_true", help="use all cases for performance presets")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, help="passes per model (default: 3 for performance, 2 for quality, 1 for bake-off)")
+    collector.add_argument("--repeat", type=int, help="passes per model (2 for Mistral and quality, 3 for performance, 1 for bake-off)")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")
