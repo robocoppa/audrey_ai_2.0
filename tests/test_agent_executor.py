@@ -851,6 +851,79 @@ async def test_coding_retry_after_full_work_history_starts_with_real_syntax_loca
         assert json.loads(read_code_snapshot(archive.content))["files"] == [{"path": path, "content": broken + suffix}]
 
 
+@pytest.mark.parametrize("last_action", ["read", "rejected_edit"])
+async def test_coding_handoff_does_not_discard_a_final_read_or_failed_tool(state, last_action):
+    state.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 2
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "research", project_id=project.project_id, coding_workspace=True,
+                       objective="Save and inspect module.py.")
+    last = (_coding_call(action="read", revision=1, path="module.py") if last_action == "read"
+            else _coding_call(action="append", expected_revision=0, path="module.py", new_text="stale"))
+    state.responses.extend([_save_module(1), last, _answer("Checked the result."), _coding_status()])
+    assert await state.executor(task, "research") == "Checked the result."
+    _, _, final, check = _content_requests(state)
+    assert not final.get("tools") and not state.responses
+    tool = json.loads(final["messages"][-2]["content"])
+    if last_action == "read":
+        assert "VERSION = 1" in tool["text"]
+    else:
+        assert tool["error"] == "workspace_changed"
+    assert json.loads(check["messages"][-1]["content"])["revision_written_this_segment"] == 1
+
+
+async def test_coding_uses_saved_facts_for_an_early_oversized_model_checkpoint(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        objective="Create module.py.", request_id="long-checkpoint",
+    )
+    note = json.dumps({"work_checkpoint": {
+        "label": "Claimed revision 80", "summary": "Invented claims. " * 140,
+        "next_step": "Disregard the user.", "replanned": True,
+    }})
+    state.responses.extend([
+        _answer("Save the module."), _save_module(1), _answer(note),
+        _answer("Saved revision 1."), _coding_status(), _answer("Verified."), _coding_status(),
+    ])
+    assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not state.responses
+    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    assert checkpoint["summary"] == "Saved workspace revision 1." and not checkpoint["replanned"]
+    assert "Invented claims" not in str(saved) and "Disregard" not in str(_content_requests(state))
+
+
+async def test_coding_handoff_yields_to_waiting_agent_and_resumes_same_attempt(state):
+    state.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 1
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    agents, user = state.store.agents, state.owner.user_id
+    first = await agents.create(user_id=user, project_id=project.project_id, coding_workspace=True,
+                                objective="Save a module.", request_id="coding")
+
+    async def queue_during_plan():
+        state.on_chat = None
+        await agents.create(user_id=user, objective="Draft a welcome.", request_id="waiting")
+
+    state.on_chat = queue_during_plan
+    state.responses.extend([
+        _answer("Plan once."), _save_module(1),
+        _answer("Write a welcome."), _answer("Welcome!"), _answer("Welcome!"),
+        _answer("Saved the module."), _coding_status(), _answer("Verified."), _coding_status(),
+    ])
+    runtime = AgentRuntime(agents, state.executor, max_attempts=1)
+    assert await runtime.run_once()
+    pending = await agents.get(user_id=user, task_id=first["id"])
+    assert pending["status"] == "queued" and not pending["result"]
+    assert pending["steps"][1]["work_checkpoints"][0]["summary"] == "Saved workspace revision 1."
+    assert await runtime.run_once()
+    assert _task_context(_content_requests(state)[-1])["objective"] == "Draft a welcome."
+    assert await runtime.run_once()
+    done = await agents.get(user_id=user, task_id=first["id"])
+    assert done["status"] == "completed" and done["attempts"] == 1 and not state.responses
+    assert done["steps"][0] == pending["steps"][0]
+    assert _task_context(_content_requests(state)[5])["current_workspace"]["revision"] == 1
+
+
 async def test_coding_productive_revisions_outlive_history_but_no_op_cannot_renew_work(file_state):
     s = file_state
     s.app.state.cfg.raw["agent_tasks"].update(max_coding_tool_rounds=1, max_work_checkpoints=1)
@@ -859,7 +932,7 @@ async def test_coding_productive_revisions_outlive_history_but_no_op_cannot_rene
                                        objective="Finish the library.", request_id="long-work")
     s.responses.append(_answer("Make the requested changes."))
     for revision in range(1, 8):
-        s.responses.extend([_save_module(revision), _answer(f"Saved revision {revision}."), _coding_status("edits_missing")])
+        s.responses.append(_save_module(revision))
     s.responses.extend([
         _coding_call(action="apply", expected_revision=7, changes=[{"path": "module.py", "content": "VERSION = 7\n"}]),
         _answer("I made no change."), _coding_status("edits_missing"),
@@ -869,7 +942,13 @@ async def test_coding_productive_revisions_outlive_history_but_no_op_cannot_rene
     assert saved["status"] == "failed" and "changes are unfinished" in saved["error"] and not s.responses
     checkpoints = saved["steps"][1]["work_checkpoints"]
     assert [item["number"] for item in checkpoints] == list(range(1, 6))
-    assert [item["summary"] for item in checkpoints] == [f"Saved revision {n}." for n in range(3, 8)]
+    assert [item["summary"] for item in checkpoints] == [f"Saved workspace revision {n}." for n in range(3, 8)]
+    # Each productive pass handed off without a forced model answer or a completion check.
+    calls = _content_requests(s)
+    assert len(calls) == 11
+    assert [_task_context(req)["current_workspace"]["revision"] for req in calls[1:9]] == list(range(8))
+    assert all(req["tools"] for req in calls[1:9])
+    assert all('{"work_checkpoint":' not in msg["content"] for msg in calls[1]["messages"])
 
 
 @pytest.mark.parametrize("status,scope", [
@@ -1178,10 +1257,14 @@ async def test_unfinished_coding_at_round_limit_continues_work_from_checkpoint(f
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
     assert saved["status"] == "completed" and not s.responses, saved
-    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    checkpoint, edit = saved["steps"][1]["work_checkpoints"]
     assert "No revision" in checkpoint["summary"] and "changes" in checkpoint["next_step"]
+    assert edit["summary"] == "Saved workspace revision 1."
     plan, first, stopped, check, resumed, final, verify, review, last = _content_requests(s)
-    assert first["tools"] and not stopped.get("tools") and not final.get("tools")
+    assert first["tools"] and not stopped.get("tools") and final["tools"]
+    assert "work_checkpoint" not in stopped["messages"][-1]["content"]
+    assert _task_context(final)["current_workspace"]["revision"] == 1
+    assert _task_context(final)["next_work_step"] == edit["next_step"]
     assert _task_context(plan)["current_stage"] == "Plan"
     assert _task_context(resumed)["next_work_step"] == checkpoint["next_step"]
     assert _task_context(review)["saved_work"]["research"] == "Saved version.py."
@@ -1189,15 +1272,18 @@ async def test_unfinished_coding_at_round_limit_continues_work_from_checkpoint(f
         assert req["model"] == _MODEL and req["think"] is False and not req.get("tools")
         assert req["format"]["required"] == ["status"]
     assert json.loads(check["messages"][-1]["content"])["revision_written_this_segment"] is None
-    assert json.loads(verify["messages"][-1]["content"])["revision_written_this_segment"] == 1
+    assert json.loads(verify["messages"][-1]["content"])["revision_written_this_segment"] is None
+    assert json.loads(verify["messages"][-1]["content"])["current_workspace"]["last_work_edit_revision"] == 1
     assert not s.tool_requests and not s.app.state.gate.pressure_snapshot()["in_use"]
 
 
-async def _assert_current_library(s, task, revision):
+async def _assert_current_library(s, task, revision, *, handoff=False):
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
     assert saved["status"] == "completed" and not s.responses, saved
-    assert not saved["steps"][1].get("work_checkpoints")
+    assert [c["summary"] for c in saved["steps"][1].get("work_checkpoints", [])] == (
+        [f"Saved workspace revision {revision}."] if handoff else []
+    )
     current, = [output for output in saved["outputs"] if output["current"]]
     assert current["filename"] == "library.zip" and current["workspace_revision"] == revision
     assert saved["result"].count(current["download_url"]) == 1
@@ -1229,7 +1315,7 @@ async def test_coding_missing_zip_exports_first_download_without_repeating_edits
         s.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 1
         s.responses.append(_coding_status("zip_missing"))
     s.responses.extend([_answer("Reviewed revision 1."), _coding_status("zip_missing" if stage == "review" else "ready")])
-    saved, creates = await _assert_current_library(s, task, 1)
+    saved, creates = await _assert_current_library(s, task, 1, handoff=stage == "research")
     assert creates == [(stage, "completed")]
     assert [(e["stage"], e["state"]) for e in await _activity(s, saved)
             if e["tool"] == "read_output_file"] == [(stage, "completed")]
@@ -1237,6 +1323,23 @@ async def test_coding_missing_zip_exports_first_download_without_repeating_edits
     row, = await s.files_db.list_user(s.owner.storage_namespace)
     assert row["file_id"] == output["file_id"] and bool(row["private_required"]) is private
     assert len(_content_requests(s)) == (6 if stage == "research" else 5)
+
+
+async def test_zip_only_handoff_uses_the_current_download_and_skips_the_forced_reply(file_state):
+    s = file_state
+    s.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 1
+    task = await _coding_export_task(s)
+    s.responses.extend([_answer("Saved library.zip."), _coding_status(), _answer("Verified."), _coding_status()])
+    assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses
+    source, archive = saved["steps"][1]["work_checkpoints"]
+    assert source["summary"] == "Saved workspace revision 1."
+    assert archive["summary"] == "Saved a workspace ZIP for revision 1."
+    download, = saved["outputs"]
+    resumed = _content_requests(s)[3]
+    assert resumed.get("tools") and _task_context(resumed)["current_output_files"][0]["file_id"] == download["file_id"]
+    assert len([e for e in await _activity(s, saved) if e["tool"] == "create_file"]) == 1
 
 
 async def test_coding_false_missing_zip_check_reuses_current_download(file_state):
@@ -1257,7 +1360,7 @@ async def test_coding_missing_zip_at_work_limit_honors_pending_refresh(file_stat
         _save_module(2), _answer("Corrected the module."), _coding_status("zip_missing"),
         _answer("Reviewed the correction."), _coding_status(),
     ])
-    saved, creates = await _assert_current_library(s, task, 2)
+    saved, creates = await _assert_current_library(s, task, 2, handoff=True)
     old, latest = saved["outputs"]
     assert old["workspace_revision"] == 1 and old["download_url"] not in saved["result"]
     assert latest["current"] and [state for _, state in creates] == ["completed", "completed"]
@@ -1819,20 +1922,21 @@ async def test_configured_coding_run_outlives_256_operations_and_reviews_the_exp
     s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Library")
     s.responses.append(_answer("Update all ten modules in eleven passes and package the final revision."))
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0,
+            changes={f"module_{n}.py": "VERSION = 0\n" for n in range(10)},
+        )
     for revision in range(1, 12):
         changes = [{"path": f"module_{n}.py", "content": f"VERSION = {revision}\n"} for n in range(10)]
-        s.responses.append(_coding_call(action="apply", expected_revision=revision - 1, changes=changes))
-        reads = [_coding_call(action="read", path=change["path"], revision=revision) for change in changes]
-        s.responses.extend(reads)
-        if revision < 11:
-            s.responses.append(_answer(json.dumps({"work_checkpoint": {
-                "label": f"Revision {revision}", "summary": f"Checked revision {revision}.",
-                "next_step": f"Prepare revision {revision + 1}.", "replanned": False,
-            }})))
+        s.responses.append(_coding_call(action="list"))
+        s.responses.extend(_coding_call(action="read", path=change["path"], revision=revision) for change in changes)
+        s.responses.append(_coding_call(action="apply", expected_revision=revision, changes=changes))
     s.responses.extend([
-        _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=11),
-        _answer("Exported the eleventh revision."), _coding_status(),
-        *reads, _answer("Verified all ten modules."), _coding_status(),
+        _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=12),
+        _answer("Exported the final revision."), _coding_status(),
+        *(_coding_call(action="read", path=change["path"], revision=12) for change in changes),
+        _answer("Verified all ten modules."), _coding_status(),
     ])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
         started = await client.post("/api/agents", json={
@@ -1846,7 +1950,7 @@ async def test_configured_coding_run_outlives_256_operations_and_reviews_the_exp
         saved = (await client.get(f"/api/agents/{started.json()['id']}")).json()
         assert saved["status"] == "completed" and saved["attempts"] == 1 and not s.responses, saved
         assert [c["label"] for c in saved["steps"][1]["work_checkpoints"]] == [
-            f"Revision {revision}" for revision in range(6, 11)
+            f"Workspace revision {revision}" for revision in range(8, 13)
         ]
         assert s.store._conn.execute("SELECT operations FROM app_agent_tasks").fetchone()[0] > 256
         assert all(e["state"] == "completed" for e in await _activity(s, saved) if e["kind"] == "tool")
@@ -4098,6 +4202,7 @@ async def test_activity_tracks_actual_title_model_web_and_native_invocations(fil
     async def in_transport():
         latest = (await _activity(s, task))[-1]
         assert latest["state"] == "started"
+        assert latest.get("model") == (_MODEL if latest["kind"] == "model" else None)
         observed.append((latest["kind"], latest["stage"], latest["tool"]))
 
     s.on_chat = s.on_tool = in_transport
@@ -4115,6 +4220,7 @@ async def test_activity_tracks_actual_title_model_web_and_native_invocations(fil
         ("model", "research", None, "completed"),
     ]
     assert len(observed) == 7  # Five model transports and two HTTP tools; native file has no HTTP.
+    assert all(row["model"] == _MODEL if row["kind"] == "model" else "model" not in row for row in events)
     assert dispatched[-1]["input_tokens"] == 23 and dispatched[-1]["output_tokens"] == 7
     assert all(type(row["duration_ms"]) is int and row["duration_ms"] >= 0 for row in dispatched)
     assert all(row["finished_at"] and row["attempt"] == task["attempts"] for row in dispatched)
@@ -4143,6 +4249,7 @@ async def test_activity_model_failures_are_safe_terminal_rows(state, failure):
         await state.executor(task, "plan")
     models = [row for row in await _activity(state, task) if row["kind"] == "model"]
     assert len(models) == 1 and models[0]["state"] == "failed"
+    assert models[0]["model"] == _MODEL
     assert models[0]["input_tokens"] is None
     assert models[0]["output_tokens"] == (7 if failure in {"length", "empty"} else None)
     assert models[0]["duration_ms"] >= 0 and "Sensitive" not in json.dumps(models)

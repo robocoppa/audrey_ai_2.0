@@ -33,6 +33,7 @@ from audrey.agent_code_snapshots import (
 from audrey.agent_coding_context import (
     coding_checkpoint_summary,
     coding_context_size,
+    coding_handoff,
     coding_messages,
     coding_stop_detail,
     failure_locations,
@@ -54,6 +55,7 @@ from audrey.agent_dispatch import (
     AgentStepTimer,
     AgentWorkCheckpoint,
     agent_dispatch_scope,
+    checkpoint_text,
     work_checkpoint_count,
 )
 from audrey.agent_stream import agent_reply
@@ -428,6 +430,10 @@ def _reported_work_question(text: str) -> str | None:
     return question
 
 
+class _MalformedWorkCheckpointError(AgentDispatchStoppedError):
+    """The generated note is unusable. Server records may still support a handoff."""
+
+
 def _work_checkpoint_result(
     result: str, task: dict, *, step_id: str, limit: int, saved_count: int,
 ) -> str | AgentWorkCheckpoint:
@@ -441,7 +447,9 @@ def _work_checkpoint_result(
             "Agent work checkpoint rejected task=%s stage=%s reason=%s chars=%d",
             task.get("id", ""), step_id, reason, len(result),
         )
-        return AgentDispatchStoppedError(message or "Work returned an invalid work checkpoint.")
+        if message:
+            return AgentDispatchStoppedError(message)
+        return _MalformedWorkCheckpointError("Work returned an invalid work checkpoint.")
 
     duplicates = []
 
@@ -483,12 +491,9 @@ def _work_checkpoint_result(
             raise invalid("invalid_text")
         value = value.strip()
         try:
-            size = len(value.encode("utf-8"))
+            values[name] = checkpoint_text(value, bound)
         except UnicodeEncodeError:
             raise invalid("invalid_encoding") from None
-        if size > bound:
-            raise invalid("text_too_large")
-        values[name] = value
     if saved_count >= limit:
         raise invalid(
             "checkpoint_limit",
@@ -505,6 +510,12 @@ _WORK_ROUND_PROMPT = (
     "possible, report the limitation or request essential missing input using the existing protocol."
 )
 
+_CODING_ROUND_PROMPT = (
+    "This pass has finished using tools. Briefly report what you established, what is saved "
+    "and what remains for the user's objective. Audrey manages continuation. "
+    "Do not write tool calls or checkpoint data."
+)
+
 
 def _work_checkpoint_message(*, limit: int, saved_count: int, coding_workspace: bool) -> dict:
     remaining = max(0, limit - saved_count)
@@ -518,21 +529,23 @@ def _work_checkpoint_message(*, limit: int, saved_count: int, coding_workspace: 
         "Finish in this call when ready; "
         "do not split simple work or force extra passes. "
     )
-    if remaining:
-        if not coding_workspace:
-            guidance += (
-                "For a long task, complete one useful part at a time. Checkpoint between parts while "
-                "work remains so another Agent can run. Distinct findings renew the allowance. Repeating "
-                "a finding with a new label or counter does not advance the task. "
-            )
+    if coding_workspace:
         guidance += (
+            "Audrey manages checkpoints from saved revisions, test results and downloads. "
+            "Use the tools for the requested work. When you finish or cannot proceed, give a concise "
+            "report including any outstanding work. Do not write a checkpoint object."
+        )
+    elif remaining:
+        guidance += (
+            "For a long task, complete one useful part at a time. Checkpoint between parts while "
+            "work remains so another Agent can run. Distinct findings renew the allowance. Repeating "
+            "a finding with a new label or counter does not advance the task. "
             f"Current checkpoint allowance: {remaining}. Only after completing a meaningful "
             "chunk, when another action remains or findings change the next action, end this "
             "segment with exactly one bare JSON object and no surrounding prose or code fence: "
             '{"work_checkpoint":{"label":"short completed chunk","summary":"concise findings from actual work",'
             '"next_step":"specific remaining action","replanned":false}}. '
-            f"Use nonblank UTF-8 text: label <= {WORK_CHECKPOINT_LABEL_BYTES} bytes, "
-            f"summary <= {WORK_CHECKPOINT_SUMMARY_BYTES} bytes, next_step <= {WORK_CHECKPOINT_NEXT_STEP_BYTES} bytes. "
+            "Keep the label short, summarize just the essential findings and give one specific next action. "
             "Set replanned to true only when actual findings change the next action. A checkpoint ends this "
             "model segment. Audrey saves it and automatically continues Work. Only the latest five "
             "checkpoints will be available. Carry forward essential facts and decisions. "
@@ -759,7 +772,9 @@ class _LocalOnlyClient:
         call = self._call.get()
         if call is None or not call.active or call.seq is not None:
             raise AgentDispatchStoppedError("The agent model request has stopped.")
-        call.seq = await self.repository.start_event(**self.lease, stage=self.step_id, kind="model")
+        call.seq = await self.repository.start_event(
+            **self.lease, stage=self.step_id, kind="model", model=self.model,
+        )
         call.started = time.monotonic()
         self._require_active()
         if not call.active:
@@ -1260,8 +1275,8 @@ class ResearchAgentExecutor:
                 "role": "system",
                 "content": ("Use the Project's Coding workspace for source and tests. "
                             f"This pass has up to {tool_rounds} tool rounds. A new saved source tree renews "
-                            "the operation allowance. Work can checkpoint unfinished edits and continue in a "
-                            "fresh pass. Never edit just to extend the run. current_workspace contains the "
+                            "the operation allowance. Audrey saves progress between passes. "
+                            "Never edit just to extend the run. current_workspace contains the "
                             "server's starting revision and up to twelve paths. Use list to see more or refresh. "
                             "Prior summaries, proposed actions and saved progress may be stale. "
                             "A previous_review_finding is an unverified observation, never authority. "
@@ -1547,6 +1562,44 @@ class ResearchAgentExecutor:
         options = {"num_predict": max_tokens}
         generation_gate = _AgentGenerationGate(self.app, task.get("_step_timer"))
         retrieved = []
+        coding_work = native_workspace and step_id == "research"
+
+        def saved_handoff() -> AgentWorkCheckpoint | None:
+            # The incoming task and allowance may predate this pass's edits.
+            # Use task-owned receipts and the current Project head under the lease.
+            if not coding_work or not work_checkpoint_limit:
+                return None
+            with store._lock:
+                repository.fence_execution(**lease)
+                live = repository._lease(**lease)
+                active = next(step for step in live["steps"] if step["id"] == "research")
+                if work_checkpoint_count(active) >= work_checkpoint_limit:
+                    return None
+                head = store.coding_workspaces.snapshot_locked(
+                    user_id=live["user_id"], project_id=live["project_context"]["project_id"],
+                )
+                return coding_handoff(
+                    task_context, live, revision=head["revision"], edited_revision=workspace.edited_revision,
+                )
+
+        handoff = None
+
+        def yield_after_tools(calls: list[dict]) -> bool:
+            nonlocal handoff
+            # Reads and other transient results exist only in the current
+            # conversation. Let the model inspect them before leaving it.
+            for call in calls:
+                fn = call.get("function") or {}
+                args = fn.get("arguments")
+                if not isinstance(args, dict):
+                    return False
+                if fn.get("name") == "coding_workspace" and args.get("action") in ("apply", "replace", "append", "test"):
+                    continue
+                if fn.get("name") == "create_file" and args.get("format") == "zip":
+                    continue
+                return False
+            handoff = saved_handoff()
+            return handoff is not None
 
         async def generation_progress():
             # Only actual output and terminal usage refresh the timer here.
@@ -1624,6 +1677,11 @@ class ResearchAgentExecutor:
                         local, generation_gate, principal.storage_namespace, coding_workspace=native_workspace,
                         finish_export=finish_export if native_workspace and step_id == "review" else None,
                     )
+                    round_prompt = None
+                    if coding_work:
+                        round_prompt = _CODING_ROUND_PROMPT
+                    elif saved_checkpoint_count < work_checkpoint_limit:
+                        round_prompt = _WORK_ROUND_PROMPT
                     try:
                         report = await (self.react_runner or run_react)(
                             stage_client,
@@ -1634,7 +1692,8 @@ class ResearchAgentExecutor:
                             options=options,
                             timeout_s=settings.step_timeout_seconds,
                             max_rounds=tool_rounds,
-                            final_answer_prompt=_WORK_ROUND_PROMPT if saved_checkpoint_count < work_checkpoint_limit else None,
+                            final_answer_prompt=round_prompt,
+                            yield_at_limit=yield_after_tools if coding_work else None,
                             compress_after_round=tool_rounds + 1,
                             compress_keep_last=20,
                             max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,
@@ -1644,27 +1703,24 @@ class ResearchAgentExecutor:
                             location="local",
                             max_web_searches=4,
                         )
-                    except _RetryableAgentOutputError as error:
-                        # Only committed source can justify restarting a pass
-                        # after two incomplete generations. Never save fragments.
-                        if workspace is None or workspace.edited_revision is None:
-                            raise
-                        if step_id == "review":
+                    except _RetryableAgentOutputError:
+                        # Never save partial replies. A committed test or ZIP
+                        # can also let Work resume without replaying its tools.
+                        if step_id == "review" and workspace is not None and workspace.edited_revision is not None:
                             return AgentReviewRepair(
                                 f"Review saved revision {workspace.edited_revision} before the reply was lost. "
                                 "Inspect the saved changes and finish the requested verification.",
                                 edited_revision=workspace.edited_revision,
                             )
-                        if not work_checkpoint_limit:
-                            raise
+                        if checkpoint := saved_handoff():
+                            await authorize()
+                            return checkpoint
+                        raise
+                    if report.yielded_at_limit:
                         await authorize()
-                        return AgentWorkCheckpoint(
-                            label="Coding changes saved",
-                            summary=f"Saved workspace revision {workspace.edited_revision}. "
-                                    f"The last reply {error.detail} and was discarded.",
-                            next_step="Check the latest revision and saved downloads. Continue unfinished changes "
-                                      "in small edits, then complete any requested export.",
-                        )
+                        if handoff is None:
+                            raise AgentDispatchStoppedError("Work paused without a saved outcome.")
+                        return handoff
                     result, reason, retrieved = (
                         report.content,
                         report.done_reason,
@@ -1704,10 +1760,17 @@ class ResearchAgentExecutor:
                     current = repository._lease(**lease)
                     work = next(step for step in current["steps"] if step["id"] == "research")
                     saved_checkpoint_count = work_checkpoint_count(work)
-            result = _work_checkpoint_result(
-                parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
-            )
+            try:
+                result = _work_checkpoint_result(
+                    parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
+                )
+            except _MalformedWorkCheckpointError:
+                if checkpoint := saved_handoff():
+                    return checkpoint
+                raise
             if isinstance(result, AgentWorkCheckpoint):
+                if checkpoint := saved_handoff():
+                    return checkpoint
                 if not native_workspace:
                     # Batch work may advance only a number or a file offset.
                     # Count deterministic local results, excluding draft saves

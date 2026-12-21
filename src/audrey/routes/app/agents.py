@@ -202,6 +202,7 @@ class AgentEventResponse(BaseModel):
     stage: Literal["plan", "research", "review", "title"]
     kind: Literal["stage", "model", "tool"]
     state: Literal["started", "completed", "failed", "interrupted"]
+    model: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None)
     tool: Literal["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file",
                   "read_output_file", "calculate", "save_progress", "coding_workspace"] | None
     created_at: str

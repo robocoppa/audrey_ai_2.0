@@ -60,6 +60,11 @@ describe("Agent activity metadata", () => {
     expect(await listAgentEvents("agent / one", signal, 8)).toEqual({ items: [event], has_more: true, truncated: false });
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/agents/agent%20%2F%20one/events?limit=50&before=8", expect.objectContaining({ credentials: "same-origin", signal, cache: "no-store" }));
   });
+  it("preserves recorded model tags alongside legacy activity", async () => {
+    const items = [{ ...event, model: "team/qwen3.8:q8_0-32k" }, { ...event, seq: 6, model: null }, { ...event, seq: 5 }];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ items, has_more: false, truncated: false })));
+    expect((await listAgentEvents("owned")).items).toEqual(items);
+  });
   it("accepts selected-file reads as metadata-only tool activity", async () => {
     const read = { ...event, kind: "tool", tool: "read_selected_file", input_tokens: null, output_tokens: null };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ items: [{ ...read, text: "source body must be dropped", offset: 9000 }], has_more: false, truncated: false })));
@@ -122,6 +127,7 @@ describe("Agent activity metadata", () => {
   });
   it.each([
     { seq: 0 }, { seq: 1.2 }, { attempt: 0 }, { stage: "prompt body" }, { kind: "reasoning" }, { state: "success" },
+    { model: 4 }, { model: "" }, { model: "x".repeat(201) }, { model: "raw body" }, { kind: "stage", model: "qwen4:latest" },
     { tool: "web_search" }, { kind: "tool", tool: null }, { kind: "tool", tool: "execute_code" },
     { created_at: "invalid" }, { finished_at: null }, { state: "started" }, { duration_ms: -1 }, { input_tokens: "5" }, { output_tokens: 2.3 },
   ])("rejects malformed operation metadata %#", async (patch) => {

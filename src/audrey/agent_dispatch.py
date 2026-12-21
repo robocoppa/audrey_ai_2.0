@@ -25,6 +25,16 @@ def work_checkpoint_count(step: dict) -> int:
     return step.get("checkpoint_count", len(step.get("work_checkpoints", [])))
 
 
+def checkpoint_text(text: str, maximum: int) -> str:
+    """Fit a generated note to storage, keeping the conclusion and marking the gap."""
+    raw = text.encode("utf-8")
+    if len(raw) <= maximum:
+        return text
+    marker = " […] "
+    keep = (maximum - len(marker.encode())) // 2
+    return raw[:keep].decode("utf-8", "ignore") + marker + raw[-keep:].decode("utf-8", "ignore")
+
+
 @dataclass(slots=True)
 class AgentStepTimer:
     """Stall guard owned by the claim supervisor, refreshed by trusted dispatch."""

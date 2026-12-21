@@ -36,6 +36,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -84,6 +85,8 @@ class ReactResult:
     # from a short one: the content is well-formed prose either way, just
     # missing its end. `""` when upstream did not say.
     done_reason: str = ""
+    # Set only by the host after the last tool dispatch, never by model text.
+    yielded_at_limit: bool = False
 
 
 def _debug_research_trace(cfg: Any) -> bool:
@@ -574,6 +577,7 @@ async def run_react(
     compress_keep_last: int = 1,
     max_web_searches: int = 0,
     final_answer_prompt: str | None = None,
+    yield_at_limit: Callable[[list[dict[str, Any]]], bool] | None = None,
     tool_observer: RunEventToolObserver | None = None,
     #: Forwarded to every chat call in this loop. `None` omits the field, which
     #: is the pre-2026-08-07 behaviour and the only universally safe request.
@@ -781,6 +785,18 @@ async def run_react(
             for s in stubs:
                 convo.append(to_tool_message(s))
             rounds_used += 1
+
+            # After a successful final batch, a durable worker can hand off
+            # saved results without forcing an answer. Always give the model
+            # a chance to see errors and budget notices.
+            if (yield_at_limit is not None and round_idx + 1 == max_rounds
+                    and results and not stubs and not any(r.is_error for r in results)
+                    and yield_at_limit(to_dispatch)):
+                return ReactResult(
+                    content="", tool_rounds=rounds_used, tool_calls=all_results,
+                    web_search_chars=web_search_chars, retrieved=_retrieved_sources(all_results),
+                    yielded_at_limit=True,
+                )
 
             # Budget spent → stop offering web_search in later rounds so the
             # model pivots to writing (or free tools) instead of re-calling.

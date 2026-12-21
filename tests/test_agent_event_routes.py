@@ -29,12 +29,23 @@ async def state(tmp_path):
     store.close()
 
 
-async def started(s):
+async def started(s, *, model=None):
     task = await s.store.agents.claim()
     lease = {"task_id": task["id"], "lease_token": task["lease_token"], "fence": task["fence"]}
     await s.store.agents.reserve_operation(**lease, step_id="plan")
-    seq = await s.store.agents.start_event(**lease, stage="plan", kind="model")
+    seq = await s.store.agents.start_event(**lease, stage="plan", kind="model", model=model)
     return lease, seq
+
+
+async def test_activity_model_tag_is_visible_during_dispatch_and_after_failure(state):
+    url = f"/api/agents/{state.task['id']}/events"
+    lease, seq = await started(state, model="team/qwen3.8:q8_0-32k")
+    call, stage = (await state.client.get(url)).json()["items"]
+    assert call["state"] == "started" and call["model"] == "team/qwen3.8:q8_0-32k"
+    assert "model" not in stage
+    await state.store.agents.finish_event(**lease, seq=seq, state="failed")
+    saved = (await state.client.get(url)).json()["items"][0]
+    assert saved["state"] == "failed" and saved["model"] == call["model"]
 
 
 async def test_events_are_separate_owned_bounded_metadata_with_no_revision_side_effect(state):

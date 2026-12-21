@@ -17,6 +17,12 @@ function mergeEvents(current: AgentEvent[], incoming: AgentEvent[], replace: boo
   return [...merged.values()].sort((a, b) => b.seq - a.seq).slice(0, 200);
 }
 
+function eventLabel(event: AgentEvent): string {
+  if (event.kind === "model") return event.model ?? "Local model";
+  if (event.kind === "tool" && event.tool) return TOOLS[event.tool];
+  return `${STAGES[event.stage]} stage`;
+}
+
 function timing(event: AgentEvent): string {
   const parts: string[] = [];
   if (event.duration_ms !== null) parts.push(event.duration_ms < 1000 ? `${event.duration_ms} ms` : `${(event.duration_ms / 1000).toFixed(1)} s`);
@@ -139,7 +145,7 @@ export function AgentRecentActivity({ task, visible, timezone }: { task: Pick<Ag
       {!rows.length ? !error || loading ? <p className="agents-event-empty">{!session.ready || loading ? "Loading activity…" : "No saved activity yet. Older tasks may not have activity history."}</p> : null : <>
         <ol id={operationsId} className="agents-event-list" aria-label="Agent operations" ref={list} tabIndex={0}>
           {(expanded ? rows : rows.slice(0, 6)).map((event) => <li key={event.seq} data-seq={event.seq} className={`agents-event-${event.state}`}>
-            <div className="agents-event-line"><strong>{event.kind === "tool" && event.tool ? TOOLS[event.tool] : event.kind === "model" ? "Local model" : `${STAGES[event.stage]} stage`}</strong><span>{STATES[event.state]}</span></div>
+            <div className="agents-event-line"><strong title={event.model ?? undefined}>{eventLabel(event)}</strong><span>{STATES[event.state]}</span></div>
             <div className="agents-event-meta">{STAGES[event.stage]} · Attempt {event.attempt} · <time dateTime={event.created_at}>{time(event.created_at)}</time></div>
             {timing(event) ? <p className="agents-event-usage">{timing(event)}</p> : null}
             {event.state === "interrupted" ? <p className="agents-event-usage">The outcome was not recorded.</p> : null}

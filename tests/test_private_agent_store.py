@@ -183,7 +183,7 @@ async def test_schema51_migrates_old_tasks_as_ordinary_and_rolls_back_failed_pri
         state.store._conn.execute("DROP TRIGGER reject_schema51")
     second = ApplicationStore(state.store.path)
     try:
-        assert second.schema_version == 52
+        assert second.schema_version == 53
         task = await second.agents.get(user_id=state.owner.user_id, task_id=created["id"])
         assert task["private_required"] is False and not task["project_context"]["current"]
         assert second._conn.execute("PRAGMA foreign_key_check").fetchall() == []

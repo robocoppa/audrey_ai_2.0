@@ -100,6 +100,39 @@ async def test_agent_runs_current_revision_reviews_recorded_outcome_and_retests(
     assert "DIAGNOSTIC" not in str(events) and "FRESH_RESULT" not in str(events)
 
 
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_test_only_pass_can_handoff_once_without_an_edit_or_a_valid_note(state, tmp_path, monkeypatch, malformed):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Counter")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **owner, expected_revision=0, changes={"tests.py": "import unittest\n"})
+    task = await state.store.agents.create(
+        **owner, coding_workspace=True, objective="Run tests twice and report both failures.", request_id="test-only",
+    )
+    state.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 2 if malformed else 1
+    state.responses.extend([_answer("Run the tests twice."), _coding_call(action="test", revision=1)])
+    if malformed:
+        state.responses.append(_answer('{"work_checkpoint":{"summary":"NEVER_STORE_THIS"}}'))
+    state.responses.extend([
+        _coding_call(action="test", revision=1), _answer("Both runs failed."), _coding_status(),
+        _answer("Two runs both failed on revision 1."), _coding_status(),
+    ])
+
+    async def answer(_):
+        return _receipt(status="failed", exit_code=1, failures=1, output="SECRET_DIAGNOSTIC", duration_ms=len(received))
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not state.responses and saved["attempts"] == 1
+    assert [call["revision"] for call in received] == [1, 1]
+    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    assert "revision 1" in checkpoint["summary"] and "failed" in checkpoint["summary"]
+    assert "SECRET_DIAGNOSTIC" not in str(checkpoint) and "NEVER_STORE_THIS" not in str(saved)
+    resumed = _task_context(_content_requests(state)[3 if malformed else 2])
+    assert resumed["work_checkpoints"] == [checkpoint]
+    assert resumed["current_workspace"]["test_result"]["status"] == "failed"
+
+
 async def test_failed_suite_gives_review_a_targeted_pass_even_without_a_model_finding(state, tmp_path, monkeypatch):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Totals")
     task = await state.store.agents.create(

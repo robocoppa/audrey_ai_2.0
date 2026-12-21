@@ -28,10 +28,12 @@ from audrey.app_state.history_import import HistoryImportRepository
 from audrey.app_state.knowledge import KnowledgeRepository
 from audrey.app_state.migrations import (
     AGENT_CODING_WORKSPACE_DEFINITION,
+    AGENT_EVENT_MODEL_DEFINITION,
     AGENT_INPUT_REQUEST_BASE_DEFINITION,
     AGENT_INPUT_REQUEST_HISTORY_SQL,
     AGENT_PRIVACY_GUARD_SQL,
     AGENT_PRIVATE_REQUIRED_DEFINITION,
+    CODING_WORKSPACE_EVENT_SCHEMA_SQL,
     CODING_WORKSPACE_SCHEMA_SQL,
     MIGRATIONS,
     PRIVATE_PROCESSING_GUARDS_SQL,
@@ -95,6 +97,7 @@ _ADDITIVE_COLUMN_MIGRATIONS = {
     50: {"app_agent_tasks": ("input_request_base",)},
     51: {"app_agent_tasks": ("private_required",)},
     52: {"app_agent_tasks": ("coding_workspace",)},
+    53: {"app_agent_events": ("model",)},
 }
 
 
@@ -228,6 +231,8 @@ class ApplicationStore:
                         definition = WATCH_PAGE_COLUMN_DEFINITIONS[table][column]
                     elif version == 51:
                         definition = AGENT_PRIVATE_REQUIRED_DEFINITION
+                    elif version == 53:
+                        definition = AGENT_EVENT_MODEL_DEFINITION
                     elif column == "coding_workspace":
                         definition = AGENT_CODING_WORKSPACE_DEFINITION
                     elif column == "private_required":
@@ -282,6 +287,12 @@ class ApplicationStore:
             if version == 52:
                 for statement in CODING_WORKSPACE_SCHEMA_SQL:
                     self._conn.execute(statement)
+                # Replaying v52 after a later upgrade must preserve recorded model tags.
+                if not self._conn.execute(
+                    "SELECT 1 FROM pragma_table_info('app_agent_events') WHERE name='model'"
+                ).fetchone():
+                    for statement in CODING_WORKSPACE_EVENT_SCHEMA_SQL:
+                        self._conn.execute(statement)
             self._conn.execute(
                 "INSERT INTO app_schema_migrations(version, applied_at) VALUES (?, ?)",
                 (version, stamp),

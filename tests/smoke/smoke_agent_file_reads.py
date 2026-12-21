@@ -500,7 +500,8 @@ async def read_events_keep_metadata_without_bodies(s):
             and all(item["state"] == "completed" for item in tools), "Actual selected reads were missing or misreported in execution history.")
     expected_fields = {"seq", "attempt", "stage", "kind", "state", "tool", "created_at", "finished_at",
                        "duration_ms", "input_tokens", "output_tokens"}
-    require(all(set(item) == expected_fields for item in events), "File-read history returned fields beyond execution metadata.")
+    require(all(set(item) == (expected_fields | {"model"} if item["kind"] == "model" else expected_fields)
+                for item in events), "File-read history returned fields beyond execution metadata.")
     with s.store._lock:
         stored = [dict(row) for row in s.store._conn.execute("SELECT * FROM app_agent_events WHERE task_id=?", (task["id"],))]
     encoded = json.dumps([events, stored])

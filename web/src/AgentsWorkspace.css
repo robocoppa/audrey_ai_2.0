@@ -284,7 +284,7 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-event-list li { min-width: 0; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
 .agents-event-list li:last-child { border-bottom: 0; }
 .agents-event-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.7rem; color: var(--text-soft); font-size: var(--font-size-label); }
-.agents-event-line strong { font-weight: var(--font-weight-medium); }
+.agents-event-line strong { font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .agents-event-line > span { margin-left: auto; color: var(--muted); font-size: var(--font-size-xs); }
 .agents-event-failed .agents-event-line > span { color: var(--danger); }
 .agents-event-meta, .agents-event-usage { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.68rem; line-height: 1.6; overflow-wrap: anywhere; }

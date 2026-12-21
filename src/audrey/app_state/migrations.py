@@ -187,6 +187,8 @@ CODING_WORKSPACE_SCHEMA_SQL = (
       BEFORE UPDATE ON app_coding_workspace_revisions
       BEGIN SELECT RAISE(ABORT,'Coding workspace revisions are immutable'); END;
     """,
+)
+CODING_WORKSPACE_EVENT_SCHEMA_SQL = (
     """
     CREATE TABLE app_agent_events_v52 (
       task_id TEXT NOT NULL REFERENCES app_agent_tasks(task_id) ON DELETE CASCADE,
@@ -226,6 +228,12 @@ CODING_WORKSPACE_SCHEMA_SQL = (
     "CREATE INDEX idx_app_agent_events_owner ON app_agent_events(user_id,task_id,seq);",
 )
 
+
+AGENT_EVENT_MODEL_DEFINITION = (
+    "TEXT CHECK (model IS NULL OR (kind='model' AND typeof(model)='text' "
+    "AND length(model) BETWEEN 1 AND 200 AND instr(model,char(0))=0 "
+    "AND model NOT GLOB '*[^a-zA-Z0-9._:/-]*'))"
+)
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
@@ -2130,14 +2138,17 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         "\n".join((
             f"ALTER TABLE app_agent_tasks ADD COLUMN coding_workspace {AGENT_CODING_WORKSPACE_DEFINITION};",
             *CODING_WORKSPACE_SCHEMA_SQL,
+            *CODING_WORKSPACE_EVENT_SCHEMA_SQL,
         )),
     ),
+    (53, f"ALTER TABLE app_agent_events ADD COLUMN model {AGENT_EVENT_MODEL_DEFINITION};"),
 )
 
 __all__ = [
     "AGENT_PRIVATE_REQUIRED_DEFINITION", "AGENT_PRIVACY_GUARD_SQL",
     "AGENT_INPUT_REQUEST_BASE_DEFINITION", "AGENT_INPUT_REQUEST_HISTORY_SQL",
-    "AGENT_CODING_WORKSPACE_DEFINITION", "CODING_WORKSPACE_SCHEMA_SQL",
+    "AGENT_CODING_WORKSPACE_DEFINITION", "CODING_WORKSPACE_SCHEMA_SQL", "CODING_WORKSPACE_EVENT_SCHEMA_SQL",
+    "AGENT_EVENT_MODEL_DEFINITION",
     "MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL",
     "WATCH_PAGE_COLUMN_DEFINITIONS", "WATCH_PAGE_TABLE_SQL",
 ]

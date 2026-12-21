@@ -66,6 +66,31 @@ def test_checkpoint_utf8_limits_accept_exact_boundary(field, bound, character):
     assert isinstance(result, AgentWorkCheckpoint) and getattr(result, field) == text
 
 
+@pytest.mark.parametrize("field,bound", [("label", 120), ("summary", 1600), ("next_step", 400)])
+@pytest.mark.parametrize("character", ["x", "é", "🪴"])
+def test_generated_notes_fit_storage_without_losing_the_conclusion(field, bound, character):
+    result = parse(envelope(**{field: "First " + character * bound + " last"}))
+    note = getattr(result, field)
+    assert len(note.encode()) <= bound
+    assert note.startswith("First ") and "[…]" in note and note.endswith(" last")
+
+
+async def test_long_work_note_reaches_the_next_pass_and_review_in_the_same_attempt(state):
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, objective="Prepare a comparison.", request_id="long-note",
+    )
+    padding = 2225 - len(envelope(summary="First finding. Conclusion."))
+    note = envelope(summary="First finding. " + "x" * padding + "Conclusion.")
+    assert len(note) == 2225
+    state.responses.extend([_answer("Plan."), _answer(note), _answer("The comparison."), _answer("Reviewed.")])
+    assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not state.responses
+    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    assert checkpoint["summary"].endswith("Conclusion.") and len(checkpoint["summary"].encode()) <= 1600
+    assert _task_context(_content_requests(state)[2])["work_checkpoints"] == [checkpoint]
+
+
 @pytest.mark.parametrize("content", [
     '{"work_checkpoint":',
     r'{"\u0077ork_checkpoint":',
@@ -81,8 +106,6 @@ def test_checkpoint_utf8_limits_accept_exact_boundary(field, bound, character):
     envelope(replanned=1), envelope(replanned="false"),
     envelope(label=42), envelope(summary=[]), envelope(next_step=None),
     envelope(label=" "), envelope(summary="\n\t"), envelope(next_step=""),
-    envelope(label="x" * 121), envelope(summary="x" * 1601), envelope(next_step="x" * 401),
-    envelope(label="é" * 61), envelope(summary="é" * 801), envelope(next_step="é" * 201),
     envelope(label="\ud800"), envelope(summary="\ud800"), envelope(next_step="\ud800"),
 ])
 def test_invalid_checkpoint_controls_have_only_trusted_errors(content, caplog):

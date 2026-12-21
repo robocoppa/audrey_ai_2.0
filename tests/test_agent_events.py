@@ -158,7 +158,7 @@ async def test_revoking_lease_interrupts_unfinished_events_and_rejects_callbacks
 
 async def test_expired_events_survive_restart_as_unknown_and_new_claim_interrupts_them(state):
     task = await _claim(state)
-    first = await state.store.agents.start_event(**_lease(task), stage="plan", kind="model")
+    first = await state.store.agents.start_event(**_lease(task), stage="plan", kind="model", model="qwen3.8:32k")
     state.clock.advance(61)
     reopened = ApplicationStore(state.store.path)
     reopened.agents._clock = state.clock
@@ -169,10 +169,11 @@ async def test_expired_events_survive_restart_as_unknown_and_new_claim_interrupt
         assert current["attempts"] == 2 and current["fence"] > task["fence"]
         history = await reopened.agents.events(user_id=state.owner.user_id, task_id=task["id"])
         assert history["items"][0]["state"] == "interrupted"
-        second = await reopened.agents.start_event(**_lease(current), stage="plan", kind="model")
+        second = await reopened.agents.start_event(**_lease(current), stage="plan", kind="model", model="qwen4:latest")
         assert second == first + 1
         history = await reopened.agents.events(user_id=state.owner.user_id, task_id=task["id"])
         assert [row["attempt"] for row in history["items"]] == [2, 1]
+        assert [row["model"] for row in history["items"]] == ["qwen4:latest", "qwen3.8:32k"]
         with pytest.raises(AgentTaskConflictError):
             await reopened.agents.finish_event(**_lease(task), seq=first)
     finally:
@@ -274,6 +275,12 @@ async def test_deletion_erases_events_and_invalidates_saved_pages(state, remove)
     {"stage": "research", "kind": "tool", "tool": "secret input"},
     {"stage": "research", "kind": "tool", "tool": []},
     {"stage": "plan", "kind": "model", "tool": "web_fetch"},
+    {"stage": "plan", "kind": "stage", "model": "qwen4:latest"},
+    {"stage": "research", "kind": "tool", "tool": "calculate", "model": "qwen4:latest"},
+    {"stage": "plan", "kind": "model", "model": ""},
+    {"stage": "plan", "kind": "model", "model": "x" * 201},
+    {"stage": "plan", "kind": "model", "model": "private content"},
+    {"stage": "plan", "kind": "model", "model": []},
 ])
 async def test_only_known_metadata_enums_are_accepted(state, values):
     task = await _claim(state)
@@ -418,7 +425,7 @@ async def test_schema_upgrade_keeps_saved_tasks_and_enforces_owner_foreign_key(s
     upgraded = ApplicationStore(state.store.path)
     upgraded.agents._clock = state.clock
     try:
-        assert upgraded.schema_version == 52
+        assert upgraded.schema_version == 53
         assert (await upgraded.agents.get(user_id=state.owner.user_id, task_id=task["id"]))["objective"] == task["objective"]
         assert upgraded._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         with upgraded._conn, pytest.raises(sqlite3.IntegrityError):

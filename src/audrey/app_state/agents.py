@@ -473,28 +473,45 @@ class AgentsRepository:
         return await asyncio.to_thread(work)
 
     @staticmethod
-    def _event_identity(stage: str, kind: str, tool: str | None) -> None:
+    def _event_identity(stage: str, kind: str, tool: str | None, model: str | None) -> None:
         tools = _EVENT_TOOLS if stage == "research" else _REVIEW_EVENT_TOOLS if stage == "review" else frozenset()
         if (not isinstance(stage, str) or stage not in {"plan", "research", "review", "title"}
                 or not isinstance(kind, str) or kind not in {"stage", "model", "tool"}
                 or (stage == "title" and kind != "model")
                 or (kind == "tool" and (not isinstance(tool, str) or tool not in tools))
-                or (kind != "tool" and tool is not None)):
+                or (kind != "tool" and tool is not None)
+                or (model is not None and (kind != "model" or not isinstance(model, str)
+                                           or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,200}", model)))):
             raise AgentTaskError("Invalid agent activity.")
 
-    def _start_event(self, record: dict, *, stage: str, kind: str, tool: str | None = None) -> int:
+    @staticmethod
+    def _public_event(row: sqlite3.Row) -> dict:
+        event = {key: row[key] for key in _EVENT_FIELDS}
+        if "model" in row.keys() and row["model"] is not None:
+            event["model"] = row["model"]
+        return event
+
+    def _start_event(
+        self, record: dict, *, stage: str, kind: str, tool: str | None = None, model: str | None = None,
+    ) -> int:
         """Insert content-free activity inside an existing fenced transaction."""
         if tool == "coding_workspace" and not record["coding_workspace"]:
             raise AgentTaskAccessError("This Agent does not have a coding workspace.")
         seq = self._conn.execute(
             "SELECT COALESCE(MAX(seq),0)+1 FROM app_agent_events WHERE task_id=?", (record["task_id"],),
         ).fetchone()[0]
-        self._conn.execute(
-            "INSERT INTO app_agent_events(task_id,user_id,seq,attempt,fence,stage,kind,state,tool,created_at) "
-            "VALUES (?,?,?,?,?,?,?,'started',?,?)",
-            (record["task_id"], record["user_id"], seq, record["attempts"], record["fence"],
-             stage, kind, tool, _stamp(self._clock())),
-        )
+        values = (record["task_id"], record["user_id"], seq, record["attempts"], record["fence"],
+                  stage, kind, tool, _stamp(self._clock()))
+        if model is None:
+            self._conn.execute(
+                "INSERT INTO app_agent_events(task_id,user_id,seq,attempt,fence,stage,kind,state,tool,created_at) "
+                "VALUES (?,?,?,?,?,?,?,'started',?,?)", values,
+            )
+        else:
+            self._conn.execute(
+                "INSERT INTO app_agent_events(task_id,user_id,seq,attempt,fence,stage,kind,state,tool,created_at,model) "
+                "VALUES (?,?,?,?,?,?,?,'started',?,?,?)", (*values, model),
+            )
         self._conn.execute(
             "DELETE FROM app_agent_events WHERE task_id=? AND seq<=?",
             (record["task_id"], seq - _EVENT_LIMIT),
@@ -503,10 +520,10 @@ class AgentsRepository:
 
     async def start_event(
         self, *, task_id: str, lease_token: str, fence: int,
-        stage: str, kind: str, tool: str | None = None,
+        stage: str, kind: str, tool: str | None = None, model: str | None = None,
     ) -> int:
         """Observe a dispatch without changing task revisions, charges or notices."""
-        self._event_identity(stage, kind, tool)
+        self._event_identity(stage, kind, tool, model)
 
         def work() -> int:
             record = self._lease(task_id, lease_token, fence)
@@ -515,7 +532,7 @@ class AgentsRepository:
             self._budget(record)
             if stage != "title" and self._internal(record)["current_step"] != stage:
                 raise AgentTaskConflictError("Agent step changed.")
-            return self._start_event(record, stage=stage, kind=kind, tool=tool)
+            return self._start_event(record, stage=stage, kind=kind, tool=tool, model=model)
 
         return await asyncio.to_thread(self._transaction, work)
 
@@ -589,7 +606,7 @@ class AgentsRepository:
                 oldest = self._conn.execute(
                     "SELECT MIN(seq) FROM app_agent_events WHERE task_id=?", (task_id,),
                 ).fetchone()[0]
-                return {"items": [{key: row[key] for key in _EVENT_FIELDS} for row in rows[:limit]],
+                return {"items": [self._public_event(row) for row in rows[:limit]],
                         "has_more": len(rows) > limit, "truncated": oldest is not None and oldest > 1}
 
         return await asyncio.to_thread(work)
@@ -603,7 +620,7 @@ class AgentsRepository:
                     "SELECT * FROM app_agent_events WHERE task_id=? AND user_id=? AND seq=?",
                     (task_id, user_id, item["seq"]),
                 ).fetchone()
-                if row is None or {key: row[key] for key in _EVENT_FIELDS} != item:
+                if row is None or self._public_event(row) != item:
                     raise AgentTaskConflictError("Agent activity changed. Refresh before trying again.")
             oldest = self._conn.execute(
                 "SELECT MIN(seq) FROM app_agent_events WHERE task_id=?", (task_id,),

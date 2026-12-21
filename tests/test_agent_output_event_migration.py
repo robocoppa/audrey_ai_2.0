@@ -75,10 +75,11 @@ async def test_schema45_preserves_schema44_events_and_bounds_output_read_stages(
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 52
+        assert upgraded.schema_version == 53
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before_events
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
-        assert [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_events ORDER BY task_id,seq")] == before_rows
+        after_rows = [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_events ORDER BY task_id,seq")]
+        assert after_rows == [{**row, "model": None} for row in before_rows]
         await upgraded.agents.finish_event(**lease(task), seq=pending, duration_ms=11, input_tokens=49, output_tokens=20)
         seq = await upgraded.agents.start_event(**lease(task), stage="review", kind="tool", tool="read_output_file")
         await upgraded.agents.finish_event(**lease(task), seq=seq, duration_ms=2)

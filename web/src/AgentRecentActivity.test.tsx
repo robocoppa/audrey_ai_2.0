@@ -13,6 +13,18 @@ const page = (items: api.AgentEvent[], has_more = false, truncated = false): api
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("AgentRecentActivity", () => {
+  it("names the model recorded for each call and keeps older calls without a tag readable", async () => {
+    vi.spyOn(api, "listAgentEvents").mockResolvedValue(page([
+      event({ seq: 3, model: "qwen4:latest" }),
+      event({ seq: 2, stage: "plan", model: null, state: "completed", finished_at: "2026-11-03T14:00:01Z" }),
+      event({ stage: "title", model: "qwen3.5:4b", state: "failed", finished_at: "2026-11-03T14:00:01Z" }),
+    ]));
+    render(<AgentRecentActivity task={task} visible />);
+    const [work, plan, title] = await screen.findAllByRole("listitem");
+    expect(within(work).getByText("qwen4:latest")).toBeVisible();
+    expect(within(plan).getByText("Local model")).toBeVisible();
+    expect(within(title).getByText("qwen3.5:4b")).toBeVisible();
+  });
   it("labels a selected-file read without rendering source text", async () => {
     vi.spyOn(api, "listAgentEvents").mockResolvedValue(page([
       event({ kind: "tool", tool: "read_selected_file", state: "completed", finished_at: "2026-11-03T14:00:01Z" }),

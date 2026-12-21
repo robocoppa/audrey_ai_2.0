@@ -254,6 +254,8 @@ async def execute(s, *, quota_failure=False):
     stages = [item for item in events if item["kind"] == "stage"]
     require(len(models) == 5 and all(item["state"] == "completed" for item in models),
             "Model calls were missing or reported inaccurate completion states.")
+    require(all(item.get("model") == "qwen4:latest" for item in models),
+            "Model activity did not name the local model that handled the request.")
     require(all(item["input_tokens"] == 13 and item["output_tokens"] == 7 for item in models),
             "Model usage counts were not recorded from the actual reply transport.")
     require(len(tools) == 1 and tools[0]["tool"] == "create_file"
@@ -265,8 +267,10 @@ async def execute(s, *, quota_failure=False):
     require(all(value not in encoded for value in [chosen.text, chosen.name, output,
         "OBJECTIVE_MUST_NOT_BE_COPIED_TO_EVENTS", "REASONING_MUST_NOT_BE_COPIED_TO_EVENTS", str(s.root)]),
         "Execution history copied source, prompt, reasoning, output or private path content.")
-    require(all(set(item) == {"seq", "attempt", "stage", "kind", "state", "tool", "created_at", "finished_at",
-        "duration_ms", "input_tokens", "output_tokens"} for item in events), "History returned unexpected metadata fields.")
+    expected_fields = {"seq", "attempt", "stage", "kind", "state", "tool", "created_at", "finished_at",
+                       "duration_ms", "input_tokens", "output_tokens"}
+    require(all(set(item) == (expected_fields | {"model"} if item["kind"] == "model" else expected_fields)
+                for item in events), "History returned unexpected metadata fields.")
     if quota_failure:
         require(not saved.get("outputs"), "Quota-refused output was still published.")
     else:

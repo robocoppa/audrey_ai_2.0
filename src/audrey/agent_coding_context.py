@@ -7,7 +7,11 @@ import re
 from typing import Any
 
 from audrey.agent_code_syntax import python_syntax_issues
-from audrey.agent_dispatch import WORK_CHECKPOINT_SUMMARY_BYTES
+from audrey.agent_dispatch import (
+    WORK_CHECKPOINT_SUMMARY_BYTES,
+    AgentWorkCheckpoint,
+    checkpoint_text,
+)
 from audrey.app_state.agent_projects import token_count
 
 # Prompt and reply have to fit in the same Ollama context. Reserve 16K for
@@ -105,13 +109,48 @@ def coding_stop_detail(stage: str, evidence: dict) -> str:
 
 
 def coding_checkpoint_summary(report: str) -> str:
-    """Keep the conclusion and remaining actions as well as the start of a long report."""
-    raw = report.encode("utf-8")
-    if len(raw) <= WORK_CHECKPOINT_SUMMARY_BYTES:
-        return report
-    omitted = "\n[…]\n"
-    keep = (WORK_CHECKPOINT_SUMMARY_BYTES - len(omitted.encode())) // 2
-    return raw[:keep].decode("utf-8", "ignore") + omitted + raw[-keep:].decode("utf-8", "ignore")
+    return checkpoint_text(report, WORK_CHECKPOINT_SUMMARY_BYTES)
+
+
+def coding_handoff(
+    context: dict, current: dict, *, revision: int, edited_revision: int | None,
+) -> AgentWorkCheckpoint | None:
+    """Use changes made during this pass only. Repeating a test or export is not new work."""
+    initial = context["current_workspace"]
+    if revision != (edited_revision if edited_revision is not None else initial["revision"]):
+        return None
+    facts = []
+    next_step = "Check the remaining requirements against the saved source and current downloads. Finish any outstanding work."
+    if edited_revision is not None and edited_revision > initial["revision"]:
+        facts.append(f"Saved workspace revision {revision}.")
+    receipt = current.get("test_result")
+    previous = initial.get("test_result") or {}
+    if receipt and receipt["current"] and receipt["revision"] == revision and any(
+        receipt[key] != previous.get(key) for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
+    ):
+        status = receipt["status"]
+        outcome = {
+            "passed": "passed", "failed": "failed", "timeout": "timed out",
+            "error": "encountered an error", "no_tests": "found no runnable tests",
+        }[status]
+        facts.append(f"The Python test run for revision {revision} {outcome}.")
+        if status != "passed":
+            next_step = (
+                "Check the recorded test result against the saved source. "
+                "If repairs were requested, address the cause and retest the changed revision. "
+                "Otherwise report the outcome and finish the requested work."
+            )
+    existing = {item["file_id"] for item in context["current_output_files"]}
+    if any(item["current"] is True and item.get("workspace_revision") == revision
+           and item["file_id"] not in existing for item in current["outputs"]):
+        facts.append(f"Saved a workspace ZIP for revision {revision}.")
+    if not facts:
+        return None
+    return AgentWorkCheckpoint(
+        label=f"Workspace revision {revision}",
+        summary=" ".join(facts),
+        next_step=next_step,
+    )
 
 
 def _cost(value: Any) -> int:

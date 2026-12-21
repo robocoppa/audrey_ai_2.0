@@ -692,6 +692,7 @@ export interface AgentEvent {
   stage: "plan" | "research" | "review" | "title";
   kind: "stage" | "model" | "tool";
   state: "started" | "completed" | "failed" | "interrupted";
+  model?: string | null;
   tool: "web_search" | "web_fetch" | "create_file" | "read_selected_file" | "search_selected_file" | "read_output_file" | "calculate" | "save_progress" | "coding_workspace" | null;
   created_at: string;
   finished_at: string | null;
@@ -720,6 +721,8 @@ export async function listAgentEvents(taskId: string, signal?: AbortSignal, befo
       || !["plan", "research", "review", "title"].includes(event.stage)
       || !["stage", "model", "tool"].includes(event.kind)
       || !["started", "completed", "failed", "interrupted"].includes(event.state)
+      || (event.model != null && (event.kind !== "model" || typeof event.model !== "string"
+        || !/^[a-zA-Z0-9._:/-]{1,200}$/u.test(event.model)))
       || (event.kind === "tool" ? !["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file", "read_output_file", "calculate", "save_progress", "coding_workspace"].includes(event.tool ?? "") : event.tool !== null)
       || (["calculate", "search_selected_file", "read_output_file", "coding_workspace"].includes(event.tool ?? "") && !["research", "review"].includes(event.stage))
       || (event.tool === "save_progress" && event.stage !== "research")
@@ -729,8 +732,8 @@ export async function listAgentEvents(taskId: string, signal?: AbortSignal, befo
     throw new ApiError(502, "This agent’s activity could not be read. Try again.");
   }
   return { has_more: result.has_more, truncated: result.truncated,
-    items: result.items.map(({ seq, attempt, stage, kind, state, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }) => (
-      { seq, attempt, stage, kind, state, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }
+    items: result.items.map(({ seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }) => (
+      { seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }
     )) };
 }
 
