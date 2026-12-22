@@ -71,6 +71,7 @@ from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agents import CODING_PERMISSIONS
 from audrey.app_state.titles import normalize_agent_title
 from audrey.background_admission import BackgroundGenerationGate
+from audrey.metrics import agent_discarded_replies, agent_skipped_questions
 from audrey.model_catalog import resolve_model
 from audrey.models.ollama import OllamaClient, OllamaError, generation_budget
 from audrey.pipeline.prompts import (
@@ -164,6 +165,8 @@ _ROUTINE_PREFERENCE = re.compile(
 class _IncompleteAgentOutputError(AgentDispatchStoppedError):
     """A model call ended without complete usable text."""
 
+    metric_reason = "invalid"
+
 
 class _RetryableAgentOutputError(_IncompleteAgentOutputError):
     """A fresh concise coding reply can recover without replaying tools."""
@@ -174,16 +177,19 @@ class _RetryableAgentOutputError(_IncompleteAgentOutputError):
 class _AgentOutputLimitError(_RetryableAgentOutputError):
     """Ollama explicitly stopped this generation at its output limit."""
 
+    metric_reason = "length"
     detail = "reached the model's token limit"
 
 
 class _EmptyAgentOutputError(_RetryableAgentOutputError):
     """A completed generation yielded neither text nor an actionable tool call."""
 
+    metric_reason = "empty"
     detail = "returned no report text"
 
 
 class _OversizedAgentReportError(_RetryableAgentOutputError):
+    metric_reason = "oversized"
     detail = "exceeded the saved report size"
 
 
@@ -385,6 +391,7 @@ def _clarification_result(result: str, task: dict, *, step_id: str) -> str | Age
         raise invalid("question_too_large")
     requests = task.get("input_requests", [])
     if _question_already_answered(question, requests):
+        agent_skipped_questions.labels(reason="answered").inc()
         raise invalid(
             "answered_question",
             message="The agent repeated a question you already answered.",
@@ -815,7 +822,10 @@ class _LocalOnlyClient:
             await self._finish_event(call, "completed")
             self._require_active()
             return response
-        except BaseException:
+        except BaseException as exc:
+            # Count once per rejected response, even if a later retry succeeds.
+            if isinstance(exc, _IncompleteAgentOutputError):
+                agent_discarded_replies.labels(reason=exc.metric_reason).inc()
             with suppress(Exception):
                 await self._finish_event(call, "failed")
             raise
@@ -1853,6 +1863,7 @@ class ResearchAgentExecutor:
                 return
             content = message.get("content")
             if isinstance(content, str) and content.strip().upper() == "CONTINUE" and not message.get("tool_calls"):
+                agent_skipped_questions.labels(reason="review").inc()
                 logger.info("Agent skipped an unnecessary follow-up task=%s stage=%s", task["id"], step_id)
                 raise AgentClarificationRejectedError(
                     "The agent kept asking for confirmation of information it already had.",

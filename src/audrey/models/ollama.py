@@ -21,11 +21,18 @@ from typing import Any, Never
 
 import httpx
 
-from audrey.metrics import model_seconds, model_tokens_total, model_usage_observations_total
+from audrey.metrics import (
+    model_load_seconds,
+    model_seconds,
+    model_tokens_total,
+    model_usage_observations_total,
+)
+from audrey.models.registry import _location_from_tag
 from audrey.processing_policy import (
     ProcessingPolicyError,
     current_processing_policy,
 )
+from audrey.scheduling import current_local_workload
 
 log = logging.getLogger(__name__)
 
@@ -372,6 +379,7 @@ class _GenerationObservation:
 
     def __init__(self, model: str) -> None:
         self.model = model
+        self.workload = current_local_workload()
         self.started_at = time.perf_counter()
         self.recorded = False
 
@@ -384,6 +392,20 @@ class _GenerationObservation:
         )
         if body is None:
             return
+        # Ollama reports nanoseconds for both warm and cold loads. Only use
+        # provider metadata to exclude remote calls, never as a label.
+        load_ns = body.get("load_duration")
+        reported_model = body.get("model", self.model)
+        if (
+            outcome == "ok" and type(load_ns) is int and 0 <= load_ns <= 2**63 - 1
+            and _location_from_tag(self.model.strip().lower()) == "local"
+            and isinstance(reported_model, str)
+            and _location_from_tag(reported_model.strip().lower()) == "local"
+            and not body.get("remote_model") and not body.get("remote_host")
+        ):
+            model_load_seconds.labels(model=self.model, workload=self.workload).observe(
+                load_ns / 1_000_000_000,
+            )
         fields = (
             ("input", "prompt_eval_count"),
             ("output", "eval_count"),

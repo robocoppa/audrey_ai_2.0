@@ -6,6 +6,7 @@ import json
 from contextlib import aclosing
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.metrics import agent_discarded_replies
 from audrey.models.ollama import OllamaClient, OllamaError
 
 
@@ -38,6 +39,8 @@ async def agent_reply(client: OllamaClient, *, step_id: str, **kwargs) -> tuple[
             text, thinking = msg.get("content", ""), msg.get("thinking", "")
             tools = msg.get("tool_calls", [])
             if not isinstance(text, str):
+                # An invalid frame never reaches the completed-reply validator.
+                agent_discarded_replies.labels(reason="invalid").inc()
                 label = "Work" if step_id == "research" else "Review"
                 raise AgentDispatchStoppedError(f"{label} returned invalid report text.")
             if not isinstance(thinking, str) or not isinstance(tools, list):

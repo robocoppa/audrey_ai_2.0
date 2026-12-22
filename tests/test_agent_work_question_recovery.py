@@ -11,6 +11,7 @@ from test_agent_executor import state as state
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest
 from audrey.agent_executor import _reported_work_question
 from audrey.agent_runtime import AgentRuntime
+from audrey.metrics import agent_skipped_questions
 from audrey.pipeline.prompts import AGENT_PLAN_SYSTEM, AGENT_REVIEW_SYSTEM
 
 QUESTION = "What is your approved spending ceiling for this purchase?"
@@ -106,8 +107,11 @@ async def test_repeated_reconfirmation_stops_after_the_existing_single_correctio
     question = "Should I keep Morgan responsible and prepare the checklist for the agreed Tuesday cutoff?"
     state.responses.extend([_answer(json.dumps({"input_request": question}))] * 2)
     state.follow_up_responses.extend([_answer("CONTINUE"), _answer("CONTINUE")])
+    skipped = agent_skipped_questions.labels(reason="review")
+    baseline = skipped._value.get()
     before = len(_content_requests(state))
     assert await runtime.run_once()
+    assert skipped._value.get() == baseline + 2
     failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=waiting["id"])
     assert failed["status"] == "failed" and "kept asking for confirmation" in failed["error"]
     assert len(failed["input_requests"]) == 1 and len(_content_requests(state)[before:]) == 2
@@ -217,9 +221,12 @@ async def test_reported_work_blocker_waits_then_continues_same_agent_without_inv
     assert queued["id"] == created["id"]
     repeated = (json.dumps({"input_request": QUESTION.upper().replace(" ", "  ").rstrip("?")})
                 if real_checkpoint else REPORTED_BLOCKER)
+    skipped = agent_skipped_questions.labels(reason="answered")
+    baseline = skipped._value.get()
     state.responses.extend([_answer(repeated), _answer("The $131.00 purchase is within the approved $200.00 ceiling."),
                             _answer("The purchase has $69.00 remaining against the approved ceiling.")])
     assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    assert skipped._value.get() == baseline + 1
     completed = await state.store.agents.get(user_id=state.owner.user_id, task_id=created["id"])
     assert completed["id"] == created["id"] and completed["status"] == "completed"
     assert completed["steps"][0]["result"] == plan

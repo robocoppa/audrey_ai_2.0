@@ -6,10 +6,16 @@ Each metric is tied to a specific operational question:
   audrey_pipeline_total            — fast/deep ratio + outcome counts
   audrey_dispatch_total            — which model is actually being picked
   audrey_model_seconds             — per-model latency and terminal outcomes
+  audrey_model_load_seconds        — local Ollama load duration when reported
   audrey_model_tokens_total        — provider-reported input/output/cache tokens
   audrey_model_usage_observations_total — calls reporting each usage field
   audrey_gpu_gate_wait_seconds     — local-model queue wait time
   audrey_gpu_slot_seconds_total    — occupied GPU slot time by workload and handoff reason
+  audrey_gpu_slot_turns_total      — released GPU turns by workload and handoff reason
+  audrey_gpu_background_block_seconds — initial chat wait behind fully occupied background slots
+  audrey_gpu_contested_streak_max — longest sequence of GPU releases with contested starts
+  audrey_agent_discarded_replies_total — incomplete agent model replies by cause
+  audrey_agent_skipped_questions_total — proposed questions blocked by saved answers or review
   audrey_kb_search_seconds         — KB query latency (text/image; merged or not)
   audrey_kb_search_hits            — hits returned per query (zero = retrieval miss)
   audrey_video_describe_seconds    — per-keyframe vision latency (phase 38 input)
@@ -107,6 +113,13 @@ model_seconds = Histogram(
     buckets=_MODEL_BUCKETS,
 )
 
+model_load_seconds = Histogram(
+    "audrey_model_load_seconds",
+    "Load time reported by local Ollama for successful generations. Includes warm calls.",
+    labelnames=("model", "workload"),
+    buckets=(0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 45.0, 90.0, 180.0),
+)
+
 # Only provider-reported counts enter these counters. An observation of zero
 # is distinct from an absent field; neither counter estimates billed cost.
 model_tokens_total = Counter(
@@ -136,6 +149,40 @@ gpu_slot_seconds = Counter(
     "audrey_gpu_slot_seconds_total",
     "Occupied local GPU slot seconds, including model loading. Share, chat and aging are contested grants.",
     labelnames=("workload", "reason"),
+)
+
+gpu_slot_turns = Counter(
+    "audrey_gpu_slot_turns_total",
+    "Released local GPU turns that entered service, by workload and handoff reason.",
+    labelnames=("workload", "reason"),
+)
+
+gpu_background_block_seconds = Histogram(
+    "audrey_gpu_background_block_seconds",
+    "Interactive wait until the first release when all GPU slots started out running background calls.",
+    buckets=(*_GATE_BUCKETS, 60.0, 120.0, 300.0),
+)
+
+gpu_background_share_target = Gauge(
+    "audrey_gpu_background_share_target",
+    "Configured target fraction of contested GPU slot time for background work.",
+)
+
+gpu_contested_streak_max = Gauge(
+    "audrey_gpu_contested_streak_max",
+    "Most consecutive released GPU turns that began with both workloads queued, since startup.",
+)
+
+agent_discarded_replies = Counter(
+    "audrey_agent_discarded_replies_total",
+    "Agent model replies discarded at generation validation, including recovered attempts.",
+    labelnames=("reason",),
+)
+
+agent_skipped_questions = Counter(
+    "audrey_agent_skipped_questions_total",
+    "Agent questions suppressed as already answered or by the local follow-up review.",
+    labelnames=("reason",),
 )
 
 local_admission_wait_seconds = Histogram(
@@ -497,10 +544,17 @@ __all__ = [
     "skill_selection_seconds",
     "dispatch_total",
     "model_seconds",
+    "model_load_seconds",
     "model_tokens_total",
     "model_usage_observations_total",
     "gpu_gate_wait_seconds",
     "gpu_slot_seconds",
+    "gpu_slot_turns",
+    "gpu_background_block_seconds",
+    "gpu_background_share_target",
+    "gpu_contested_streak_max",
+    "agent_discarded_replies",
+    "agent_skipped_questions",
     "local_admission_wait_seconds",
     "kb_search_seconds",
     "kb_search_hits",

@@ -40,6 +40,7 @@ from audrey.kb.file_deletion import FileOperationLocks
 from audrey.kb.storage_lifecycle import StorageLifecycle
 from audrey.kb.uploads_db import UploadsDB
 from audrey.kb.user_store import sanitize_user
+from audrey.metrics import agent_discarded_replies
 from audrey.models.health import HealthTracker
 from audrey.models.ollama import GenerationUsageError, OllamaClient, OllamaError
 from audrey.pipeline.fair_gate import FairLocalGate
@@ -2622,10 +2623,14 @@ async def test_truncated_or_empty_outputs_identify_the_actual_stage(
     state, step_id, content, reason, detail
 ):
     task = await _step(state, step_id)
+    cause = "length" if reason == "length" else "empty" if isinstance(content, str) else "invalid"
+    discarded = agent_discarded_replies.labels(reason=cause)
+    before = discarded._value.get()
     state.responses.append(_answer(content, done_reason=reason))
     label = "Work" if step_id == "research" else step_id.capitalize()
     with pytest.raises(AgentDispatchStoppedError, match=f"{label} {detail}"):
         await state.executor(task, step_id)
+    assert discarded._value.get() == before + 1
     assert not state.tool_requests
 
 

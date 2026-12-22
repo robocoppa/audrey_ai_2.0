@@ -13,8 +13,12 @@ import httpx
 import pytest
 from prometheus_client import CollectorRegistry, Counter, Histogram
 
+from audrey.agent_stream import agent_reply
+from audrey.background_admission import BackgroundGenerationGate
 from audrey.models import ollama
 from audrey.models.ollama import OllamaClient, OllamaError, observe_model_calls
+from audrey.pipeline.fair_gate import FairLocalGate
+from audrey.routes.inflight import UserInflightRegistry
 
 _MODEL = "writer:latest"
 _MESSAGES = [{"role": "user", "content": "Reply briefly."}]
@@ -32,6 +36,10 @@ def model_metrics(monkeypatch: pytest.MonkeyPatch) -> CollectorRegistry:
         Histogram(
             "audrey_model_seconds", "Model duration", ("model", "outcome"), registry=registry,
         ),
+    )
+    monkeypatch.setattr(
+        ollama, "model_load_seconds",
+        Histogram("audrey_model_load_seconds", "Local model loads", ("model", "workload"), registry=registry),
     )
     for name in ("model_tokens_total", "model_usage_observations_total"):
         monkeypatch.setattr(
@@ -114,6 +122,38 @@ async def test_completion_reports_provider_usage(model_metrics: CollectorRegistr
     assert result == ([body] if path == "stream" else body)
     _assert_outcome(model_metrics, "ok")
     _assert_usage(model_metrics, {"input": 12, "output": 4, "cached_input": 7})
+
+
+async def test_load_times_distinguish_agent_streams_and_interactive_chat(model_metrics: CollectorRegistry):
+    gate = BackgroundGenerationGate(FairLocalGate(), UserInflightRegistry(max_inflight_per_user=1))
+    frames = [
+        {"done": False, "load_duration": 987654321},
+        {"done": True, "done_reason": "stop", "load_duration": 2_500_000_000},
+    ]
+    async with _client(lambda _: httpx.Response(200, content=b"".join(map(_wire_frame, frames)))) as client:
+        async with gate.acquire(_MODEL, location="local", user_id="agent-owner"):
+            await agent_reply(client, step_id="research", model=_MODEL, messages=_MESSAGES)
+    await _complete({"done": True, "load_duration": 0}, "chat")
+    await _complete({"done": True, "load_duration": 125_000_000, "model": "other-name"}, "chat")
+    for workload, count, seconds in (("background", 1, 2.5), ("interactive", 2, 0.125)):
+        labels = {"model": _MODEL, "workload": workload}
+        assert model_metrics.get_sample_value("audrey_model_load_seconds_count", labels) == count
+        assert model_metrics.get_sample_value("audrey_model_load_seconds_sum", labels) == seconds
+
+
+@pytest.mark.parametrize("path", ["chat", "stream"])
+async def test_only_confirmed_local_load_durations_are_measured(model_metrics: CollectorRegistry, path: str):
+    for invalid in (None, True, False, "4", -1, 1.0, 2**63):
+        await _complete({"done": True, "load_duration": invalid}, path)
+    await _complete({"done": True}, path)
+    for overrides in (
+        {"done": False}, {"error": "failed"}, {"model": "provider:cloud"},
+        {"remote_host": "https://remote.example"}, {"remote_model": "provider"},
+    ):
+        await _complete({"done": True, "load_duration": 123, **overrides}, path)
+    for model in ("writer:cloud", "writer:1214-cloud"):
+        await _complete({"done": True, "load_duration": 123}, path, model=model)
+    assert not any(m.samples for m in model_metrics.collect() if m.name == "audrey_model_load_seconds")
 
 
 @pytest.mark.parametrize("path", ["chat", "stream"])
@@ -203,14 +243,17 @@ async def test_provider_error_counts_once_and_only_terminal_usage_is_reported(
 async def test_duplicate_terminal_frames_do_not_double_count_or_include_partial_usage(model_metrics: CollectorRegistry):
     frames = [
         {"done": False, "eval_count": 100},
-        {"done": True, "prompt_eval_count": 7, "eval_count": 4},
-        {"done": True, "prompt_eval_count": 99, "eval_count": 99},
+        {"done": True, "prompt_eval_count": 7, "eval_count": 4, "load_duration": 1_000_000_000},
+        {"done": True, "prompt_eval_count": 99, "eval_count": 99, "load_duration": 999},
         {"error": "late frame"},
     ]
     async with _client(lambda _request: httpx.Response(200, content=b"".join(map(_wire_frame, frames)))) as client:
         assert [chunk async for chunk in client.chat_stream(model=_MODEL, messages=_MESSAGES)] == frames
     _assert_outcome(model_metrics, "ok")
     _assert_usage(model_metrics, {"input": 7, "output": 4})
+    labels = {"model": _MODEL, "workload": "interactive"}
+    assert model_metrics.get_sample_value("audrey_model_load_seconds_count", labels) == 1
+    assert model_metrics.get_sample_value("audrey_model_load_seconds_sum", labels) == 1
 
 
 @pytest.mark.parametrize("reason", ["stop", "length"])

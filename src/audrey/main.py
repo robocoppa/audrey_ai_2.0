@@ -43,6 +43,7 @@ from audrey.kb.reconcile import KBReconciler
 from audrey.kb.storage_lifecycle import StorageLifecycle
 from audrey.kb.uploads_db import UploadsDB, reconcile_with_qdrant
 from audrey.kb.watcher import KBWatcher
+from audrey.metrics import gpu_background_share_target
 from audrey.metrics import render as render_metrics
 from audrey.models.health import HealthTracker
 from audrey.models.ollama import OllamaClient
@@ -145,6 +146,7 @@ async def lifespan(app: FastAPI):
     gpu_concurrency = int(cfg.raw.get("gpu", {}).get("concurrency", 1))
     fairness_cfg = cfg.raw.get("fairness", {}) or {}
     scheduling = LocalSchedulingSettings.model_validate(fairness_cfg)
+    gpu_background_share_target.set(scheduling.background_gpu_share)
     gate = FairLocalGate(
         concurrency=gpu_concurrency,
         background_aging_seconds=scheduling.background_aging_seconds,

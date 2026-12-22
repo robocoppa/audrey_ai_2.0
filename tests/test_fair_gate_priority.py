@@ -7,7 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from audrey.metrics import gpu_gate_wait_seconds, gpu_slot_seconds, local_admission_wait_seconds
+from audrey.metrics import (
+    gpu_background_block_seconds,
+    gpu_contested_streak_max,
+    gpu_gate_wait_seconds,
+    gpu_slot_seconds,
+    gpu_slot_turns,
+    local_admission_wait_seconds,
+)
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.scheduling import local_workload
 
@@ -372,13 +379,99 @@ async def test_gpu_occupancy_counts_running_time_only_and_keeps_owners_private(c
     log = []
     caplog.set_level("INFO", logger="audrey.pipeline.fair_gate")
     counter = gpu_slot_seconds.labels(workload="interactive", reason="chat")
+    turns = gpu_slot_turns.labels(workload="interactive", reason="chat")
     before = counter._value.get()
+    turns_before = turns._value.get()
     async with gate.acquire("private-model", location="local", user_id="sensitive-holder"):
         agent = await _enqueue(gate, log, "a", workload="background", user="sensitive-agent")
         chat = await _enqueue(gate, log, "b", user="sensitive-chat", clock=clock, duration=7)
         clock[0] = 12
     await asyncio.gather(agent, chat)
     assert counter._value.get() == before + 7
+    assert turns._value.get() == turns_before + 1
     assert "workload=interactive reason=chat wait_s=12.000" in caplog.text
     assert "sensitive" not in caplog.text and "private-model" not in caplog.text
-    assert all(set(s.labels) == {"workload", "reason"} for m in gpu_slot_seconds.collect() for s in m.samples)
+    for metric in (gpu_slot_seconds, gpu_slot_turns):
+        assert all(set(s.labels) == {"workload", "reason"} for m in metric.collect() for s in m.samples)
+
+
+async def test_longest_streak_excludes_uncontested_releases_and_separate_bursts(clock, monkeypatch):
+    gate = FairLocalGate()
+    log, peaks = [], []
+    monkeypatch.setattr(gpu_contested_streak_max, "set", peaks.append)
+    for count in (2, 1, 3):
+        async with gate.acquire("running", location="local"):
+            pending = [await _enqueue(gate, log, "agent", workload="background")]
+            pending.extend([await _enqueue(gate, log, "chat") for _ in range(count)])
+        # With no elapsed time there is no background credit. All the chats
+        # are contested starts and the final agent runs alone.
+        await asyncio.gather(*pending)
+        assert log[-1] == "agent"
+    assert peaks == [1, 2, 3]
+
+
+async def test_chat_block_ends_at_first_release_even_when_other_chats_go_first(clock, monkeypatch):
+    gate = FairLocalGate()
+    log, samples = [], []
+    monkeypatch.setattr(gpu_background_block_seconds, "observe", samples.append)
+    with local_workload("background"):
+        async with gate.acquire("agent", location="local"):
+            first = await _enqueue(gate, log, "first", clock=clock, duration=15)
+            clock[0] = 4
+            second = await _enqueue(gate, log, "second")
+            clock[0] = 10
+    await asyncio.gather(first, second)
+    assert log == ["first", "second"]
+    assert clock[0] == 25
+    assert samples == [10, 6]
+
+
+async def test_chat_block_requires_all_gpu_slots_running_background(clock, monkeypatch):
+    gate = FairLocalGate(concurrency=2)
+    log, samples = [], []
+    monkeypatch.setattr(gpu_background_block_seconds, "observe", samples.append)
+    with local_workload("background"):
+        async with gate.acquire("agent", location="local"):
+            with local_workload("interactive"):
+                async with gate.acquire("chat", location="local"):
+                    mixed = await _enqueue(gate, log, "mixed")
+                    clock[0] = 3
+            await mixed
+            async with gate.acquire("agent2", location="local"):
+                blocked = await _enqueue(gate, log, "blocked")
+                clock[0] = 10
+            await blocked
+            clock[0] = 20
+    assert log == ["mixed", "blocked"]
+    assert samples == [7]
+
+
+async def test_cancelled_grant_and_cpu_work_count_no_gpu_turn_or_block(clock, monkeypatch):
+    gate = FairLocalGate()
+    log, samples = [], []
+    monkeypatch.setattr(gpu_background_block_seconds, "observe", samples.append)
+    turns = gpu_slot_turns.labels(workload="interactive", reason="alone")
+    before = turns._value.get()
+    granted = asyncio.Event()
+
+    async def pause_grant():
+        granted.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(gate, "_after_waiter_granted", pause_grant)
+    with local_workload("background"):
+        async with gate.acquire("agent", location="local"):
+            cancelled = await _enqueue(gate, log, "cancelled")
+            clock[0] = 11
+        await granted.wait()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        cpu = FairLocalGate(stage="cpu_embeddings")
+        async with cpu.acquire("embed", location="local"):
+            task = await _enqueue(cpu, log, "cpu")
+            clock[0] = 17
+        await task
+    assert log == ["cpu"]
+    assert samples == []
+    assert turns._value.get() == before

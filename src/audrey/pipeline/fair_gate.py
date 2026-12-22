@@ -21,7 +21,14 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 
-from audrey.metrics import gpu_gate_wait_seconds, gpu_slot_seconds, local_admission_wait_seconds
+from audrey.metrics import (
+    gpu_background_block_seconds,
+    gpu_contested_streak_max,
+    gpu_gate_wait_seconds,
+    gpu_slot_seconds,
+    gpu_slot_turns,
+    local_admission_wait_seconds,
+)
 from audrey.pipeline.gpu_sharing import GpuSharing, Turn
 from audrey.scheduling import (
     ANON_USER_BUCKET,
@@ -36,6 +43,8 @@ log = logging.getLogger(__name__)
 class _Waiter(Turn):
     future: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     owner_slot: int = 0
+    blocked_at: float | None = None
+    first_release: float | None = None
 
 
 class FairLocalGate:
@@ -54,6 +63,9 @@ class FairLocalGate:
         self._stage = stage
         self._concurrency = concurrency
         self._available = concurrency
+        self._running_background = 0
+        self._contested_streak = 0
+        self._longest_streak = 0
         self._background_aging_seconds = background_aging_seconds
         self._waiters: OrderedDict[str, deque[_Waiter]] = OrderedDict()
         # Separate pointers preserve round-robin order within each eligible
@@ -86,6 +98,10 @@ class FairLocalGate:
                 self._reserve(turn)
                 queued = False
             else:
+                # Only attribute a chat's initial wait when every slot is
+                # already running background work. A pending grant can cancel.
+                if workload == "interactive" and self._running_background == self._concurrency:
+                    turn.blocked_at = time.monotonic()
                 self._waiters.setdefault(bucket, deque()).append(turn)
                 queued = True
 
@@ -115,6 +131,10 @@ class FairLocalGate:
         turn.started = time.monotonic()
         waited = time.perf_counter() - t0
         if self._stage == "gpu":
+            if workload == "background":
+                self._running_background += 1
+            elif turn.blocked_at is not None and turn.first_release is not None:
+                gpu_background_block_seconds.observe(turn.first_release - turn.blocked_at)
             if queued:
                 log.info(
                     "GPU handoff owner_slot=%d workload=%s reason=%s wait_s=%.3f",
@@ -153,7 +173,17 @@ class FairLocalGate:
                     turn, now, idle=not self._waiters and self._available + 1 == self._concurrency,
                 )
                 if turn.started is not None:
+                    if turn.workload == "background":
+                        self._running_background -= 1
                     gpu_slot_seconds.labels(workload=turn.workload, reason=turn.reason).inc(turn.elapsed(now))
+                    gpu_slot_turns.labels(workload=turn.workload, reason=turn.reason).inc()
+                    # Distinguish isolated choices from sustained contention.
+                    self._contested_streak = self._contested_streak + 1 if turn.contested else 0
+                    if self._contested_streak > self._longest_streak:
+                        self._longest_streak = self._contested_streak
+                        gpu_contested_streak_max.set(self._longest_streak)
+                if not self._waiters and self._available + 1 == self._concurrency:
+                    self._contested_streak = 0
 
             if not self._waiters:
                 self._available += 1
@@ -163,6 +193,10 @@ class FairLocalGate:
                 heads: dict[tuple[str, str], _Waiter] = {}
                 for bucket, queue in self._waiters.items():
                     for waiter in queue:
+                        # Later turns are scheduler queueing. Publish only
+                        # after admission so cancelled waiters add no sample.
+                        if waiter.blocked_at is not None and waiter.first_release is None:
+                            waiter.first_release = now
                         heads.setdefault((bucket, waiter.workload), waiter)
                 chosen = self._sharing.choose(
                     list(heads.values()), now, self._last_granted, turn.model if turn.started is not None else None,

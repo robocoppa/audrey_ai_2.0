@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestones 1–3 complete · Step 4 passed redirection and approval on Tower · Step 5 live testing underway**
+**December 22, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 measurement ready**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -350,14 +350,22 @@ Each milestone ends with an observable result.
     controlled clock. Confirm one Updates alert after recovery.
   - [x] Verify a qualifying offer on Tower. The first manual check on a
     sample page reported $99 plus $5 shipping and a $104 price alert.
-  - [ ] Verify that the totals refresh at completion, a repeat check leaves
-    one alert in Updates, and the saved schedule runs and expires on Tower.
+  - [x] Confirm on Tower that the totals refresh and repeating the same
+    check leaves one alert in Updates.
+  - [ ] Observe the scheduled check and expiry on Tower. Both are covered
+    with a controlled clock in the scheduler tests.
 - [ ] **6. Tune using measured behavior.** Track time to a verified milestone,
   interactive wait, model reloads, discarded work, repeated actions and
   unnecessary questions. Add specialized reviewers, parallel workers or
   separate compute only when the results justify them.
+  - [x] Separate the first wait for a running background call to release a
+    GPU slot from total interactive queue time. Measure contested turns,
+    time by workload, consecutive contested turns and provider load time.
+  - [x] Report verified ZIP timings, unchanged writes, rejected actions,
+    repeated tests, discarded replies and suppressed questions.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
+  - [ ] Compare latency, load time and progress before changing policy.
 
 ## First implementation and framework decision
 
@@ -415,6 +423,33 @@ by workload and reason. The reasons `chat`, `share` and `aging` indicate a
 choice between workloads. `free` and `alone` indicate no such choice. The
 CPU embedding queue, cloud calls and lightweight router are outside this
 GPU policy.
+
+### Reading the performance report
+
+On Tower, `docker exec audrey /opt/venv/bin/python -m audrey.agent_performance`
+reads the running backend's metrics and a read-only SQLite snapshot. It
+starts no model calls. The report contains aggregates across accounts and
+excludes names, task IDs, prompts, answers, code and file contents.
+
+- Runtime counters start over with the backend. The share uses occupied
+  seconds for released turns that began with both queues waiting. A short
+  sequence says little about sustained demand. Idle capacity remains free
+  for either workload.
+- Interactive wait is per local call. The initial delay is a subset for calls
+  that arrived while every GPU slot was running background work. It stops
+  at the first release and excludes later queueing. Ollama's load duration
+  includes warm calls. A slow load alone cannot prove a model was evicted.
+- Discarded replies count incomplete model responses even if retries succeed.
+  Suppressed questions distinguish matches to saved answers from a local
+  reviewer's judgment. Ordinary questions can still be necessary.
+- History covers the 20 most recently updated saved assignments across
+  restarts. For completed verified ZIPs, the clock runs from assignment
+  creation to the saved passing suite and acceptance replay. This includes
+  prior waits and retries and excludes any subsequent approval delay.
+  Repeated tests of a revision may be deliberate. Only the latest 64
+  finished action receipts per assignment are retained.
+
+### Framework choice
 
 Compare a small database-backed coordinator and a durable workflow framework
 using the same first two milestones. Require restart recovery, durable timers,
