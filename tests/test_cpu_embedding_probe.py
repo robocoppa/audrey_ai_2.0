@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "ops"))
 import check_cpu_embeddings as probe  # noqa: E402
 
+LEGACY_QWEN = "a1bc421fab36feed5e99823cf8a15fafaaa8b0f0b946e7ddeb2fce8c60d6ac12"
+
 
 @pytest.fixture
 def service(monkeypatch):
@@ -31,7 +33,9 @@ def service(monkeypatch):
         if path == "/api/tags":
             tags = [{"name": p.model, "digest": p.digest} for p in models.values()]
             if state.issue == "digest" or (state.issue == "changed" and state.requests):
-                tags[0]["digest"] = "0" * 64
+                tags[0]["digest"] = LEGACY_QWEN
+            if state.issue == "history_digest":
+                tags[1]["digest"] = "0" * 64
             return {"models": tags}
         if path == "/api/show":
             return {
@@ -41,7 +45,7 @@ def service(monkeypatch):
             }
         if path == "/api/ps":
             return {"models": [
-                {"name": model, "digest": models[model].digest,
+                {"name": model, "digest": "SECRET" if state.issue == "invalid_digest" else models[model].digest,
                  "size_vram": 123 if state.issue == "gpu" else 0}
                 for model in state.loaded
             ]}
@@ -86,6 +90,7 @@ def test_two_models_cold_warm_simultaneous_and_search_batches(service, capsys):
     assert output.count("16 short passages") == 2
     assert "PASS" in output and "greenhouse" not in output
     for profile in (service.text, service.history):
+        assert f"Verified {profile.model} ({profile.digest[:12]})" in output
         calls = [r for r in service.requests if r["model"] == profile.model]
         assert [len(r["input"]) for r in calls] == [1, 1, 1, 1, 17]
         assert all(r["truncate"] is False and r["keep_alive"] == "24h" for r in calls)
@@ -93,7 +98,7 @@ def test_two_models_cold_warm_simultaneous_and_search_batches(service, capsys):
         assert calls[-1]["input"][1:] == [profile.document(p) for p in probe._PASSAGES]
 
 
-@pytest.mark.parametrize("issue", ["digest", "remote", "weights", "redirect", "gpu"])
+@pytest.mark.parametrize("issue", ["digest", "history_digest", "remote", "weights", "redirect", "gpu", "invalid_digest"])
 def test_refuses_unverified_setup_before_embedding(service, capsys, issue):
     service.issue = issue
     service.loaded.add(service.text.model)
@@ -101,6 +106,13 @@ def test_refuses_unverified_setup_before_embedding(service, capsys, issue):
     assert not service.requests
     output = capsys.readouterr().out
     assert "FAIL setup" in output and "SECRET" not in output
+    assert ".. Keep current routing" not in output
+    if issue == "digest":
+        assert f"{service.text.model} digest mismatch" in output
+        assert service.text.digest in output and LEGACY_QWEN in output
+    if issue == "history_digest":
+        assert f"{service.history.model} digest mismatch" in output
+        assert service.history.digest in output and "0" * 64 in output
 
 
 @pytest.mark.parametrize("issue", ["dimension", "changed", "gpu", "evict"])

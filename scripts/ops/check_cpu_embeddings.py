@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import signal
 import threading
 import time
@@ -45,12 +46,29 @@ def _request(path: str, payload: dict | None = None) -> dict:
         return body
 
 
+def _mismatch(model: str, expected: str, reported: object) -> ProbeError:
+    # Never echo an unvalidated provider field, even on a failing setup.
+    if not isinstance(reported, str) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", reported):
+        return ProbeError(f"{model} returned an invalid digest")
+    return ProbeError(f"{model} digest mismatch. Expected {expected}, received {reported}")
+
+
 def _verify(profile: EmbeddingProfile) -> None:
-    policy = ProcessingPolicy({profile.model: profile.digest}, "http://127.0.0.1:11434")
-    policy.assert_local_model_metadata(
-        profile.model, installed_models=_request("/api/tags").get("models"),
-        metadata=_request("/api/show", {"model": profile.model}),
-    )
+    model = profile.model
+    policy = ProcessingPolicy({model: profile.digest}, "http://127.0.0.1:11434")
+    installed = _request("/api/tags").get("models")
+    try:
+        policy.assert_local_model_metadata(
+            model, installed_models=installed, metadata=_request("/api/show", {"model": model}),
+        )
+    except ProcessingPolicyError as error:
+        if error.code == "local_model_digest_mismatch":
+            # The policy already checked uniqueness and digest syntax. Use the
+            # same snapshot for diagnostics so a tag update cannot mask the error.
+            actual = next((row.get("digest") for row in installed
+                           if model in (row.get("name"), row.get("model"))), None)
+            raise _mismatch(model, profile.digest, actual) from None
+        raise ProbeError(f"{model} — {error}") from None
 
 
 def _resident(pins: dict[str, str]) -> set[str]:
@@ -60,8 +78,10 @@ def _resident(pins: dict[str, str]) -> set[str]:
     loaded = set()
     for row in rows:
         name = row.get("name") or row.get("model")
-        if name not in pins or name in loaded or row.get("digest") != pins[name]:
-            raise ProbeError("unexpected resident model or digest")
+        if name not in pins or name in loaded:
+            raise ProbeError("unexpected resident model")
+        if row.get("digest") != pins[name]:
+            raise _mismatch(name, pins[name], row.get("digest"))
         if type(row.get("size_vram")) is not int or row["size_vram"] != 0:
             raise ProbeError("CPU-only residency could not be confirmed")
         loaded.add(name)
@@ -110,6 +130,7 @@ def main() -> int:
             if not math.isfinite(limit) or limit <= 0:
                 raise ProbeError("invalid search budget")
             _verify(profile)
+            print(f"Verified {profile.model} ({profile.digest[:12]})")
             specs.append((profile, settings.get("keep_alive", "24h"), min(limit, 8)))
         pins = {profile.model: profile.digest for profile, _, _ in specs}
         if len(pins) != 2:
@@ -147,7 +168,7 @@ def main() -> int:
             raise ProbeError("warm workload reached or exceeded the search budget")
     except Exception as error:  # noqa: BLE001 — never print provider or configuration bodies
         detail = str(error) if isinstance(error, (ProbeError, ProcessingPolicyError)) else type(error).__name__
-        print(f"FAIL {stage} — {detail}. Keep current routing.")
+        print(f"FAIL {stage} — {detail.rstrip('.')}. Keep current routing.")
         return 2 if stage == "setup" else 1
     print("PASS Both models resident with zero VRAM. Synthetic checks fit. Verify real search under load.")
     return 0

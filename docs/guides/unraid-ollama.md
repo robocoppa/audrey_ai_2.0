@@ -84,8 +84,13 @@ Tower has a 32-core Threadripper 7970X, one NUMA node, 62 GiB of visible
 RAM and no swap. The separate CPU Ollama in `compose.cpu-embeddings.yaml`
 gets 12 CPUs worth of time and 10 GiB of RAM. It has a private network,
 no GPU access and read-only mounts for the blob store and the two pinned
-tag manifests. Recreate it after replacing either manifest. Generation and
-offline reindex migrations keep their existing endpoints.
+tag manifests. Ollama 0.40.25 on Tower uses the Qwen 4B embedding tag
+under `manifests-v2/ollama.com/library`. Its legacy file has a different
+digest. Nomic's `manifests/registry.ollama.ai/library` file matches the pin.
+The v2 tag can be a symlink to a manifest list. Compare the selected model
+digest from `/api/tags` with `config.yaml` before changing any mount.
+Recreate the service after replacing either manifest. Generation and offline
+reindex migrations keep their existing endpoints.
 
 Run `scripts/ops/check-cpu-embeddings-onbox.sh` before enabling this option.
 The disposable project runs independently of the active deployment. Check

@@ -43,15 +43,15 @@ def test_overlay_reuses_pinned_weights_without_gpu_host_ports_or_account_files()
     assert cpu["healthcheck"]["test"] == [
         "CMD", "env", "OLLAMA_HOST=127.0.0.1:11434", "ollama", "list",
     ]
-    # The list call creates both manifest paths. A parent tmpfs could obscure
-    # the host's weights and legacy manifests.
-    assert [mount for mount in cpu["tmpfs"] if mount.startswith("/models")] == [
-        "/models/manifests-v2:rw,nosuid,nodev,noexec,size=16m",
-    ]
+    # Both roots must exist without an empty tmpfs hiding the active v2 tag.
+    assert not any(mount.startswith("/models") for mount in cpu["tmpfs"])
     paths = {"/models/blobs"}
-    for section in ("text_embedding", "history_embedding"):
+    for section, root in (
+        ("text_embedding", "manifests-v2/ollama.com"),
+        ("history_embedding", "manifests/registry.ollama.ai"),
+    ):
         name, tag = config[section]["model"].split(":")
-        paths.add(f"/models/manifests/registry.ollama.ai/library/{name}/{tag}")
+        paths.add(f"/models/{root}/library/{name}/{tag}")
     assert {m["target"] for m in cpu["volumes"]} == paths
     for mount in cpu["volumes"]:
         assert mount["read_only"] and not mount["bind"]["create_host_path"]
