@@ -1043,6 +1043,23 @@ audio in 74 seconds**, about **7.6× faster than real time**. No word-error-rate
 or reference-transcript accuracy benchmark was retained. Successful ingestion
 and transcription do not establish accuracy.
 
+### CPU embeddings on Tower, December 21
+
+One isolated [CPU trial](../scripts/ops/check-cpu-embeddings-onbox.sh) on
+the Threadripper 7970X verified both pinned models. They stayed resident
+together with zero reported VRAM. The container had a CPU quota of 12 and
+a 10 GiB memory limit. Times include model identity and vector checks.
+
+| Model | Cold | Warm | Two simultaneous queries | Query with 16 short passages | Margin within 8s |
+|---|---:|---:|---:|---:|---:|
+| Qwen3 Embedding 4B (`df5bd2e3c74c`) | 3.33s | 0.42s | 0.71s / 0.50s | 6.58s | 1.42s |
+| Nomic Embed Text (`0a109f422b47`) | 0.51s | 0.20s | 0.30s / 0.31s | 1.10s | 6.90s |
+
+The Qwen batch came closest to the search deadline. Test related matches
+while Private chat is generating before making the change permanent.
+These synthetic samples establish neither full-length passage latency
+nor a speedup over the 681.7s Private turn.
+
 ### Nomic text embeddings
 
 Embeddings represent text numerically to retrieve passages with similar meaning.
