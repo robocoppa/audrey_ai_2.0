@@ -25,11 +25,13 @@ LOCAL_MODELS=(
   "qwen3.5:4b"
   # Primary Qwen generation tag for Chat, Agents, panels and summaries.
   "qwen4:latest"
-  # Mainline 3.8 for direct clients and comparisons with Qwen 4.
+  # Fast code and local coding drafts across Local, Deep and Research.
   "qwen3.8:latest"
-  # Nemotron drafts code. Muse leads local reasoning and general panels.
-  "nemotron-3.5-lightning:latest"
+  # Mistral synthesizes Local text answers. Muse leads general and reasoning drafts.
+  "mistral-5-nano:latest"
   "muse-glimmer-1.5:latest"
+  # Retain existing direct access.
+  "nemotron-3.5-lightning:latest"
   "llama4:latest"
   "qwen3-vl:32b"
   "llava:34b"

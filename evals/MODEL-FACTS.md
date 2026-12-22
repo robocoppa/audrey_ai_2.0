@@ -19,10 +19,10 @@ conclusion. It is a small practical study, not a general leaderboard.
   median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
   unsupported conclusions in its synthesis that the automated checks missed.
 
-- **Muse Glimmer 1.5** replaces the original Glimmer as the first worker
-  on Audrey Local's general and reasoning panels, including code review.
-  It handled conflicting evidence well and passed both Python tasks with
-  default thinking. Qwen 4 still synthesizes the answers and runs Agents.
+- **Mistral 5 Nano** combines the drafts for Local text answers, including
+  Private panels. It scored 35/36 on six synthesis replies. Muse Glimmer
+  1.5 drafts general answers and code reviews. Qwen 3.8 drafts code and
+  handles Fast coding. Qwen 4 handles Fast general chat, Agents and Watches.
 
 - **Qwen 3.8 combined good executable-code results with reliable tool selection
   in a narrow test.** It still made arithmetic, attribution, and source-handling
@@ -67,14 +67,14 @@ Exact tested tags are retained because `latest` can change over time.
 Immutable weight identifiers were not consistently recorded, which limits
 exact reproduction of older runs.
 
-**Current local models, December 18.** Qwen 4 and Qwen 3.8 use the mainline
+**Current local models, December 21.** Qwen 4 and Qwen 3.8 use the mainline
 `:latest` tags. The extra Qwen 3.8 quantization and context tags were retired.
 Qwen 3.5 4B still classifies requests and titles chats. Qwen3-VL 32B handles
 images and video frames. Document search uses Qwen3 Embedding 4B and
 conversation search uses Nomic Embed Text.
 
-**Qwen 4 rollout, December 6.** `qwen4:latest` replaces `qwen3.8:latest` in
-Audrey's active generation slots. Ollama lists tools, vision and thinking for
+**Qwen 4 rollout, December 6.** `qwen4:latest` initially replaced `qwen3.8:latest`
+across generation roles. Ollama lists tools, vision and thinking for
 the tag and introduced Qwen 4 support in v0.40.21. The Qwen 3.8 measurements
 below refer to the earlier tag. [Ollama model card](https://ollama.com/library/qwen4:latest)
 [Ollama v0.40.21 release](https://github.com/ollama/ollama/releases/tag/v0.40.21)
@@ -113,7 +113,7 @@ passed. Timing comparisons apply to the measured workload and setup.
 
 ### Mistral 5 Nano compared with local models, December 21
 
-**Mistral 5 Nano is a strong candidate for reviewing conflicting evidence.**
+**Mistral 5 Nano combines drafts for Local text answers.**
 On both draws `mistral-5-nano:latest` kept the staging and debug measurements
 separate and proposed a matched retest. Qwen 3.8 assumed build and customer
 conditions on one draw despite a perfect automated score. Across six synthesis
@@ -143,6 +143,24 @@ requests returned HTTP 400. Neither tested recall.
 [Comparison](results/2026-12-21-142437-mistral5-nano-onbox-compare.md) ·
 [Answers](results/2026-12-21-142437-mistral5-nano-onbox-answers.md) ·
 [Blind review](results/2026-12-21-142437-mistral5-nano-review.json)
+
+### Audrey model routing, December 21
+
+Fast uses Qwen 4 for general chat, Qwen 3.8 for code generation, DeepSeek
+V4.1 Flash 1214 for reasoning and Qwen3-VL for images. Code review counts
+as reasoning. Agents and Watches stay on local Qwen 4.
+
+Local and Private text panels pair Mistral 5 Nano with Muse Glimmer 1.5
+for general work and reasoning, or Qwen 3.8 for code. Mistral drafts last
+to reduce reloads, then combines the answers. Qwen 4 backs up general
+and reasoning synthesis. Qwen 3.8 backs up code synthesis.
+
+Mixed Deep uses the local draft model as backup for GLM 5.4 synthesis.
+That local draft comes from Mistral for general and reasoning tasks or
+Qwen 3.8 for code. Cloud uses Kimi K3.1 Pro for synthesis. Research uses
+GLM 5.4 to verify and write, DeepSeek to fact-check and Qwen 3.8 as its
+local code researcher. The December 21 comparison measured individual
+models. The revised panels still need live verification.
 
 ### Muse Glimmer 1.5 compared with local models, December 20
 

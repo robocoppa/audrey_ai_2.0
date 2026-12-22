@@ -15,7 +15,7 @@ retired=(
     qwen3-embedding:0.6b qwen3-embedding:8b embeddinggemma-2:latest
 )
 keep=(
-    muse-glimmer-1.5:latest
+    muse-glimmer-1.5:latest mistral-5-nano:latest
     glm-5.4:cloud kimi-k3.1-pro:cloud deepseek-v4.1-flash:1214-cloud
     qwen3.8:latest qwen4:latest qwen3.5:4b qwen3-vl:32b
     qwen3-embedding:4b nomic-embed-text:latest

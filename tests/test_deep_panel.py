@@ -77,11 +77,12 @@ def _cfg_with_pool(workers: list[str], registry_models: tuple, synth: str = "s")
     })
 
 
-def _prep(cfg, registry, health, *, subtasks=None, tools=None, capable=None, messages=None):
+def _prep(cfg, registry, health, *, subtasks=None, tools=None, capable=None, messages=None,
+          pool_key="deep_panel"):
     """Call _prepare_panel with sane defaults; return (workers, coros)."""
     return _prepare_panel(
         cfg, object(), registry, health, FairLocalGate(concurrency=1),
-        pool_key="deep_panel", task="reasoning",
+        pool_key=pool_key, task="reasoning",
         messages=messages if messages is not None else [{"role": "user", "content": "q"}],
         subtasks=subtasks or [],
         options={}, timeout_s=5.0, max_workers_cloud=3,
@@ -155,6 +156,53 @@ def test_prepare_panel_returns_empty_when_nothing_healthy():
     workers, coros = _prep(cfg, reg, health)
     assert workers == []
     assert coros == []
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(("pool_key", "cloud_cap", "expected"), [
+    ("deep_panel_local", 3, ["local1", "local2"]),
+    ("deep_panel_cloud", 3, ["cloud1", "cloud2"]),
+    ("deep_panel_cloud", 1, ["cloud1"]),
+    ("deep_panel_cloud", 0, []),
+    ("deep_panel", 1, ["cloud1", "local1"]),
+    ("deep_panel", 0, ["local1", "local2"]),
+])
+async def test_registry_fallback_obeys_panel_location_and_cloud_cap(
+    streaming, pool_key, cloud_cap, expected,
+):
+    models = (
+        ("down", 100, "cloud" if pool_key == "deep_panel_cloud" else "local"),
+        ("cloud1", 95, "cloud"), ("cloud2", 90, "cloud"),
+        ("local1", 98 if pool_key == "deep_panel_cloud" else 85, "local"),
+        ("local2", 80, "local"),
+    )
+    cfg = _Cfg({pool_key: {"reasoning": {"workers": ["down"]}}})
+    ollama = _FakeOllama({name: "draft" for name in expected})
+    health = HealthTracker()
+    health.record_failure("down", "down")
+    args = (cfg, ollama, _registry(*models), health, FairLocalGate(concurrency=1))
+    kwargs = dict(
+        pool_key=pool_key, task="reasoning", messages=[{"role": "user", "content": "q"}],
+        subtasks=[], options={}, timeout_s=5, max_workers_cloud=cloud_cap,
+    )
+    if streaming:
+        events = [event async for event in run_panel_streaming(*args, **kwargs)]
+        attempted = events[-1]["attempted"]
+    else:
+        _, attempted = await run_panel(*args, **kwargs)
+    assert attempted == expected
+    assert sorted(ollama.chat_models) == sorted(expected)
+
+
+def test_local_panel_never_uses_cloud_when_no_local_worker_is_available():
+    cfg = _Cfg({"deep_panel_local": {"reasoning": {"workers": ["remote"]}}})
+    workers, coros = _prep(
+        cfg, _registry(("remote", 100, "cloud")), HealthTracker(), pool_key="deep_panel_local",
+    )
+    try:
+        assert workers == coros == []
+    finally:
+        _close(coros)
 
 
 # ─── _prepare_panel: subtask assignment ────────────────────────────────

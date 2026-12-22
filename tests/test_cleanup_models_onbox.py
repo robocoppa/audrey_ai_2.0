@@ -13,7 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/ops/cleanup-models-onbox.sh"
 REQUIRED = {
-    "muse-glimmer-1.5:latest",
+    "muse-glimmer-1.5:latest", "mistral-5-nano:latest",
     "qwen3.8:latest", "qwen4:latest", "qwen3.5:4b", "qwen3-vl:32b",
     "qwen3-embedding:4b", "nomic-embed-text:latest",
     "kimi-k3.1-pro:cloud", "glm-5.4:cloud", "deepseek-v4.1-flash:1214-cloud",
@@ -78,7 +78,9 @@ def test_cleanup_preview_apply_and_repeat(tower):
     assert repeated.returncode == 0 and "No matching tags" in repeated.stdout
 
 
-@pytest.mark.parametrize("failure", ["missing_mainline", "missing_muse", "old_config", "in_use", "invalid_argument"])
+@pytest.mark.parametrize("failure", [
+    "missing_mainline", "missing_muse", "missing_mistral", "old_config", "in_use", "invalid_argument",
+])
 def test_cleanup_fails_before_first_removal(tower, failure):
     run, inventory, config = tower
     tags = REQUIRED | {"glm-5.3:cloud", "kimi-k3:cloud", "muse-glimmer:latest"}
@@ -86,6 +88,8 @@ def test_cleanup_fails_before_first_removal(tower, failure):
         tags.remove("qwen3.8:latest")
     if failure == "missing_muse":
         tags.remove("muse-glimmer-1.5:latest")
+    if failure == "missing_mistral":
+        tags.remove("mistral-5-nano:latest")
     data = yaml.safe_load(config.read_text())
     if failure == "old_config":
         data["native_models"].pop("excluded_tags")

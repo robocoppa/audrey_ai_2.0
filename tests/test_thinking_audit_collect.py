@@ -62,12 +62,12 @@ def test_no_passthrough_block_is_not_an_error():
     assert _CANDIDATE not in {s for places in uses.values() for s, _ in places}
 
 
-def test_the_bakeoff_models_now_hold_reasoning_is_the_product_roles():
-    """Both draft for panels. Only Nemotron has a per-model thinking override."""
+def test_local_text_panel_models_use_default_thinking():
     cfg = thinking_audit._load(thinking_audit._find_config())
     uses = thinking_audit._collect(cfg)
-    nemotron, muse = "nemotron-3.5-lightning:latest", "muse-glimmer-1.5:latest"
-    for m in (nemotron, muse):
-        assert _stances(uses, m) == {"reasoning-is-the-product"}, m
-    assert nemotron in cfg["thinking"]["no_thinking_models"]
-    assert muse not in cfg["thinking"]["no_thinking_models"]
+    for m in ("muse-glimmer-1.5:latest", "mistral-5-nano:latest", "qwen3.8:latest"):
+        assert "reasoning-is-the-product" in _stances(uses, m)
+        assert m not in cfg["thinking"]["no_thinking_models"]
+    assert not cfg["thinking"]["deep_worker"]
+    assert not cfg["thinking"]["deep_synth"]
+    assert _stances(uses, "nemotron-3.5-lightning:latest") == {_CANDIDATE}

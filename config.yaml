@@ -145,27 +145,14 @@ watches:
 # Per task type, ranked by priority (higher = preferred when healthy).
 model_registry:
   code:
-    # ⚠️ 2026-08-15: qwen3.8:latest replaced THREE local entries here —
-    # qwen3-coder-next:latest (100), qwen2.5-coder:32b (90) and qwen3.6:35b (80).
-    # It takes the lead local slot at 100 for the FAST path; it is no longer on
-    # the `deep_panel.code` panel.
-    # ⚠️ 2026-08-16: `granite4.1:30b` and `cogito-2.1:671b-cloud` REMOVED — both
-    # were named here but never pulled, so both were dud slots that cost a
-    # GPU-gate turn before degrading. Standing rule: not pulled means gone.
-    # ⚠️ `devstral-small-2:latest` briefly replaced them here and is ALSO not on
-    # the box — the same mistake twice in one day, because `pull-models.sh` was
-    # read as proof of what is installed. It is not. `ollama list` is.
-    - { name: "qwen4:latest",           priority: 100, location: local }
+    # December 21 Tower run: Qwen 3.8 passed 12/12 short Python cases.
+    # Keep a second local, tool-capable option before the cloud candidates.
+    - { name: "qwen3.8:latest",          priority: 100, location: local }
+    - { name: "qwen4:latest",            priority:  98, location: local }
     - { name: "kimi-k3.1-pro:cloud",      priority:  92, location: cloud }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
     - { name: "deepseek-v4.1-flash:1214-cloud", priority: 82, location: cloud }
-    # The sole LOCAL worker on `deep_panel.code` from 2026-08-16. Registered
-    # here because `_validate_deep_panel_pools` requires it, at a priority below
-    # Qwen 4 so it is a fast-path failover, not a primary — the panel slot is
-    # the deliberate use.
-    # ⚠️ `devstral-small-2:latest` was briefly listed here and is NOT on the
-    # box — see the note on the local pools below.
-    - { name: "nemotron-3.5-lightning:latest", priority: 80, location: local }
+    - { name: "mistral-5-nano:latest",   priority:  81, location: local }
     # ⚠️ 2026-08-30: `deepseek-v3.2:cloud` (70) REMOVED — named in three places
     # (here, `fast_path.tool_capable_models`, `passthrough.allowed_models`) and
     # NOT on the box. Same standing rule as the 2026-08-16 sweep: not pulled
@@ -187,6 +174,7 @@ model_registry:
     - { name: "kimi-k3.1-pro:cloud",      priority:  96, location: cloud }
     - { name: "qwen4:latest",           priority:  94, location: local }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
+    - { name: "mistral-5-nano:latest",   priority:  86, location: local }
     - { name: "muse-glimmer-1.5:latest",  priority:  85, location: local }
     - { name: "nemotron-3-super:cloud",   priority:  70, location: cloud }
     # User-installed 2026-10-20. Ollama declares vision/tools/thinking:
@@ -199,6 +187,7 @@ model_registry:
     - { name: "deepseek-v4.1-flash:1214-cloud", priority: 97, location: cloud }
     - { name: "kimi-k3.1-pro:cloud",      priority:  95, location: cloud }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
+    - { name: "mistral-5-nano:latest",   priority:  86, location: local }
     - { name: "muse-glimmer-1.5:latest",  priority:  84, location: local }
     # Ornith also serves as the video summary fallback.
     - { name: "ornith-1.5:35b",           priority:  83, location: local }
@@ -293,6 +282,9 @@ fast_path:
     # pulled. A phantom here is worse than a phantom in a pool: this list gates
     # whether the fast path runs the TOOL loop at all.
     - "qwen4:latest"
+    # Both recovered from a failed tool call on both December 21 draws.
+    - "qwen3.8:latest"
+    - "mistral-5-nano:latest"
     # Ollama declares tool calling for the installed tag.
     # https://ollama.com/library/kimi-k3.1-pro:cloud
     - "kimi-k3.1-pro:cloud"
@@ -319,52 +311,21 @@ fast_path:
 # panel under the existing worker and cloud concurrency limits.
 deep_panel:
   code:
-    # Kimi K3.1 Pro first, followed by one local draft and one cloud draft
-    # from another vendor.
-    # `nemotron-3.5-lightning:latest` is the sole local draft; legacy
-    # `minimax-m3` is OUT; M3.1 Flash uses other pools. This panel costs
-    # THREE cloud calls (2 workers + the cloud synth), not
-    # four. Cloud credits are a hard budget — `scripts/analysis/analyze_escalations.py`
-    # prices what escalation multiplies that by.
-    #
-    # ▶ WHY minimax LEFT, and the one number that argues the other way.
-    # `scripts/analysis/analyze_draft_contribution.py` over 55 code case-runs: minimax
-    # won 12% of cases against `kimi-k2.7-code`'s 31% AT THE SAME code recall
-    # (0.54), while being the slowest worker in the pool at 23.3s. It was the
-    # weakest cloud call on every axis but one. ⚠️ It did uniquely win 4 cases,
-    # and those are forfeited — this was a cost decision, not a claim that it
-    # contributed nothing. Re-add it if code answers visibly thin out.
-    # These measurements concern legacy `minimax-m3`, not M3.1 Flash.
-    # The new candidate has no local quality evidence yet.
-    #
-    # ⚠️ That takes the pool back OFF `max_deep_workers_cloud` (3, pinned by
-    # MAX_DEEP_WORKERS_CLOUD in .env), so there is one slot of headroom. AT the
-    # cap, `select_workers` omits further cloud workers and logs the limit.
-    # Adding two needs the cap raised.
-    # ⚠️⚠️ **The local draft rests entirely on nemotron.** It is also the
-    # weakest worker measured (top rate 0.10, code recall 0.38) — kept because
-    # its cost is GPU time rather than credit and it is the pool's only defence
-    # against cloud being unreachable, NOT because it drafts well.
-    # **If this pool starts returning 2 drafts instead of 3, or a local draft
-    # with empty content, read that here first** — `done_reason == "length"`
-    # with empty content is the signature, and with one local worker there is
-    # no second local draft to cover for it.
-    workers: ["kimi-k3.1-pro:cloud", "nemotron-3.5-lightning:latest",
-              "deepseek-v4.1-flash:1214-cloud"]
-    # Cloud synthesis avoids loading another model after the local draft.
-    # Qwen 4 handles fallback synthesis if the cloud call fails.
+    # Keep two cloud drafts and one local draft. The local worker can
+    # synthesize without a third cloud call if GLM is unavailable.
+    workers: ["kimi-k3.1-pro:cloud", "qwen3.8:latest", "deepseek-v4.1-flash:1214-cloud"]
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "qwen4:latest"
-  # MiniMax is a new draft candidate, not a measured synthesizer promotion.
-  # Keep the existing worker count and Kimi lead; code retains DeepSeek.
+    fallback_synth: "qwen3.8:latest"
+  # Quality-oriented panels can afford Mistral's longer load times.
+  # Code review is classified as reasoning, distinct from writing code.
   reasoning:
-    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "qwen4:latest"
+    fallback_synth: "mistral-5-nano:latest"
   general:
-    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "qwen4:latest"
+    fallback_synth: "mistral-5-nano:latest"
   # vl stays one local + one cloud: the deep path rebuilds prompts text-only,
   # so the cloud workers never see the image — and image turns force the fast
   # path anyway (the local qwen3-vl is the real worker). A second cloud draft
@@ -409,46 +370,20 @@ deep_panel_cloud:
 # `passthrough.allowed_models` and `scripts/ops/pull-models.sh` as out of date.
 # Its measurements are kept in evals/MODEL-FACTS.md as the reason.
 deep_panel_local:
-  # ⚠️ REPAIRED 2026-08-16. All three text pools were broken, two of them
-  # invisibly: `code` had collapsed to a single worker synthesising its own only
-  # draft (strictly worse than answering directly), and `reasoning`/`general`
-  # led with `deepseek-r1:32b` — a model that was never pulled, so the de-facto
-  # primary of both pools burned a GPU-gate slot and degraded on every request.
-  # Second workers are now models that are actually on the box.
-  # ⚠️ Qwen 4 is deliberately last in each pool because it is also the
-  # synthesizer: under GPU_CONCURRENCY=1 the synth cannot co-reside with a
-  # worker, so running it last leaves it resident and skips one cold load.
-  # ⚠️ SECOND CORRECTION, same day. The first repair named `devstral-small-2`
-  # and `qwen3.5:35b-a3b` — NEITHER IS ON THE BOX, so it swapped one phantom
-  # primary for another, in the same edit that removed the first. Both were in
-  # `pull-models.sh` and absent from the last phantom report, and that was
-  # treated as evidence; it is not. **`ollama list` is the only authority.**
-  # The names below are checked against a real listing (2026-08-16).
-  # ⛔ ornith-1.5:35b IS DELIBERATELY ABSENT FROM THIS POOL despite scoring
-  # 59/60 overall in August. Its one failure was a code case,
-  # and the way it failed disqualifies it here: on five draws of one identical
-  # prompt it generated 4,008 / 7,354 / 12,108 / 21,854 / 24,169 characters of
-  # reasoning against ~500 of answer — a six-fold spread, 56s wall clock, and
-  # after 24k characters of thinking it still shipped an off-by-one
-  # (`int(s[i:j])` where `j` starts at `i+1` while the slice starts at `i`).
-  # Thinking longer did not make it more correct, only slower and less
-  # predictable. Under GPU_CONCURRENCY=1 an unbounded first worker is a
-  # scheduling hazard, not just a slow case — the pool behind it waits.
-  # `nemotron` was clean on both code cases and takes the slot.
+  # The December 21 blind review favored Mistral for combining evidence.
+  # Schedule it last in the GPU queue so synthesis can reuse loaded weights.
+  # Private deep requests reuse these pools after verifying every local tag.
   code:
-    workers: ["nemotron-3.5-lightning:latest", "qwen4:latest"]
-    synthesizer: "qwen4:latest"
-    fallback_synth: "qwen4:latest"
-  # December 20 local comparison in evals/MODEL-FACTS.md. Glimmer 1.5
-  # kept conflicting evidence separate with default thinking. Code review
-  # uses reasoning. Qwen runs last to stay resident for synthesis.
+    workers: ["qwen3.8:latest", "mistral-5-nano:latest"]
+    synthesizer: "mistral-5-nano:latest"
+    fallback_synth: "qwen3.8:latest"
   reasoning:
-    workers: ["muse-glimmer-1.5:latest", "qwen4:latest"]
-    synthesizer: "qwen4:latest"
+    workers: ["muse-glimmer-1.5:latest", "mistral-5-nano:latest"]
+    synthesizer: "mistral-5-nano:latest"
     fallback_synth: "qwen4:latest"
   general:
-    workers: ["muse-glimmer-1.5:latest", "qwen4:latest"]
-    synthesizer: "qwen4:latest"
+    workers: ["muse-glimmer-1.5:latest", "mistral-5-nano:latest"]
+    synthesizer: "mistral-5-nano:latest"
     fallback_synth: "qwen4:latest"
   vl:
     workers: ["qwen3-vl:32b", "llava:34b"]
@@ -487,7 +422,7 @@ deep_panel_local:
 # Kimi K3.1 Pro can write if GLM fails and Kimi is still healthy after research.
 deep_panel_research:
   code:
-    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen4:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen3.8:latest"]
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
     fallback_factcheck: "hy4:cloud"
@@ -1394,9 +1329,8 @@ vision:
   # here. Only `passthrough.py` passes a concrete target.
   # ▶ That is correct, not an oversight: a panel is several workers of mixed
   # capability plus a synthesizer, so there is no single target to test.
-  # `deep_panel.code` runs `nemotron-3.5-lightning` and two cloud models that
-  # cannot see, no matter what the local text model can do. `""` is the honest
-  # encoding of "no single target here" — do NOT "fix" it by passing a model
+  # A panel shares one description across workers with different input
+  # capabilities. Keep the empty target instead of passing one worker's
   # name, which would silently re-route the image path.
   #
   # ✅ **DECIDED 2026-08-18 (user): Qwen stays unlisted. `qwen3.8:latest` can see and is

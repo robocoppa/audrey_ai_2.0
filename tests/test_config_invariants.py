@@ -28,11 +28,17 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from audrey.config import Config, EnvOverrides
 from audrey.model_catalog import configured_models
 from audrey.models.health import HealthTracker
 from audrey.models.registry import ModelRegistry
 from audrey.pipeline.classify import classify, keyword_classify
-from audrey.pipeline.deep_panel import select_researchers, select_workers
+from audrey.pipeline.deep_panel import run_panel, select_researchers, select_workers
+from audrey.pipeline.fair_gate import FairLocalGate
+from audrey.pipeline.fast_path import pick_fast_model
+from audrey.pipeline.synthesize import synthesize
+from audrey.private_processing import private_configuration
+from audrey.processing_policy import ProcessingPolicy
 from audrey.routes.openai.routes import VIRTUAL_MODELS
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -82,8 +88,7 @@ def test_the_general_fast_path_primary_is_local(cfg):
 def test_reasoning_is_the_only_fast_path_pool_that_leads_with_cloud(cfg):
     """Which pool leads with cloud decides what a router MISROUTE costs.
 
-    `general` ↔ `code` is nearly free — both lead with the same local model, so
-    the same weights answer either way. `→ reasoning` spends cloud credit on a
+    `general` and `code` both lead with local models. `→ reasoning` spends cloud credit on a
     turn that never entered a panel, a cost path `analyze_escalations.py` cannot
     see because it counts panels.
 
@@ -141,21 +146,70 @@ def test_cloud_only_panels_keep_draft_order_and_kimi_synthesis(cfg):
     assert "hy4:cloud" in cfg["fast_path"]["tool_capable_models"]
 
 
-def test_local_general_and_review_use_glimmer_15_with_default_thinking(cfg):
-    muse, qwen = "muse-glimmer-1.5:latest", "qwen4:latest"
+def test_fast_code_and_review_take_distinct_routes(cfg):
+    code = keyword_classify("Complete this function:\ndef normalize(value):\n    pass")
     review = keyword_classify("Review this code for edge cases.")
+    assert code and code.task == "code"
     assert review and review.task == "reasoning"
     registry = ModelRegistry(SimpleNamespace(model_registry=cfg["model_registry"]))
-    for task in ("general", review.task):
-        local = [model.name for model in registry.candidates(task) if model.location == "local"]
-        assert local[:2] == [qwen, muse]
-        pool = cfg["deep_panel_local"][task]
-        assert pool["workers"] == [muse, qwen]
-        assert pool["synthesizer"] == pool["fallback_synth"] == qwen
-    assert muse in cfg["passthrough"]["allowed_models"]
-    assert muse not in cfg["thinking"]["no_thinking_models"] and not cfg["thinking"]["deep_worker"]
-    assert cfg["deep_panel_local"]["code"]["workers"] == ["nemotron-3.5-lightning:latest", qwen]
-    assert cfg["agent_tasks"]["model"] == qwen
+    health = HealthTracker()
+    assert pick_fast_model(registry, health, task=code.task).name == "qwen3.8:latest"
+    assert pick_fast_model(registry, health, task=review.task).name == "deepseek-v4.1-flash:1214-cloud"
+    assert pick_fast_model(registry, health, task="general").name == "qwen4:latest"
+    health.record_failure("qwen3.8:latest", "unavailable")
+    assert pick_fast_model(registry, health, task=code.task).name == "qwen4:latest"
+    assert {"qwen3.8:latest", "mistral-5-nano:latest", "qwen4:latest"} <= set(
+        cfg["fast_path"]["tool_capable_models"]
+    )
+    assert cfg["deep_panel_research"]["code"]["researchers"][-1] == "qwen3.8:latest"
+
+
+@pytest.mark.parametrize(("task", "lead", "fallback"), [
+    ("general", "muse-glimmer-1.5:latest", "qwen4:latest"),
+    ("reasoning", "muse-glimmer-1.5:latest", "qwen4:latest"),
+    ("code", "qwen3.8:latest", "qwen3.8:latest"),
+])
+async def test_local_text_drafts_and_synthesis_with_private_fallback(cfg, task, lead, fallback):
+    mistral = "mistral-5-nano:latest"
+    runtime = Config(cfg, EnvOverrides.model_construct())
+    registry = ModelRegistry(runtime)
+    mixed = cfg["deep_panel"][task]
+    assert mixed["workers"][1] == mixed["fallback_synth"] == (lead if task == "code" else mistral)
+    assert mixed["synthesizer"] == "glm-5.4:cloud"
+    policy = ProcessingPolicy(
+        local_models={name: "a" * 64 for name in {lead, mistral, fallback}},
+        ollama_base_url="http://ollama:11434",
+    )
+    assert all(registry.location_of(name) == "local" for name in policy.local_models)
+    private = private_configuration(runtime, policy)
+    assert private.raw["deep_panel"] == runtime.raw["deep_panel_local"]
+    messages = [{"role": "user", "content": "Complete the task."}]
+    calls = []
+
+    async def chat(*, model, think, **kwargs):
+        policy.assert_model_allowed(model)
+        calls.append((model, think))
+        return {"message": {"content": "draft or final answer"}}
+
+    health = HealthTracker()
+    gate = FairLocalGate(concurrency=1)
+    ollama = SimpleNamespace(chat=chat)
+    common = dict(messages=messages, task=task, subtasks=[], timeout_s=5)
+    drafts, _ = await run_panel(
+        runtime, ollama, registry, health, gate, pool_key="deep_panel_local",
+        max_workers_cloud=0, options={}, **common,
+    )
+    result = await synthesize(
+        runtime, ollama, registry, health, gate, pool_key="deep_panel_local", drafts=drafts, **common,
+    )
+    assert calls == [(lead, None), (mistral, None), (mistral, None)]
+    assert result["synthesizer_model"] == mistral
+    health.record_failure(mistral, "unavailable")
+    result = await synthesize(
+        private, ollama, ModelRegistry(private), health, gate, pool_key="deep_panel", drafts=drafts, **common,
+    )
+    assert calls[3:] == [(fallback, None)]
+    assert result["synthesizer_model"] == fallback
 
 
 def test_all_configured_panel_workers_fit_their_runtime_cloud_caps(cfg):
@@ -299,8 +353,6 @@ def test_cloud_replacements_are_distinct_and_available_to_direct_clients(cfg):
         names = [entry["name"] for entry in candidates]
         assert len(names) == len(set(names)), task
         assert replacements <= {entry["name"] for entry in candidates if entry["location"] == "cloud"}
-        expected = "deepseek-v4.1-flash:1214-cloud" if task == "reasoning" else "qwen4:latest"
-        assert _leader(candidates)["name"] == expected
 
 
 def test_cleanup_retains_mainline_qwen_and_current_specialists(cfg):

@@ -159,14 +159,31 @@ def select_workers(
     """
     pool = cfg.raw.get(pool_key, {}).get(task, {})
     raw_workers: list[str] = list(pool.get("workers", []) or [])
+    return _eligible_workers(
+        ((name, registry.location_of(name)) for name in raw_workers), health,
+        pool_key=pool_key, task=task, max_workers_cloud=max_workers_cloud,
+    )
 
+
+def _eligible_workers(
+    candidates: Iterable[tuple[str, str]],
+    health: HealthTracker,
+    *,
+    pool_key: str,
+    task: TaskType,
+    max_workers_cloud: int,
+    limit: int | None = None,
+) -> list[tuple[str, str]]:
+    """Apply the same location and capacity rules to primary and fallback drafts."""
+    required = {"deep_panel_local": "local", "deep_panel_cloud": "cloud"}.get(pool_key)
     out: list[tuple[str, str]] = []
     cloud_count = 0
-    for name in raw_workers:
+    for name, loc in candidates:
+        if required and loc != required:
+            continue
         if not health.is_healthy(name):
             log.info("deep_panel: skipping unhealthy worker %s", name)
             continue
-        loc = registry.location_of(name)
         if loc == "cloud":
             if cloud_count >= max_workers_cloud:
                 # ⚠️ This used to `continue` in SILENCE, and that silence cost a
@@ -186,6 +203,8 @@ def select_workers(
                 continue
             cloud_count += 1
         out.append((name, loc))
+        if limit is not None and len(out) >= limit:
+            break
     return out
 
 
@@ -587,19 +606,14 @@ def _prepare_panel(
         cfg, registry, health,
         pool_key=pool_key, task=task, max_workers_cloud=max_workers_cloud,
     )
-    # If no workers from the pool are healthy, fall back to the registry's
-    # top-N healthy models for this task so we always answer something.
-    # Cap at 2 to mirror the typical pool size (most pools have 2 workers);
-    # this is the emergency path so we don't want to flood the GPU gate or
-    # burn cloud quota — two drafts is enough material to synthesize from.
+    # The registry mixes local and cloud models. Take at most two eligible
+    # replacements in priority order, even when the configured pool is empty.
     if not workers:
-        log.warning("deep_panel: no healthy pool workers for %s/%s; falling back to registry", pool_key, task)
-        for spec in registry.candidates(task):
-            if not health.is_healthy(spec.name):
-                continue
-            workers.append((spec.name, spec.location))
-            if len(workers) >= 2:
-                break
+        log.warning("deep_panel: no eligible pool workers for %s/%s; falling back to registry", pool_key, task)
+        workers = _eligible_workers(
+            ((spec.name, spec.location) for spec in registry.candidates(task)), health,
+            pool_key=pool_key, task=task, max_workers_cloud=max_workers_cloud, limit=2,
+        )
     if not workers:
         return [], []
 
