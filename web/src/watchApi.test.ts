@@ -1,6 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { actOnWatch, createWatch, deleteWatch, getWatch, getWatchRun, getWatchRunSnapshot, getWatchUnreadCount, listWatchNotifications, listWatchRuns, listWatches, previewWatchSchedule, readWatchNotification, updateWatch, type WatchDefinition } from "./api";
 afterEach(() => vi.unstubAllGlobals());
+it("creates an explicit price watch and patches only editable settings", async () => {
+  const fetchMock = vi.fn().mockImplementation(async () => new Response("{}", { headers: { "Content-Type": "application/json" } }));
+  vi.stubGlobal("fetch", fetchMock);
+  const editable = { title: "Drives", enabled: true, schedule: { kind: "daily", time: "09:00", timezone: "UTC" } as const };
+  const definition: WatchDefinition = {
+    ...editable, project_id: "project-1", url: "https://store.example/drives", additional_urls: ["https://other.example/drives"],
+    price_target: { product: "2 TB SSD", under_cents: 9999, duration_days: 14 },
+  };
+  await createWatch(definition, "price-request");
+  await updateWatch("watch-1", { ...definition, project_id: null }, 4);
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ ...definition, request_id: "price-request" });
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ ...editable, project_id: null, expected_revision: 4 });
+});
 it("keeps watch reads cancellable and mutations revisioned with owner authentication", async () => {
   const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ items: [], occurrences: [] }), { status: 200, headers: { "Content-Type": "application/json" } })); vi.stubGlobal("fetch", fetchMock);
   const signal = new AbortController().signal;

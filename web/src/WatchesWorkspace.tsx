@@ -6,6 +6,8 @@ import {
 } from "./api";
 import { ActionButton } from "./ActionButton";
 import { WatchForm } from "./WatchForm";
+import { PriceGoal, PriceReport, PriceStores } from "./WatchPrice";
+import { dollars, publicPriceTarget } from "./priceTarget";
 import { WatchChangeEvidence } from "./WatchChangeEvidence";
 import { WatchPageSnapshot } from "./WatchPageSnapshot";
 import { SidebarCreateButton } from "./SidebarCreateButton";
@@ -26,9 +28,14 @@ function sourceResultLabel(result?: WatchSourceResult) {
   if (result.outcome === "unchanged") return "Unchanged";
   return result.significant === true ? "Relevant change" : result.significant === false ? "Other page change" : "Changed";
 }
-function runLabel(run: WatchRunSummary) {
+function runLabel(run: WatchRunSummary, priceMode = Boolean(publicPriceTarget(run.definition))) {
   if (run.status !== "completed") {
     return { queued: "Queued", running: "Checking", failed: "Failed", cancelled: "Cancelled" }[run.status];
+  }
+  if (priceMode) {
+    if (run.significant === true) return "Price alert";
+    return run.outcome === null || run.source_results?.some((result) => result.outcome === "failed")
+      ? "Partial coverage" : "No price alert";
   }
   if (run.source_results?.some((source) => source.outcome === "failed")
       || (run.definition?.additional_urls?.length && run.outcome === null)) return "Partial coverage";
@@ -44,6 +51,19 @@ function runTriggerLabel(run: WatchRunSummary, scheduledLabel = "Scheduled") {
   if (run.rebaseline) return "Baseline reset";
   if (run.kind === "catchup") return "Catch-up after downtime";
   return run.kind === "manual" ? "Run now" : scheduledLabel;
+}
+function watchStatus(watch: PublicWatch) {
+  if (watch.price_summary?.expired) return "Expired";
+  return watch.enabled ? "Scheduled" : "Paused";
+}
+function noMoreChecks(watch: PublicWatch) {
+  return publicPriceTarget(watch) && watch.enabled && !watch.next_run_at;
+}
+function latestCheck(watch: PublicWatch) {
+  const price = Boolean(publicPriceTarget(watch));
+  if (watch.active_run_id) return "Check in progress";
+  if (watch.latest_run) return runLabel(watch.latest_run, price);
+  return price ? "No checks yet" : "Awaiting baseline";
 }
 function mergeWatch(current: PublicWatch[], watch: PublicWatch) {
   const saved = current.find((item) => item.id === watch.id);
@@ -131,10 +151,11 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
     generation.current += 1;
     externalRead.current?.abort();
   }, [serial, visible]);
-  const hasScheduled = watches.some((watch) => watch.enabled || watch.active_run_id);
+  const hasScheduled = watches.some((watch) => (watch.enabled && !watch.price_summary?.expired) || watch.active_run_id);
   const selected = watches.find((watch) => watch.id === selectedId);
   const detailId = selected?.id;
   const projectFiles = selected?.source_kind === "project_files";
+  const priceTarget = publicPriceTarget(selected);
   const sidebarOpen = visible && compact && (navigationOpen ?? drawerOpen);
   const setDrawerOpen = useCallback((open: boolean) => {
     setInternalDrawerOpen(open);
@@ -408,7 +429,9 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       createRequest.current = null;
       select(saved.id); setEditing(null); setConflict(undefined); setRunId(null); setRun(null); setRuns([]);
       onNavigate?.({ page: "watches", id: saved.id }, "replace");
-      setNotice(edit ? "Watch saved. The edited definition applies to future checks." : "Watch created. Its first scheduled check is in the future; use Run now for an immediate baseline.");
+      setNotice(edit ? "Watch saved. The edited definition applies to future checks."
+        : definition.price_target ? "Price watch created. Use Run now to check offers immediately."
+        : "Watch created. Its first scheduled check is in the future; use Run now for an immediate baseline.");
     } catch (reason) {
       if (!mounted.current || started !== generation.current) return;
       if (reason instanceof ApiError && reason.status === 409 && edit) await reloadConflict(edit.id, started);
@@ -418,6 +441,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
 
   async function act(watch: PublicWatch, action: "pause" | "resume" | "run" | "rebaseline" | "delete") {
     const startsCheck = action === "run" || action === "rebaseline";
+    if ((action !== "delete" && watch.price_summary?.expired) || (action === "rebaseline" && watch.price_target)) return;
     if (busyRef.current || (startsCheck && watch.active_run_id) || (watch.project && !watch.project.available && (startsCheck || action === "resume"))) return;
     if (action === "rebaseline") externalRead.current?.abort();
     const started = ++generation.current;
@@ -469,10 +493,10 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
           {loading ? <p role="status">Loading watches…</p> : !watches.length ? <p className="agents-empty">No watches yet. Create one to follow a public page or Project files.</p> : <ul className="agents-task-list">
             {watches.map((watch) => <li key={watch.id}>
               <SidebarItemButton className="agents-task-card" aria-pressed={!formActive && selectedId === watch.id} onClick={() => selectWatch(watch.id)} aria-label={`Open watch: ${watch.title}`}>
-                <span className={`agents-status agents-status-${watch.enabled ? "running" : "paused"}`}>{watch.enabled ? "Scheduled" : "Paused"}{watch.private_required ? " · Private" : ""}</span>
+                <span className={`agents-status agents-status-${watch.enabled && !watch.price_summary?.expired ? "running" : "paused"}`}>{watchStatus(watch)}{watch.private_required ? " · Private" : ""}</span>
                 <strong className="sidebar-item-title">{watch.title}</strong>
-                <span className="agents-task-stage sidebar-item-meta">{watch.additional_urls?.length ? `${watch.additional_urls.length + 1} pages · ` : ""}{watch.active_run_id ? "Check in progress" : watch.latest_run ? runLabel(watch.latest_run) : "Awaiting baseline"}</span>
-                <span className="agents-task-stage sidebar-item-meta">Next: {timestamp(watch.next_run_at)}</span>
+                <span className="agents-task-stage sidebar-item-meta">{publicPriceTarget(watch) ? "Price target · " : watch.additional_urls?.length ? `${watch.additional_urls.length + 1} pages · ` : ""}{latestCheck(watch)}</span>
+                <span className="agents-task-stage sidebar-item-meta">{watch.price_summary?.expired ? `Ended ${timestamp(watch.price_summary.ends_at)}` : noMoreChecks(watch) ? "No checks due before expiry" : `Next: ${timestamp(watch.next_run_at)}`}</span>
               </SidebarItemButton>
             </li>)}
           </ul>}
@@ -497,46 +521,52 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
             <div className="agents-detail-heading">
               <h2 className="workspace-page-title">{selected.title}</h2>
               <div className="watch-schedule">
-                <span className={`agents-status agents-status-${selected.enabled ? "running" : "paused"}`}>{selected.enabled ? "Scheduled" : "Paused"}{selected.private_required ? " · Private" : ""}</span>
+                <span className={`agents-status agents-status-${selected.enabled && !selected.price_summary?.expired ? "running" : "paused"}`}>{watchStatus(selected)}{selected.private_required ? " · Private" : ""}</span>
                 <p>{scheduleLabel(selected)}</p>
-                {selected.enabled ? <p>Next scheduled check: <strong>{timestamp(selected.next_run_at)}</strong></p> : null}
+                {selected.enabled && !selected.price_summary?.expired ? noMoreChecks(selected)
+                  ? <p>No checks due before expiry. Use Run now to check prices.</p>
+                  : <p>Next scheduled check: <strong>{timestamp(selected.next_run_at)}</strong></p> : null}
               </div>
             </div>
-            <WatchControls key={`${selected.id}:${selected.revision}:${visible}`} watch={selected} busy={busy} onAction={(action) => void act(selected, action)} onEdit={() => { externalRead.current?.abort(); setFormKey((value) => value + 1); setEditing(selected); setFormVisible(true); setFormProjectRequest(undefined); setConflict(undefined); }} />
+            <WatchControls key={`${selected.id}:${selected.revision}:${visible}`} watch={selected} busy={busy} onAction={(action) => void act(selected, action)} onEdit={() => { externalRead.current?.abort(); setNotice(""); setFormKey((value) => value + 1); setEditing(selected); setFormVisible(true); setFormProjectRequest(undefined); setConflict(undefined); }} />
           </header>
           <section className="agents-detail-summary watch-settings" aria-label="Watch settings">
             <div className="watch-source">
+              {priceTarget ? <PriceGoal target={priceTarget} summary={selected.price_summary} timestamp={timestamp} /> : <>
               <h3>{selected.source_filename ? "Watched Project file" : projectFiles ? "Watched Project files" : selected.additional_urls?.length ? `Watched sites (${selected.additional_urls.length + 1})` : "Watched site"}</h3>
               {selected.source_filename ? <p className="watch-criterion" tabIndex={0}>{selected.source_filename}</p> : null}
               {!projectFiles && selected.url ? selected.additional_urls?.length ? <ul className="watch-url-list">{pageUrls(selected).map((url) => <li key={url}><a href={url} title={url} target="_blank" rel="noopener noreferrer">{url}</a></li>)}</ul> : <a href={selected.url} title={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
+              </>}
               {selected.project ? <WatchProjectView project={selected.project} onOpenProject={onOpenProject} fixedProject={projectFiles} /> : null}
             </div>
             <div className="watch-prompt">
-              <h3>{projectFiles ? "Changes tracked" : "Watch prompt"}</h3>
-              <p className="watch-criterion" tabIndex={0}>{selected.criterion}</p>
+              {priceTarget ? <PriceStores urls={pageUrls(selected)} summary={selected.price_summary} timestamp={timestamp} /> : <>
+                <h3>{projectFiles ? "Changes tracked" : "Watch prompt"}</h3>
+                <p className="watch-criterion" tabIndex={0}>{selected.criterion}</p>
+              </>}
             </div>
           </section>
           <div className="watch-checks">
             <section className="watch-history" aria-labelledby="watch-history-title">
-              <WatchHistoryHeader
+              {priceTarget ? <h3 id="watch-history-title">Check history</h3> : <WatchHistoryHeader
                 key={`${selected.id}:${selected.revision}:${visible}:${selected.active_run_id ?? ""}:${selected.project?.available ?? true}`}
                 disabled={busy || Boolean(selected.active_run_id) || selected.project?.available === false}
                 onReset={() => void act(selected, "rebaseline")}
-              />
+              />}
               {history.length ? <ul aria-label="Saved checks" tabIndex={0}>{history.map((item) => <li key={item.id}>
                 <button type="button" aria-pressed={runId === item.id} onClick={() => {
                   if (runId === item.id) return;
                   setRunId(item.id);
                   setRunError(null);
                 }}>
-                  <strong>{runLabel(item)}</strong><span>{runTriggerLabel(item)}</span>
+                  <strong>{runLabel(item, Boolean(priceTarget))}</strong><span>{runTriggerLabel(item)}</span>
                   <time dateTime={item.scheduled_at}>{timestamp(item.scheduled_at)}</time>
                 </button>
-              </li>)}</ul> : <p className="agents-empty">No saved checks yet. Run now to establish a baseline, or wait for the first scheduled check.</p>}
+              </li>)}</ul> : <p className="agents-empty">{priceTarget ? "No saved price checks yet." : "No saved checks yet. Run now to establish a baseline, or wait for the first scheduled check."}</p>}
             </section>
             <section className="watch-check-panel" aria-label="Selected check" tabIndex={0}>
               {selectedRunError ? <p className="agents-error" role="alert">{selectedRunError}</p>
-                : selectedRun ? <WatchRunDetail run={selectedRun} timestamp={timestamp} onOpenProject={onOpenProject} snapshotVisible={visible && !sidebarOpen} />
+                : selectedRun ? <WatchRunDetail run={selectedRun} priceMode={Boolean(priceTarget)} timestamp={timestamp} onOpenProject={onOpenProject} snapshotVisible={visible && !sidebarOpen} />
                 : !history.length ? <p className="agents-empty">Check details appear here after the first check.</p> : null}
             </section>
           </div>
@@ -554,7 +584,13 @@ function WatchControls({ watch, busy, onAction, onEdit }: { watch: PublicWatch; 
     window.addEventListener("blur", reset); document.addEventListener("visibilitychange", onVisible);
     return () => { window.removeEventListener("blur", reset); document.removeEventListener("visibilitychange", onVisible); };
   }, []);
-  return <div className="agents-task-actions watch-controls" role="group" aria-label="Watch controls"><button type="button" className="agents-primary" disabled={busy || Boolean(watch.active_run_id) || Boolean(watch.project && !watch.project.available)} onClick={() => onAction("run")}>Run now</button><button type="button" className="agents-secondary" disabled={busy || Boolean(!watch.enabled && watch.project && !watch.project.available)} onClick={() => onAction(watch.enabled ? "pause" : "resume")}>{watch.enabled ? "Pause" : "Resume"}</button><button type="button" className="agents-secondary" disabled={busy} onClick={onEdit}>Edit</button><button type="button" className={`agents-secondary danger-button${confirming ? " confirming-delete" : ""}`} disabled={busy} aria-label={confirming ? "Confirm delete watch" : "Delete watch"} aria-pressed={confirming} title={confirming ? "Click again to delete this watch, snapshots and history." : "Delete watch and history"} onBlur={() => setConfirming(false)} onKeyDown={(event) => { if (event.key === "Escape") setConfirming(false); }} onClick={() => { if (confirming) { setConfirming(false); onAction("delete"); } else setConfirming(true); }}>{confirming ? "✓" : "Delete watch"}</button></div>;
+  const expired = Boolean(watch.price_summary?.expired);
+  return <div className="agents-task-actions watch-controls" role="group" aria-label="Watch controls">
+    <button type="button" className="agents-primary" disabled={busy || expired || Boolean(watch.active_run_id) || watch.project?.available === false} onClick={() => onAction("run")}>Run now</button>
+    <button type="button" className="agents-secondary" disabled={busy || expired || (!watch.enabled && watch.project?.available === false)} onClick={() => onAction(watch.enabled ? "pause" : "resume")}>{watch.enabled ? "Pause" : "Resume"}</button>
+    <button type="button" className="agents-secondary" disabled={busy || expired} onClick={onEdit}>Edit</button>
+    <button type="button" className={`agents-secondary danger-button${confirming ? " confirming-delete" : ""}`} disabled={busy} aria-label={confirming ? "Confirm delete watch" : "Delete watch"} aria-pressed={confirming} title={confirming ? "Click again to delete this watch, snapshots and history." : "Delete watch and history"} onBlur={() => setConfirming(false)} onKeyDown={(event) => { if (event.key === "Escape") setConfirming(false); }} onClick={() => { if (confirming) { setConfirming(false); onAction("delete"); } else setConfirming(true); }}>{confirming ? "✓" : "Delete watch"}</button>
+  </div>;
 }
 
 function WatchHistoryHeader({ disabled, onReset }: { disabled: boolean; onReset: () => void }) {
@@ -589,15 +625,17 @@ function WatchHistoryHeader({ disabled, onReset }: { disabled: boolean; onReset:
   </>;
 }
 
-function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { run: WatchRun; timestamp: (value: string | null) => string; onOpenProject?: (id: string) => void; snapshotVisible: boolean }) {
+function WatchRunDetail({ run, priceMode, timestamp, onOpenProject, snapshotVisible }: { run: WatchRun; priceMode: boolean; timestamp: (value: string | null) => string; onOpenProject?: (id: string) => void; snapshotVisible: boolean }) {
   const projectFiles = run.definition?.source_kind === "project_files";
+  const target = publicPriceTarget(run.definition);
   const multiplePages = !projectFiles && Boolean(run.definition?.additional_urls?.length);
   const reportTitle = run.outcome === "changed" ? (projectFiles ? "File changes" : "Local model assessment") : "Check result";
   return <section className="watch-run" aria-labelledby="watch-run-title">
-    <h3 id="watch-run-title">{runLabel(run)}</h3>
+    <h3 id="watch-run-title">{runLabel(run, priceMode)}</h3>
     <div className="watch-run-meta">
       <p>{runTriggerLabel(run, "Scheduled check")} · {timestamp(run.scheduled_at)}</p>
       <p>Watch revision {run.watch_revision}{run.completed_at ? ` · Finished ${timestamp(run.completed_at)}` : ""}</p>
+      {priceMode && run.missed_checks ? <p>{run.missed_checks} scheduled {run.missed_checks === 1 ? "check" : "checks"} missed</p> : null}
     </div>
     <div className="watch-run-body">
       {run.definition ? <details className="watch-saved-inputs">
@@ -606,14 +644,15 @@ function WatchRunDetail({ run, timestamp, onOpenProject, snapshotVisible }: { ru
           <dt>Title</dt><dd>{run.definition.title}</dd>
           {projectFiles ? <><dt>Source</dt><dd>{run.definition.private_required ? "Private · " : ""}{run.definition.source_filename ? "Project file text" : "Project files"}</dd></> : multiplePages ? <><dt>Public page URLs</dt><dd><ol className="watch-url-list">{pageUrls(run.definition).map((url) => <li key={url}>{url}</li>)}</ol></dd></> : <><dt>Public page URL</dt><dd>{run.definition.url}</dd></>}
           {run.definition.source_filename ? <><dt>Filename</dt><dd>{run.definition.source_filename}</dd></> : null}
-          <dt>Change criterion</dt><dd>{run.definition.criterion}</dd>
+          {target ? <><dt>Price target</dt><dd>{target.product} · Under {dollars(target.under_cents)} with shipping · {target.duration_days} {target.duration_days === 1 ? "day" : "days"}</dd></>
+            : <><dt>Change criterion</dt><dd>{run.definition.criterion}</dd></>}
           <dt>Schedule</dt><dd>{scheduleLabel(run.definition)}</dd>
           <dt>Project at this check</dt><dd><WatchProjectView project={run.definition.project} onOpenProject={onOpenProject} historical /></dd>
         </dl>
       </details> : null}
       {run.error ? <p className="agents-error" role="alert">{run.error}</p> : null}
       {run.status === "queued" || run.status === "running" ? <p role="status">This check is {run.status === "queued" ? "queued" : "in progress"}. Saved results will appear here.</p> : null}
-      {multiplePages ? <MultiPageResults key={`${run.watch_id}:${run.id}`} run={run} snapshotVisible={snapshotVisible} /> : <>
+      {priceMode ? <PriceReport run={run} /> : multiplePages ? <MultiPageResults key={`${run.watch_id}:${run.id}`} run={run} snapshotVisible={snapshotVisible} /> : <>
       {!projectFiles && run.outcome === "changed" ? <p>{run.significant === true ? "The local model found a change relevant to your criterion." : run.significant === false ? "The page changed; the local model did not find a change relevant to your criterion." : "The page changed."}</p> : null}
       {run.report ? <section><h4>{reportTitle}</h4><p className="watch-plain-text">{run.report}</p></section> : null}
       {!projectFiles && run.diff ? <WatchChangeEvidence key={run.id} diff={run.diff} /> : !projectFiles && run.status === "completed" ? <section>

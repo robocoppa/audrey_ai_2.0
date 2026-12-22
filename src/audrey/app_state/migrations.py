@@ -2169,6 +2169,27 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
           ON app_agent_actions(task_id,action_id);
         """,
     ),
+    (
+        55,
+        """
+        CREATE TABLE IF NOT EXISTS app_watch_price_targets (
+          watch_id TEXT NOT NULL PRIMARY KEY REFERENCES app_watches(watch_id) ON DELETE CASCADE,
+          target_json TEXT NOT NULL CHECK (json_valid(target_json) AND json_type(target_json)='object'),
+          ends_at TEXT NOT NULL,
+          summary_json TEXT NOT NULL CHECK (json_valid(summary_json) AND json_type(summary_json)='object'
+            AND length(CAST(summary_json AS BLOB))<=64000)
+        );
+        CREATE TRIGGER IF NOT EXISTS trg_app_watch_price_target_immutable
+        BEFORE UPDATE OF watch_id,target_json,ends_at ON app_watch_price_targets BEGIN
+          SELECT RAISE(ABORT,'Price targets have fixed terms and expiry');
+        END;
+        CREATE TABLE IF NOT EXISTS app_watch_price_slots (
+          run_id TEXT NOT NULL PRIMARY KEY REFERENCES app_watch_runs(run_id) ON DELETE CASCADE,
+          covers_due INTEGER NOT NULL CHECK(covers_due IN (0,1)),
+          missed_checks INTEGER NOT NULL CHECK(typeof(missed_checks)='integer' AND missed_checks>=0)
+        );
+        """,
+    ),
 )
 
 __all__ = [

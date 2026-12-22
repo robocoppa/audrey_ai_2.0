@@ -66,7 +66,7 @@ async def test_schema50_preserves_history_and_persists_explicit_reset_after_rest
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 54
+        assert upgraded.schema_version == 55
         assert _questions(upgraded._conn) == old_rows
         task = await upgraded.agents.claim()
         assert task["input_request_base"] == 0

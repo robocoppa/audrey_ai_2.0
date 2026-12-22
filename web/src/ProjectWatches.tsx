@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ActionButton } from "./ActionButton";
+import { publicPriceTarget } from "./priceTarget";
 import { listWatches, type AudreyProject, type PublicWatch } from "./api";
 import { SidebarItemButton } from "./SidebarItemButton";
 import "./ProjectWatches.css";
@@ -66,7 +67,7 @@ export function ProjectWatches({ project, visible, onNew, onOpen }: ProjectWatch
     {loading ? <p className="project-empty" role="status">Loading Project watches…</p> : items.length ? <ul className="project-home-conversations">{items.map((watch) => <li key={watch.id} className="conversation-row">
       <SidebarItemButton className="project-watch-card" disabled={opening || !onOpen} onClick={() => void follow(watch)}>
         <span className="sidebar-item-title">{watch.title}</span>
-        <small className="sidebar-item-meta project-watch-status">{watch.private_required ? "Private · " : ""}{watch.source_filename ? "Project file text · " : watch.source_kind === "project_files" ? "Project files · " : watch.additional_urls?.length ? `${watch.additional_urls.length + 1} pages · ` : ""}{watch.active_run_id ? "Checking" : watch.enabled ? "Scheduled" : "Paused"}</small>
+        <small className="sidebar-item-meta project-watch-status">{watch.private_required ? "Private · " : ""}{watch.source_filename ? "Project file text · " : watch.source_kind === "project_files" ? "Project files · " : publicPriceTarget(watch) ? "Price target · " : watch.additional_urls?.length ? `${watch.additional_urls.length + 1} pages · ` : ""}{watch.price_summary?.expired ? "Expired" : watch.active_run_id ? "Checking" : watch.enabled ? "Scheduled" : "Paused"}</small>
       </SidebarItemButton>
     </li>)}</ul> : <p className="project-empty">{project.private_required ? "No watches in this Project yet. Create one to follow the text of an attached Private file." : "No watches in this Project yet. Create one to follow a public page or files attached to this Project."}</p>}
   </section>;

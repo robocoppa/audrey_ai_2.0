@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestones 1–3 complete · Milestone 4 awaits Tower verification**
+**December 22, 2026 · Milestones 1–3 complete · Step 4 passed redirection and approval on Tower · Step 5 ready for live testing**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -330,11 +330,26 @@ Each milestone ends with an observable result.
     Bind approval to its filename, workspace revision and SHA-256 digest.
   - [x] Exercise interrupted actions, changed instructions, stale approvals,
     decline and restart during delivery with isolated stores and simulated replies.
-  - [ ] On Tower, change direction on the same Echo Loop agent, confirm a
-    saved answer survives and approve only the revised ZIP. Check cancellation.
+  - [x] Change direction and approve the revised ZIP on Tower. The Echo Loop
+    agent retained the title “Echo Station” and fixed the duplicate marker and
+    sixth-turn victory. Revision 19 passed all 13 tests and the separate
+    six-test acceptance replay with no skips. The approved `echo-repair.zip`
+    was the only file shown, at revision 19.
+  - [ ] Confirm on Tower that cancelling a waiting agent survives a refresh.
 - [ ] **5. Prove recurring work.** Run the discount monitor through a missed
   check, a restart and a notification with an uncertain outcome. Confirm
   coverage reporting and duplicate prevention.
+  - [x] Add a **Price target** in Watches. Check one to three fixed public
+    product pages for a specified number of days. Require a new, in-stock
+    item with a confirmed USD price and known shipping.
+  - [x] Keep the last confirmed total and best qualifying offer for each
+    store beyond the 50-check history. Report gaps and missed checks.
+    Combine overdue checks into one current observation.
+  - [x] Exercise restart, a lost response before and after the alert commit,
+    expiration and history retention with SQLite, simulated pages and a
+    controlled clock. Confirm one Updates alert after recovery.
+  - [ ] Verify a qualifying price and a repeat check on Tower. Check the
+    scheduled run, coverage summary and expiry in the deployed UI.
 - [ ] **6. Tune using measured behavior.** Track time to a verified milestone,
   interactive wait, model reloads, discarded work, repeated actions and
   unnecessary questions. Add specialized reviewers, parallel workers or
@@ -374,6 +389,15 @@ When the owner requests approval, Audrey pauses after checking the Python
 ZIP. Approval resumes delivery from the stored review. Declining cancels
 the run and keeps the Project source. The decision applies only to saving
 that ZIP in My Files. External actions still need separate recovery rules.
+
+Schema 55 adds price targets and scheduled check accounting to Watches.
+The clock starts at creation and keeps running through a pause. A check
+reads explicit product data from each approved page. Ambiguous offers stay
+unconfirmed and leave the last total intact. The first qualifying offer
+and further drops below the limit trigger one combined Updates alert per
+check. The observations, comparison state and alert commit together. The
+saved Updates entry is the delivery receipt. A restarted worker can retry
+an uncommitted check without sending an external message or buying anything.
 
 The local GPU queue runs in the backend process. When both workloads are
 waiting at a handoff, `fairness.background_gpu_share` targets 20% of occupied

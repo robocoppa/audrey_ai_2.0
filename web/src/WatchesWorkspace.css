@@ -21,6 +21,19 @@
 .watch-settings h3 { margin: 0 0 var(--space-1); color: var(--muted); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); line-height: var(--line-height-ui); }
 .watch-source > a { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-body-sm); line-height: var(--line-height-ui); color: var(--accent); }
 .watch-source > .watch-project { margin: var(--space-1) 0 0; }
+.watch-settings .watch-help, .watch-price-goal, .watch-price-counts { margin: 0; }
+.watch-price-goal, .watch-price-counts, .watch-price-row { color: var(--text-soft); font-size: var(--font-size-body-sm); line-height: var(--line-height-ui); font-variant-numeric: tabular-nums; }
+.watch-price-counts { margin-top: var(--space-1); }
+.watch-price-stores { display: grid; gap: var(--space-1); margin: 0 0 var(--space-1); padding: 0; list-style: none; }
+.watch-price-stores li { min-width: 0; }
+.watch-price-row, .watch-price-stores .watch-help { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-2); }
+.watch-price-row a { flex: 1 1 10rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.watch-price-row time, .watch-price-row span { color: var(--muted); font-size: var(--font-size-label); }
+.watch-price-stores .watch-help { color: var(--warning); }
+.watch-price-best { min-width: 0; font-size: var(--font-size-label); }
+.watch-price-best[open] { flex-basis: 100%; }
+.watch-price-best summary { width: fit-content; cursor: pointer; color: var(--accent); }
+.watch-price-best p { margin: var(--space-1) 0; }
 .watch-url-list { display: grid; gap: var(--space-1); margin: 0; padding-left: var(--space-4); font-size: var(--font-size-body-sm); line-height: var(--line-height-ui); }
 .watch-url-list li { min-width: 0; }
 .watch-url-list a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
@@ -136,6 +149,9 @@
 .watches-workspace :is(input, textarea, select, summary):focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 @container watch-pane (min-width: 43rem) {
   .watch-form-body { grid-template-columns: minmax(0, 1.65fr) minmax(17rem, 1fr); }
+}
+@container watch-pane (min-width: 54rem) {
+  .watch-form[data-price] .watch-url-row label { grid-template-columns: 10rem minmax(0, 1fr); align-items: center; }
 }
 .watch-conflict { padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); border-radius: var(--radius-button); color: var(--text-soft); font-size: 0.82rem; line-height: 1.7; }
 @container watch-pane (min-width: 38rem) {

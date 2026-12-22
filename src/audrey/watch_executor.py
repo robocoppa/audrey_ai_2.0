@@ -32,6 +32,7 @@ from audrey.net.public_fetch import (
 )
 from audrey.processing_policy import current_processing_policy
 from audrey.watch_file_text import ProjectFileTextWatchSource
+from audrey.watch_price import extract_offer
 
 EXTRACTION_VERSION = "public-text-v1"
 MAX_FETCH_BYTES = 256 * 1024
@@ -283,6 +284,7 @@ class WatchExecutor:
 
         principal = await authorize()
         url = validate_watch_url(run["url"])
+        target = run.get("price_target")
         await repository.reserve_operation(**operation_scope, kind="fetch")
         try:
             resolved = await self.resolver(url, authorize=authorize, no_query=True)
@@ -290,11 +292,19 @@ class WatchExecutor:
             asset = await self.fetcher(
                 resolved, max_bytes=MAX_FETCH_BYTES, authorize=authorize,
                 no_query=True, strict_length=True,
+                **({"same_host_redirects_only": True} if target else {}),
             )
         except HTTPException:
             raise WatchCheckError("The public page could not be fetched completely and safely.") from None
         await authorize()
         final_url = validate_watch_url(asset.source_url)
+        if target:
+            # Check the returned asset too, including with custom fetchers.
+            if parse_public_url(final_url).host != parse_public_url(url).host:
+                raise WatchCheckError("The product page redirected to a different store.")
+            offer = await asyncio.to_thread(extract_offer, asset, target["product"])
+            await authorize()
+            return {"offer": offer, "final_url": final_url}
         text = extract_public_text(asset)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         baseline = run.get("baseline")

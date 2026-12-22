@@ -1091,6 +1091,31 @@ export interface WatchProject {
 
 export type WatchSourceKind = "public_page" | "project_files";
 
+export interface WatchPriceTarget {
+  product: string;
+  under_cents: number;
+  duration_days: number;
+}
+
+export interface WatchPriceSummary {
+  ends_at: string;
+  expired: boolean;
+  missed_checks: number;
+  checks: number;
+  alerts: number;
+  stores: Array<{
+    url: string;
+    last_success_at: string | null;
+    last_price_cents: number | null;
+    best_offer_cents?: number | null;
+    best_offer_at?: string | null;
+    best_offer_report?: string;
+    gaps: number;
+    reason: string;
+    product: string;
+  }>;
+}
+
 export interface WatchSourceResult {
   url: string;
   outcome: "baseline" | "unchanged" | "changed" | "failed";
@@ -1109,6 +1134,7 @@ export interface WatchRunSummary {
     url: string | null;
     additional_urls?: string[];
     criterion: string;
+    price_target?: WatchPriceTarget;
     schedule: WatchSchedule;
     project?: WatchProject | null;
   };
@@ -1116,6 +1142,7 @@ export interface WatchRunSummary {
   outcome: "baseline" | "unchanged" | "changed" | null;
   kind: "scheduled" | "catchup" | "manual";
   rebaseline?: boolean;
+  missed_checks?: number;
   created_at: string;
   scheduled_at: string;
   completed_at: string | null;
@@ -1172,6 +1199,8 @@ export interface PublicWatch {
   url: string | null;
   additional_urls?: string[];
   criterion: string;
+  price_target?: WatchPriceTarget;
+  price_summary?: WatchPriceSummary;
   project?: WatchProject | null;
   schedule: WatchSchedule;
   enabled: boolean;
@@ -1184,8 +1213,9 @@ export interface PublicWatch {
 }
 
 export type WatchDefinition = Pick<PublicWatch, "title" | "schedule" | "enabled"> & (
-  { source_kind?: "public_page"; url: string; additional_urls?: string[]; criterion: string; project_id?: string | null }
-  | { source_kind: "project_files"; project_id: string; source_filename?: string; private_required?: true }
+  ({ source_kind?: "public_page"; url: string; additional_urls?: string[]; project_id?: string | null } &
+    ({ criterion: string; price_target?: never } | { criterion?: never; price_target: WatchPriceTarget }))
+  | { source_kind: "project_files"; project_id: string; source_filename?: string; private_required?: true; price_target?: never }
 );
 
 export interface WatchNotification {
@@ -1246,7 +1276,8 @@ export function createWatch(definition: WatchDefinition, requestId: string): Pro
 export function updateWatch(id: string, definition: WatchDefinition, expectedRevision: number): Promise<PublicWatch> {
   const { source_kind, ...settings } = definition;
   const { title, schedule, enabled } = settings;
-  const editable = source_kind === "project_files" ? { title, schedule, enabled } : settings;
+  const editable = source_kind === "project_files" ? { title, schedule, enabled }
+    : settings.price_target ? { title, schedule, enabled, project_id: settings.project_id } : settings;
   return apiJson(`/api/watches/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...editable, expected_revision: expectedRevision }) });
 }
 

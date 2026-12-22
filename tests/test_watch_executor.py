@@ -477,6 +477,38 @@ async def test_watch_fetch_rejects_redirect_queries_before_their_dns_or_socket(d
     assert len(requests) == 1 and dns == ["example.org."]
 
 
+@pytest.mark.parametrize(("price", "via"), [
+    (True, "example.org"), (True, "another.org"), (False, "another.org"),
+])
+async def test_price_redirects_stay_on_the_approved_host_before_dns(state, dns, price, via):
+    hosts = []
+
+    def serve(request):
+        hosts.append(request.headers["host"])
+        if request.url.path == "/releases":
+            return httpx.Response(302, headers={"location": f"https://{via}/redirect"})
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "https://example.org/final"})
+        return httpx.Response(200, headers={"content-type": "text/plain"}, stream=Body())
+
+    async def fetch(resolved, **kwargs):
+        return await public_fetch.fetch_public_asset(resolved, transport=httpx.MockTransport(serve), **kwargs)
+
+    executor = WatchExecutor(state.app, client_factory=state.executor.client_factory, fetcher=fetch)
+    run = _run(state, old=None)
+    if price:
+        run["price_target"] = {"product": "SSD", "under_cents": 10_000, "duration_days": 14}
+    if price and via != "example.org":
+        # A → B → A must be stopped before the first DNS lookup for B.
+        with pytest.raises(WatchCheckError):
+            await executor(run)
+        assert hosts == ["example.org"] and dns == ["example.org."]
+    else:
+        assert (await executor(run))["final_url"] == "https://example.org/final"
+        assert hosts == ["example.org", via, "example.org"]
+        assert dns == [f"{host}." for host in hosts]
+
+
 async def test_watch_fetch_rejects_partial_declared_body(dns):
     resolved = await public_fetch.resolve_public_url(_URL)
     with pytest.raises(HTTPException, match="incomplete"):

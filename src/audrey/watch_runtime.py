@@ -144,7 +144,7 @@ class WatchRuntime:
                 raise AgentDispatchStoppedError("Project file watches are unavailable.")
             await self.project_files_executor(run)
             return
-        if run.get("additional_urls"):
+        if run.get("additional_urls") or run.get("price_target"):
             await self._execute_pages(run, deadline=deadline)
             return
         result = await self._compare_page(run)
@@ -153,6 +153,10 @@ class WatchRuntime:
 
     async def _compare_page(self, run: dict[str, Any]) -> dict[str, Any]:
         result = await self.executor(run)
+        if run.get("price_target"):
+            if not isinstance(result, dict) or result.keys() != {"offer", "final_url"}:
+                raise WatchCheckError("The price check returned an invalid observation.")
+            return result
         if not isinstance(result, dict) or result.keys() != {
             "outcome", "significant", "report", "diff", "text", "sha256",
             "extraction_version", "final_url",
@@ -162,7 +166,7 @@ class WatchRuntime:
 
     async def _execute_pages(self, run: dict[str, Any], *, deadline: float) -> None:
         lease = self._lease(run)
-        urls = [run["url"], *run["additional_urls"]]
+        urls = [run["url"], *run.get("additional_urls", [])]
         baselines = run["source_baselines"]
         loop = asyncio.get_running_loop()
         # Reallocate time left by quick pages and leave time to authorize and
@@ -200,6 +204,9 @@ class WatchRuntime:
         if self.public_authorizer is not None:
             await self.public_authorizer(run)
         await self.repository.validate_lease(**lease)
+        if run.get("price_target"):
+            await self.repository.complete_prices(**lease, results=results)
+            return
         if not has_success:
             raise WatchCheckError("None of the public pages could be checked successfully.")
         await self.repository.complete_pages(**lease, results=results)

@@ -7,6 +7,7 @@ import pytest
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
 from audrey.app_state.migrations import (
+    AGENT_CODING_WORKSPACE_DEFINITION,
     AGENT_INPUT_REQUEST_BASE_DEFINITION,
     AGENT_PRIVATE_REQUIRED_DEFINITION,
     MIGRATIONS,
@@ -29,6 +30,9 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 40))
         legacy = ApplicationStore(path)
+        # The current Updates query includes coding approvals. Remove the
+        # compatibility column below before replaying historical migrations.
+        legacy._conn.execute(f"ALTER TABLE app_agent_tasks ADD COLUMN coding_workspace {AGENT_CODING_WORKSPACE_DEFINITION}")
         # Current cancellation clears pending actions. Restore the exact legacy schema after seeding.
         legacy._conn.executescript(dict(MIGRATIONS)[54])
         legacy._conn.execute(" ".join((
@@ -68,6 +72,7 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
         connection.execute("DROP TABLE app_agent_actions")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
+        connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN coding_workspace")
         connection.execute("CREATE TRIGGER reject_schema41 BEFORE INSERT ON app_schema_migrations "
             "WHEN NEW.version=41 BEGIN SELECT RAISE(ABORT,'fixture'); END")
     with pytest.raises(sqlite3.IntegrityError):
@@ -82,7 +87,7 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 54
+        assert upgraded.schema_version == 55
         assert [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_input_requests ORDER BY request_id")] == before_rows
         assert await upgraded.agents.list(user_id=owner.user_id) == before_tasks
         assert await upgraded.notifications.feed(user_id=owner.user_id) == before_feed

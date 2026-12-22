@@ -8,7 +8,7 @@ import sqlite3
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.app_state.watches import (
@@ -40,6 +40,34 @@ class WatchProject(BaseModel):
     private_required: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class WatchPriceTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    product: str = Field(min_length=1, max_length=120)
+    under_cents: int = Field(ge=1, le=100_000_000)
+    duration_days: int = Field(default=14, ge=1, le=365)
+
+
+class WatchPriceStore(BaseModel):
+    url: str
+    last_success_at: str | None
+    last_price_cents: int | None
+    best_offer_cents: int | None = None
+    best_offer_at: str | None = None
+    best_offer_report: str = ""
+    gaps: int
+    reason: str
+    product: str
+
+
+class WatchPriceSummary(BaseModel):
+    ends_at: str
+    expired: bool
+    missed_checks: int
+    checks: int
+    alerts: int
+    stores: list[WatchPriceStore]
+
+
 class WatchRunInputs(BaseModel):
     title: str
     source_kind: WatchSourceKind = "public_page"
@@ -48,6 +76,7 @@ class WatchRunInputs(BaseModel):
     url: str | None
     additional_urls: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     criterion: str
+    price_target: WatchPriceTarget | None = Field(default=None, exclude_if=lambda value: value is None)
     schedule: dict[str, Any]
     project: WatchProject | None = None
 
@@ -74,6 +103,7 @@ class WatchRunSummary(BaseModel):
     report: str
     diff: str
     definition: WatchRunInputs
+    missed_checks: int | None = Field(default=None, exclude_if=lambda value: value is None)
     source_results: list[WatchPageResult] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
@@ -119,6 +149,8 @@ class WatchResponse(BaseModel):
     url: str | None
     additional_urls: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     criterion: str
+    price_target: WatchPriceTarget | None = Field(default=None, exclude_if=lambda value: value is None)
+    price_summary: WatchPriceSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     schedule: dict[str, Any]
     enabled: bool
     revision: int
@@ -150,10 +182,20 @@ class WatchCreate(BaseModel):
     url: WatchPageURL | None = None
     additional_urls: list[WatchPageURL] = Field(default_factory=list, max_length=WATCH_PAGE_MAX_SOURCES - 1)
     criterion: str | None = Field(default=None, min_length=1, max_length=2000)
+    price_target: WatchPriceTarget | None = None
     schedule: dict[str, Any]
     enabled: bool = Field(default=True, strict=True)
     request_id: str = Field(min_length=1, max_length=200)
     project_id: str | None = Field(default=None, min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def validate_price_source(self) -> WatchCreate:
+        if self.price_target is not None:
+            if self.source_kind != "public_page" or self.private_required or self.source_filename or self.url is None:
+                raise ValueError("Price watches require public product URLs.")
+            if "criterion" in self.model_fields_set:
+                raise ValueError("Omit the criterion for a price watch.")
+        return self
 
 
 class WatchUpdate(BaseModel):
@@ -163,6 +205,7 @@ class WatchUpdate(BaseModel):
     url: WatchPageURL | None = None
     additional_urls: list[WatchPageURL] | None = Field(default=None, max_length=WATCH_PAGE_MAX_SOURCES - 1)
     criterion: str | None = Field(default=None, min_length=1, max_length=2000)
+    price_target: WatchPriceTarget | None = None
     schedule: dict[str, Any] | None = None
     enabled: bool | None = Field(default=None, strict=True)
     project_id: str | None = Field(default=None, min_length=1, max_length=300)
@@ -297,6 +340,8 @@ async def update_watch(watch_id: str, body: WatchUpdate, request: Request, respo
     response.headers["Cache-Control"] = "private, no-store"
     repository = _repository(request)
     values = body.model_dump(exclude_unset=True)
+    if body.price_target is not None:
+        values["price_target"] = body.price_target.model_dump()
     if any(value is None for key, value in values.items() if key != "project_id") or len(values) <= 1:
         raise HTTPException(422, "Choose at least one watch field to change; only Project may be null.")
     try:

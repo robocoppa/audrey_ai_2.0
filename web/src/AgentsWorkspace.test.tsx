@@ -1488,6 +1488,39 @@ describe("AgentsWorkspace", () => {
     expect(create.mock.calls[0][1]).toBe(create.mock.calls[1][1]);
   });
 
+  it("opens the direction editor from the header and keeps the draft when closed without acting", async () => {
+    const saved = task({ status: "paused" });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask");
+    render(<AgentsWorkspace />);
+    const toolbar = within(await screen.findByRole("group", { name: "Agent controls" }));
+    const button = toolbar.getByRole("button", { name: "Change direction", expanded: false });
+    const workflow = screen.getByRole("region", { name: "Agent progress and result" });
+    expect(screen.queryByRole("form", { name: "Change direction" })).toBeNull();
+    workflow.scrollTop = 400;
+    fireEvent.click(button);
+    expect(workflow.scrollTop).toBe(0);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    const editor = within(workflow).getByRole("form", { name: "Change direction" });
+    expect(document.getElementById(button.getAttribute("aria-controls")!)).toContainElement(editor);
+    expect(editor.closest("details")).toBeNull();
+    const field = within(editor).getByRole("textbox", { name: "New instructions" });
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "Include the totals." } });
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(editor).not.toBeVisible();
+    fireEvent.click(button);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("Include the totals.");
+    fireEvent.click(within(editor).getByRole("button", { name: "Close" }));
+    expect(button).toHaveFocus();
+    expect(editor).not.toBeVisible();
+    expect(action).not.toHaveBeenCalled();
+  });
+
   it("redirects the same waiting agent, keeping the prompt and ordering saved directions", async () => {
     const saved = waitingTask({ directions: [{ instruction: "Include both regions.", created_at: project.created_at }] });
     const instruction = "Use the latest quarter.";
@@ -1499,7 +1532,7 @@ describe("AgentsWorkspace", () => {
     const action = vi.spyOn(api, "actOnAgentTask").mockResolvedValue(updated);
     const answer = vi.spyOn(api, "answerAgentInput");
     render(<AgentsWorkspace />);
-    fireEvent.click(await screen.findByText("Change direction"));
+    fireEvent.click(await screen.findByRole("button", { name: "Change direction" }));
     expect(screen.getByRole("button", { name: "Answer and continue" })).toBeVisible();
     const input = screen.getByLabelText("New instructions");
     const save = screen.getByRole("button", { name: "Save and resume" });
@@ -1530,7 +1563,7 @@ describe("AgentsWorkspace", () => {
     const action = vi.spyOn(api, "actOnAgentTask").mockRejectedValueOnce(new api.ApiError(409, "Stale"))
       .mockResolvedValueOnce(task({ revision: 5 }));
     render(<AgentsWorkspace />);
-    fireEvent.click(await screen.findByText("Change direction"));
+    fireEvent.click(await screen.findByRole("button", { name: "Change direction" }));
     const input = screen.getByLabelText("New instructions");
     const save = screen.getByRole("button", { name: "Save and resume" });
     fireEvent.change(input, { target: { value: "Use the new figures" } });
@@ -1570,7 +1603,7 @@ describe("AgentsWorkspace", () => {
     expect(panel.getByText("app.zip")).toBeVisible();
     expect(panel.getByText(/Revision 7/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
-    expect(screen.getByText("Change direction")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Change direction", expanded: false })).toBeEnabled();
     fireEvent.click(panel.getByRole("button", { name: "Inspect ZIP" }));
     expect(download).toHaveBeenCalledExactlyOnceWith(saved.id, saved.revision, expect.any(AbortSignal), pendingApproval);
     const button = panel.getByRole("button", { name: decision === "approve" ? "Approve and save" : "Decline" });

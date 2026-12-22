@@ -19,7 +19,9 @@ from typing import Any
 
 from audrey.app_state.projects import PROJECT_MAX_FILES
 from audrey.app_state.transactions import write_transaction
+from audrey.app_state.watch_prices import due_count, initial_summary, observe, record_gap, usd
 from audrey.net.public_fetch import _public_ip, parse_public_url
+from audrey.watch_price import matches_product
 from audrey.watch_schedule import next_occurrence, normalize_schedule
 
 DEFAULT_LIMITS = {"max_operations": 8, "max_active_seconds": 300}
@@ -137,11 +139,44 @@ def _schedule(value: dict) -> dict:
         raise WatchError(str(exc)) from None
 
 
+def _price_target(value: dict) -> dict:
+    if not isinstance(value, dict) or value.keys() - {"product", "under_cents", "duration_days"}:
+        raise WatchError("Invalid price target.")
+    product = _text(value.get("product"), 120, "product")
+    if not product.isprintable() or not any(c.isalnum() for c in product):
+        raise WatchError("Enter the product name and size.")
+    amount, days = value.get("under_cents"), value.get("duration_days", 14)
+    _integer(amount, 1, 100_000_000)
+    _integer(days, 1, 365)
+    return {"product": product, "under_cents": amount, "duration_days": days}
+
+
+def _price_offer(value: dict, product: str) -> dict:
+    fields = {"product", "condition", "stock", "price_cents", "shipping_cents", "delivered_cents", "reason"}
+    if not isinstance(value, dict) or value.keys() != fields:
+        raise WatchError("Invalid price observation.")
+    offer = {key: _text(value[key], 300, key, empty=True) for key in ("product", "condition", "stock", "reason")}
+    for key in ("price_cents", "shipping_cents", "delivered_cents"):
+        if value[key] is not None:
+            _integer(value[key], 0, 20_000_000_000)
+        offer[key] = value[key]
+    if offer["reason"]:
+        if offer["delivered_cents"] is not None:
+            raise WatchError("Unconfirmed offers cannot have a delivered total.")
+    elif (not matches_product(offer["product"], product) or offer["condition"] != "new" or offer["stock"] != "in_stock"
+          or not offer["price_cents"] or offer["shipping_cents"] is None
+          or offer["delivered_cents"] != offer["price_cents"] + offer["shipping_cents"]):
+        raise WatchError("Incomplete price evidence.")
+    return offer
+
+
 def _definition(watch: dict, *, rebaseline: bool = False) -> dict:
     result = {key: watch[key] for key in ("title", "url", "criterion", "schedule", "project_id")}
     result["private_required"] = bool(watch["private_required"])
     if watch["additional_urls"]:
         result["additional_urls"] = list(watch["additional_urls"])
+    if watch.get("price_target"):
+        result["price_target"] = watch["price_target"]
     if watch["source_kind"] == "project_files":
         result["source_kind"] = "project_files"
     if watch["source_filename"] is not None:
@@ -178,7 +213,8 @@ class WatchesRepository:
 
     def _load(self, watch_id: str, user_id: str | None = None) -> dict:
         row = self._conn.execute(
-            "SELECT * FROM app_watches WHERE watch_id=? AND (? IS NULL OR user_id=?)",
+            "SELECT w.*,p.target_json,p.ends_at,p.summary_json FROM app_watches w "
+            "LEFT JOIN app_watch_price_targets p USING(watch_id) WHERE w.watch_id=? AND (? IS NULL OR w.user_id=?)",
             (watch_id, user_id, user_id),
         ).fetchone()
         if row is None:
@@ -188,6 +224,9 @@ class WatchesRepository:
         record["schedule"] = json.loads(record["schedule_json"])
         record["limits"] = json.loads(record["limits_json"])
         record["additional_urls"] = json.loads(record["additional_urls_json"])
+        if record["target_json"]:
+            record["price_target"] = json.loads(record["target_json"])
+            record["price_summary"] = json.loads(record["summary_json"])
         return record
 
     def _project(self, user_id: str, project_id: str | None, *, private_required: bool = False) -> dict | None:
@@ -214,6 +253,11 @@ class WatchesRepository:
 
     def _public_run(self, record: dict, *, summary: bool = False) -> dict:
         definition = json.loads(record["definition_json"])
+        missed = 0
+        if definition.get("price_target"):
+            missed = self._conn.execute(
+                "SELECT missed_checks FROM app_watch_price_slots WHERE run_id=?", (record["run_id"],),
+            ).fetchone()["missed_checks"]
         project_id = definition.pop("project_id", None)
         private_required = definition.get("private_required") is True
         if not private_required:
@@ -222,6 +266,7 @@ class WatchesRepository:
         definition["project"] = self._project(record["user_id"], project_id, private_required=private_required)
         result = {
             "id": record["run_id"],
+            **({"missed_checks": missed} if missed else {}),
             "definition": definition,
             "rebaseline": rebaseline is True,
             **{key: record[key] for key in (
@@ -252,8 +297,23 @@ class WatchesRepository:
             "SELECT run_id FROM app_watch_runs WHERE watch_id=? AND status IN ('queued','running')",
             (record["watch_id"],),
         ).fetchone()
+        price = {}
+        if target := record.get("price_target"):
+            end = dt.datetime.fromisoformat(record["ends_at"])
+            expired = self._clock() >= end
+            price = {"price_target": target, "price_summary": {
+                **record["price_summary"], "ends_at": record["ends_at"], "expired": expired,
+            }}
+            if expired:
+                price["price_summary"]["missed_checks"] += self._interrupted_slots(
+                    record, end - dt.timedelta(microseconds=1),
+                )
+            # Calls can arrive in the interval before the next scheduler poll.
+            if expired or (record["next_run_at"] and dt.datetime.fromisoformat(record["next_run_at"]) >= end):
+                record = {**record, "next_run_at": None, "enabled": record["enabled"] and not expired}
         return {
             "id": record["watch_id"],
+            **price,
             **({"additional_urls": record["additional_urls"]} if record["additional_urls"] else {}),
             **({"private_required": True} if record["private_required"] else {}),
             **({"source_kind": "project_files"} if record["source_kind"] == "project_files" else {}),
@@ -298,6 +358,7 @@ class WatchesRepository:
             record["status"] != "running" or not lease_token or record["lease_token"] != lease_token
             or record["fence"] != fence or record["watch_revision"] != watch["revision"]
             or dt.datetime.fromisoformat(record["lease_expires_at"]) <= self._clock()
+            or (watch["ends_at"] and dt.datetime.fromisoformat(watch["ends_at"]) <= self._clock())
         ):
             raise WatchConflictError("Watch check authority changed or expired.")
         if check_project:
@@ -402,11 +463,16 @@ class WatchesRepository:
         active = bool(self._conn.execute(
             "SELECT 1 FROM app_watch_runs WHERE watch_id=? AND status IN ('queued','running')", (watch_id,),
         ).fetchone())
+        # Routine hourly checks should not evict the only evidence behind
+        # a price notification. Keep up to 50 alert receipts and their runs
+        # independently of the visible 50-check history.
         self._conn.execute(
             "DELETE FROM app_watch_runs WHERE run_id IN (SELECT run_id FROM app_watch_runs "
             "WHERE watch_id=? AND run_id!=? AND status NOT IN ('queued','running') "
-            "ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
-            (watch_id, protected_id, 50 - int(active) - int(bool(protected_id))),
+            "ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?) "
+            "AND run_id NOT IN (SELECT run_id FROM app_watch_notices WHERE watch_id=? AND dedup_key LIKE 'price:%' "
+            "ORDER BY created_at DESC,rowid DESC LIMIT 50)",
+            (watch_id, protected_id, 50 - int(active) - int(bool(protected_id)), watch_id),
         )
         self._conn.execute(
             "DELETE FROM app_watch_snapshots WHERE watch_id=? AND snapshot_id NOT IN "
@@ -434,6 +500,11 @@ class WatchesRepository:
              _json(watch["limits"]), _json(baseline) if baseline else None, kind, scheduled_at, now, now, now),
         )
         if watch["source_kind"] == "public_page":
+            if watch.get("price_target"):
+                self._conn.execute(
+                    "INSERT INTO app_watch_price_slots(run_id,covers_due,missed_checks) VALUES (?,?,?)",
+                    (run_id, int(watch.get("covers_due", False)), watch.get("missed_checks", 0)),
+                )
             for index, url in enumerate([watch["url"], *watch["additional_urls"]]):
                 previous = None if rebaseline else self._conn.execute(
                     "SELECT snapshot_id FROM app_watch_page_baselines WHERE watch_id=? AND url=?", (watch["watch_id"], url),
@@ -452,11 +523,18 @@ class WatchesRepository:
         source_kind: str = "public_page", source_filename: str | None = None,
         private_required: bool = False,
         additional_urls: Any = _UNSET,
+        price_target: dict | None = None,
     ) -> dict:
         if type(private_required) is not bool:
             raise WatchError("Invalid watch privacy scope.")
         if private_required and (source_kind != "project_files" or source_filename is None or project_id is None):
             raise WatchError("Private watches require an explicit Project file name.")
+        if price_target is not None:
+            if source_kind != "public_page" or criterion is not None:
+                raise WatchError("A price target requires public product pages and uses a fixed criterion.")
+            price_target = _price_target(price_target)
+            criterion = (f"Notify me of new, in-stock {price_target['product']} offers under "
+                         f"{usd(price_target['under_cents'])} USD including shipping, then further price drops.")
         if source_kind == "project_files":
             if source_filename is not None:
                 source_filename = normalize_watch_source_filename(source_filename)
@@ -486,7 +564,8 @@ class WatchesRepository:
             project_id = _text(project_id, 300, "Project")
         _definition({"title": title, "url": url, "criterion": criterion, "schedule": schedule,
                      "project_id": project_id, "private_required": private_required, "additional_urls": additional_urls,
-                     "source_kind": source_kind, "source_filename": source_filename}, rebaseline=True)
+                     "source_kind": source_kind, "source_filename": source_filename,
+                     "price_target": price_target}, rebaseline=True)
         # Keep pre-Project request identities replayable after migration.
         identity = [title, url, criterion, schedule, enabled]
         if project_id is not None:
@@ -499,6 +578,8 @@ class WatchesRepository:
             identity.append(True)
         if additional_urls:
             identity.append(additional_urls)
+        if price_target:
+            identity.append(price_target)
         digest = hashlib.sha256(_json(identity).encode()).hexdigest()
 
         def work() -> dict:
@@ -526,6 +607,12 @@ class WatchesRepository:
                  int(enabled), _stamp(next_occurrence(schedule, now)) if enabled else None,
                  _stamp(now), _stamp(now), project_id, source_kind, source_filename, int(private_required), _json(additional_urls)),
             )
+            if price_target:
+                end = now + dt.timedelta(days=price_target["duration_days"])
+                self._conn.execute(
+                    "INSERT INTO app_watch_price_targets(watch_id,target_json,ends_at,summary_json) VALUES (?,?,?,?)",
+                    (watch_id, _json(price_target), _stamp(end), _json(initial_summary([url, *additional_urls]))),
+                )
             return self._public(self._load(watch_id, user_id))
 
         return await asyncio.to_thread(self._transaction, work)
@@ -565,6 +652,7 @@ class WatchesRepository:
         title: Any = _UNSET, url: Any = _UNSET, criterion: Any = _UNSET,
         schedule: Any = _UNSET, enabled: Any = _UNSET, limits: dict | None = None,
         project_id: Any = _UNSET, additional_urls: Any = _UNSET,
+        price_target: Any = _UNSET,
     ) -> dict:
         _integer(expected_revision, 1, 2**63 - 1)
         changes = {}
@@ -594,12 +682,28 @@ class WatchesRepository:
                 changes.get("url", record["url"]), record["source_kind"],
             )
             old_urls = [record["url"], *record["additional_urls"]]
+            if price_target is not _UNSET:
+                requested = None if price_target is None else _price_target(price_target)
+                if requested != record.get("price_target"):
+                    raise WatchError("Create a new watch to change the price target.")
+            if record.get("price_target"):
+                if self._clock() >= dt.datetime.fromisoformat(record["ends_at"]):
+                    raise WatchConflictError("This price watch has ended.")
+                if ([changes.get("url", record["url"]), *selected_urls] != old_urls
+                        or changes.get("criterion", record["criterion"]) != record["criterion"]):
+                    raise WatchError("Create a new price watch to change the product pages or target.")
             if record["source_kind"] == "project_files":
                 if "url" in changes or changes.get("criterion", record["criterion"]) != record["criterion"]:
                     raise WatchError("Project file watches use a fixed criterion and need no URL.")
                 if changes.get("project_id", record["project_id"]) != record["project_id"]:
                     raise WatchError("A Project file watch stays with its original Project.")
             old_schedule, old_enabled = record["schedule"], record["enabled"]
+            if record.get("price_target"):
+                rescheduling = changes.get("schedule", old_schedule) != old_schedule or not changes.get("enabled", old_enabled)
+                skipped = self._interrupted_slots(record, self._clock() if rescheduling else None)
+                if skipped:
+                    record["price_summary"]["missed_checks"] += skipped
+                    self._save_price_summary(record)
             record.update(changes)
             record["additional_urls"] = selected_urls
             _definition(record, rebaseline=True)
@@ -654,6 +758,11 @@ class WatchesRepository:
             watch = self._load(watch_id, user_id)
             if watch["revision"] != expected_revision:
                 raise WatchConflictError("Watch changed. Refresh before trying again.")
+            if watch.get("price_target"):
+                if self._clock() >= dt.datetime.fromisoformat(watch["ends_at"]):
+                    raise WatchConflictError("This price watch has ended.")
+                if rebaseline:
+                    raise WatchError("Price watches retain the last confirmed price.")
             self._require_project(user_id, watch["project_id"], private_required=bool(watch["private_required"]))
             active = self._conn.execute(
                 "SELECT 1 FROM app_watch_runs WHERE watch_id=? AND status IN ('queued','running')", (watch_id,),
@@ -678,12 +787,90 @@ class WatchesRepository:
                 "AND scheduled_at=? AND kind='manual'", (watch_id, watch["revision"], stamp),
             ).fetchone():
                 stamp = _stamp(dt.datetime.fromisoformat(stamp) + dt.timedelta(microseconds=1))
+            if watch.get("price_target"):
+                # A manual observation also covers the latest due slot.
+                self._advance_price_schedule(watch, self._clock())
             self._enqueue(watch, kind="manual", scheduled_at=stamp, rebaseline=rebaseline)
-            return self._public(watch)
+            return self._public(self._load(watch_id, user_id))
         return await asyncio.to_thread(self._transaction, work)
+
+    def _save_price_summary(self, watch: dict) -> None:
+        self._conn.execute(
+            "UPDATE app_watch_price_targets SET summary_json=? WHERE watch_id=?",
+            (_json(watch["price_summary"]), watch["watch_id"]),
+        )
+
+    def _interrupted_slots(self, watch: dict, through: dt.datetime | None) -> int:
+        """Count a revoked check once, including any unqueued slots being retired."""
+        row = self._conn.execute(
+            "SELECT covers_due FROM app_watch_price_slots JOIN app_watch_runs USING(run_id) "
+            "WHERE watch_id=? AND status IN ('queued','running')", (watch["watch_id"],),
+        ).fetchone()
+        missed = row["covers_due"] if row else 0
+        if through and watch["enabled"] and watch["next_run_at"]:
+            missed += due_count(watch["schedule"], dt.datetime.fromisoformat(watch["next_run_at"]), through)
+        return missed
+
+    def _advance_price_schedule(self, watch: dict, now: dt.datetime, *, run_id: str | None = None) -> None:
+        if not watch["enabled"] or not watch["next_run_at"]:
+            return
+        due = dt.datetime.fromisoformat(watch["next_run_at"])
+        if due > now:
+            return
+        # Take one current observation. Never claim evidence for missed prices.
+        slots = due_count(watch["schedule"], due, now)
+        if run_id:
+            # A manual check queued before a due time may cover that slot.
+            # A retry of a scheduled check already occupies one slot.
+            row = self._conn.execute(
+                "SELECT covers_due FROM app_watch_price_slots WHERE run_id=?", (run_id,),
+            ).fetchone()
+            missed = slots - (1 - row["covers_due"])
+            self._conn.execute(
+                "UPDATE app_watch_price_slots SET covers_due=1,missed_checks=missed_checks+? WHERE run_id=?",
+                (missed, run_id),
+            )
+        else:
+            watch["covers_due"] = True
+            missed = slots - 1
+        if missed:
+            watch["missed_checks"] = missed
+            watch["price_summary"]["missed_checks"] += missed
+            self._save_price_summary(watch)
+        self._conn.execute(
+            "UPDATE app_watches SET next_run_at=? WHERE watch_id=?",
+            (_stamp(next_occurrence(watch["schedule"], now, anchor=due)), watch["watch_id"]),
+        )
+
+    def _expire_price_watches(self, now: dt.datetime) -> None:
+        stamp = _stamp(now)
+        expired = self._conn.execute(
+            "SELECT p.watch_id FROM app_watch_price_targets p JOIN app_watches w USING(watch_id) "
+            "JOIN app_users u ON u.user_id=w.user_id WHERE p.ends_at<=? AND u.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=w.user_id) "
+            "AND (w.enabled=1 OR EXISTS (SELECT 1 FROM app_watch_runs r WHERE r.watch_id=p.watch_id "
+            "AND r.status IN ('queued','running')))", (stamp,),
+        ).fetchall()
+        for row in expired:
+            watch_id = row["watch_id"]
+            watch = self._load(watch_id)
+            watch["price_summary"]["missed_checks"] += self._interrupted_slots(
+                watch, dt.datetime.fromisoformat(watch["ends_at"]) - dt.timedelta(microseconds=1),
+            )
+            self._conn.execute(
+                "UPDATE app_watch_runs SET status='cancelled',fence=fence+1,lease_token='',lease_expires_at=NULL,"
+                "accounted_at=NULL,error='The price watch ended before this check finished.',completed_at=?,updated_at=? "
+                "WHERE watch_id=? AND status IN ('queued','running')", (stamp, stamp, watch_id),
+            )
+            self._save_price_summary(watch)
+            self._conn.execute(
+                "UPDATE app_watches SET enabled=0,next_run_at=NULL,revision=revision+1,updated_at=? WHERE watch_id=?",
+                (stamp, watch_id),
+            )
 
     def _schedule_due(self) -> None:
         now = self._clock()
+        self._expire_price_watches(now)
         for row in self._conn.execute(
             "SELECT w.watch_id FROM app_watches w JOIN app_users u ON u.user_id=w.user_id "
             "WHERE w.enabled=1 AND w.next_run_at<=? AND u.status='active' AND NOT EXISTS "
@@ -693,6 +880,10 @@ class WatchesRepository:
         ).fetchall():
             watch = self._load(row["watch_id"])
             due = dt.datetime.fromisoformat(watch["next_run_at"])
+            if watch.get("price_target"):
+                self._advance_price_schedule(watch, now)
+                self._enqueue(watch, kind="catchup" if watch.get("missed_checks") else "scheduled", scheduled_at=_stamp(due))
+                continue
             # Normal polling jitter is scheduled; a missed following occurrence is catch-up.
             following = next_occurrence(watch["schedule"], due, anchor=due)
             self._enqueue(watch, kind="catchup" if following <= now else "scheduled", scheduled_at=_stamp(due))
@@ -739,6 +930,11 @@ class WatchesRepository:
         self._clear_lease(record)
         self._save_run(record)
         watch = self._load(record["watch_id"])
+        if watch.get("price_target"):
+            watch["price_summary"]["checks"] += 1
+            for store in watch["price_summary"]["stores"]:
+                record_gap(store, error[:300])
+            self._save_price_summary(watch)
         if not watch["failure_key"]:
             key = "failure:" + record["run_id"]
             self._notice(record, kind="failure", body=error, dedup_key=key)
@@ -767,6 +963,10 @@ class WatchesRepository:
             ).fetchall()
             for row in rows:
                 record = dict(row)
+                if "price_target" in json.loads(record["definition_json"]):
+                    # A worker can be busy with a different assignment for longer
+                    # than the interval. Coalesce that wait before starting I/O.
+                    self._advance_price_schedule(self._load(record["watch_id"]), now, run_id=record["run_id"])
                 self._account(record)
                 if current_limits:
                     saved = json.loads(record["limits_json"])
@@ -829,6 +1029,8 @@ class WatchesRepository:
             definition = json.loads(record["definition_json"])
             if definition.get("source_kind") == "project_files":
                 raise WatchError("Project file checks use local reads.")
+            if definition.get("price_target") and kind != "fetch":
+                raise WatchError("Price watches use only public page fetches.")
             if source_index >= 1 + len(definition.get("additional_urls", [])):
                 raise WatchError("Watch source index is unavailable.")
             self._account(record)
@@ -902,6 +1104,8 @@ class WatchesRepository:
             definition = json.loads(record["definition_json"])
             if definition.get("source_kind") == "project_files":
                 raise WatchError("Project file checks cannot publish public page text.")
+            if definition.get("price_target"):
+                raise WatchError("Complete the price observations for this watch.")
             if definition.get("additional_urls"):
                 raise WatchError("Complete every declared Watch page together.")
             self._account(record)
@@ -966,6 +1170,8 @@ class WatchesRepository:
             self._budget(record)
             definition = json.loads(record["definition_json"])
             urls = [definition.get("url"), *definition.get("additional_urls", [])]
+            if definition.get("price_target"):
+                raise WatchError("Complete the price observations for this watch.")
             if definition.get("source_kind", "public_page") != "public_page" or len(urls) < 2 or urls != [page["url"] for page in pages]:
                 raise WatchConflictError("Watch page results do not match its frozen sources.")
             baselines = self._source_baselines(record)
@@ -1025,6 +1231,100 @@ class WatchesRepository:
             else:
                 self._conn.execute("UPDATE app_watches SET failure_key='' WHERE watch_id=?", (record["watch_id"],))
             self._prune(record["watch_id"])
+            return self._public_run(record)
+
+        return await asyncio.to_thread(self._transaction, work)
+
+    async def complete_prices(self, *, run_id: str, lease_token: str, fence: int, results: list[dict]) -> dict:
+        """Commit all store observations, coverage and any in-app alert together."""
+        def work() -> dict:
+            record = self._lease(run_id, lease_token, fence)
+            self._account(record)
+            self._budget(record)
+            watch = self._load(record["watch_id"], record["user_id"])
+            definition = json.loads(record["definition_json"])
+            target = watch.get("price_target")
+            urls = [watch["url"], *watch["additional_urls"]]
+            if (not target or definition.get("price_target") != target or not isinstance(results, list)
+                    or len(results) != len(urls) or any(not isinstance(page, dict) for page in results)
+                    or urls != [page.get("url") for page in results]):
+                raise WatchConflictError("Price observations do not match the approved stores.")
+            receipts = {row["source_index"] for row in self._conn.execute(
+                "SELECT source_index FROM app_watch_operations WHERE run_id=? AND fence=? "
+                "AND kind='fetch' AND status='reserved'", (run_id, fence),
+            )}
+            now, summary = _stamp(self._clock()), watch["price_summary"]
+            alerts, reports = [], []
+            gaps = 0
+            for index, (store, page) in enumerate(zip(summary["stores"], results, strict=True)):
+                snapshot_id, alert = None, False
+                if page.keys() == {"url", "error"}:
+                    report = _text(page["error"], 300, "price check failure")
+                    record_gap(store, report)
+                else:
+                    if page.keys() != {"url", "offer", "final_url"} or index not in receipts:
+                        raise WatchConflictError("Each price observation requires a completed store fetch.")
+                    final_url = normalize_watch_url(page["final_url"])
+                    if parse_public_url(final_url).host != parse_public_url(store["url"]).host:
+                        raise WatchConflictError("The product page redirected to a different store.")
+                    offer = _price_offer(page["offer"], target["product"])
+                    report, alert = observe(store, offer, target["under_cents"], now)
+                    if not store["reason"]:
+                        snapshot_id = f"{run_id}:{index}" if index else run_id
+                        snapshot = {
+                            "run_id": run_id, "final_url": final_url, "extraction_version": "price-offer-v1",
+                            "offer": offer, "text": report, "sha256": hashlib.sha256(report.encode()).hexdigest(),
+                        }
+                        if len(urls) > 1:
+                            snapshot["source_index"] = index
+                        self._conn.execute(
+                            "INSERT INTO app_watch_snapshots(snapshot_id,watch_id,record_json,created_at) VALUES (?,?,?,?)",
+                            (snapshot_id, watch["watch_id"], _json(snapshot), now),
+                        )
+                        record["source_snapshot_id"] = record["source_snapshot_id"] or snapshot_id
+                if alert:
+                    alerts.append(f"{parse_public_url(store['url']).host} · {report}")
+                if store["reason"]:
+                    gaps += 1
+                reports.append(report)
+                self._conn.execute(
+                    "INSERT INTO app_watch_page_results(run_id,source_index,snapshot_id,outcome,significant,report,diff) "
+                    "VALUES (?,?,?,?,?,?,'')",
+                    (run_id, index, snapshot_id, "failed" if store["reason"] else "changed" if alert else "unchanged",
+                     None if store["reason"] else int(alert), report),
+                )
+
+            summary["checks"] += 1
+            summary["alerts"] += int(bool(alerts))
+            self._save_price_summary(watch)
+            if not gaps:
+                self._conn.execute("UPDATE app_watches SET failure_key='' WHERE watch_id=?", (watch["watch_id"],))
+            report = reports[0] if len(urls) == 1 else (
+                f"Confirmed {len(urls) - gaps} of {len(urls)} delivered prices. "
+                f"{len(alerts)} new qualifying offers."
+            )
+            record.update(
+                status="completed", completed_at=now, report=report, significant=int(bool(alerts)),
+                outcome=None if gaps else "changed" if alerts else "unchanged",
+                error="Some prices could not be confirmed." if gaps else "",
+            )
+            self._clear_lease(record)
+            self._save_run(record)
+            self._conn.execute(
+                "UPDATE app_watch_operations SET status='committed',committed_at=? WHERE run_id=? AND fence=?",
+                (now, run_id, fence),
+            )
+            if alerts:
+                key = "price:" + run_id
+                self._notice(record, kind="change", body="\n".join(alerts), dedup_key=key)
+                # The persisted Updates row is the delivery receipt. If it is
+                # missing, the observation and price comparison must roll back.
+                if not self._conn.execute(
+                    "SELECT 1 FROM app_watch_notices WHERE run_id=? AND dedup_key=? AND user_id=?",
+                    (run_id, key, record["user_id"]),
+                ).fetchone():
+                    raise WatchConflictError("Could not confirm the price alert.")
+            self._prune(watch["watch_id"])
             return self._public_run(record)
 
         return await asyncio.to_thread(self._transaction, work)

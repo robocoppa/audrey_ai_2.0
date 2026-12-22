@@ -136,6 +136,7 @@ async def fetch_public_asset(
     authorize: Callable[[], Awaitable[None]] | None = None,
     no_query: bool = False,
     strict_length: bool = False,
+    same_host_redirects_only: bool = False,
 ) -> PublicAsset:
     if max_bytes <= 0:
         raise _error(413, "responses_remote_input_too_large", "Remote input byte budget is exhausted.")
@@ -162,6 +163,8 @@ async def fetch_public_asset(
                         next_url = parse_public_url(target)
                         if current.url.scheme == "https" and next_url.scheme != "https":
                             raise _error(422, "responses_remote_input_blocked", "HTTPS input redirects cannot downgrade to HTTP.")
+                        if same_host_redirects_only and next_url.raw_host != resolved.url.raw_host:
+                            raise _error(422, "responses_remote_input_blocked", "Redirects must stay on the original host.")
                         current = await resolve_public_url(target, authorize=authorize, no_query=no_query)
                         continue
                     if response.status_code != 200:

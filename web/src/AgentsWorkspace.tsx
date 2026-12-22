@@ -361,6 +361,8 @@ function AgentTasksWorkspace({
   const [notice, setNotice] = useState<{ text: string; taskId: string; revision?: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, AnswerDraft>>({});
+  const [directionTaskId, setDirectionTaskId] = useState<string | null>(null);
+  const directionButton = useRef<HTMLButtonElement>(null);
   const [projects, setProjects] = useState<AudreyProject[]>([]);
   const [projectsCursor, setProjectsCursor] = useState<string | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -406,6 +408,16 @@ function AgentTasksWorkspace({
   }
   const selected = tasks.find((task) => task.id === selectedId);
   const detailId = selected?.id;
+  const editingDirection = !composing && !!selected && canRedirect(selected) && directionTaskId === detailId;
+  if (directionTaskId && !editingDirection) setDirectionTaskId(null);
+
+  function toggleDirection() {
+    if (!selected || !canRedirect(selected)) return;
+    setDirectionTaskId(editingDirection ? null : selected.id);
+    if (editingDirection) directionButton.current?.focus({ preventScroll: true });
+    else if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0;
+  }
+
   const taskNotice = selected && notice?.taskId === selected.id && (!notice.revision || notice.revision === selected.revision) ? notice.text : "";
   const visibleError = error || (unavailable ? "This agent is unavailable." : refreshIssue && !refreshIssue.quiet ? refreshIssue.message : "");
 
@@ -1014,6 +1026,9 @@ function AgentTasksWorkspace({
                   key={`${selected.id}:${isFinished(selected) ? selected.revision : "active"}:${visible}:${sidebarOpen}`}
                   task={selected}
                   busy={busy}
+                  directionButton={directionButton}
+                  editingDirection={editingDirection}
+                  onToggleDirection={toggleDirection}
                   onAction={(action) => void act(selected, action)}
                   onDelete={() => void removeTask(selected)}
                 />
@@ -1095,6 +1110,10 @@ function AgentTasksWorkspace({
               <div className="agents-detail">
                 {selected ? (
                   <>
+                    {canRedirect(selected) ? <AgentDirectionForm key={selected.id} revision={selected.revision}
+                      open={editingDirection} onClose={toggleDirection}
+                      disabled={busy || Boolean(selected.summary) || agentContextBlocked(selected)}
+                      onSave={(instruction) => void act(selected, { action: "redirect", instruction })} /> : null}
                     <div className="agents-detail-disclosures">
                       <details className="agents-original-prompt">
                         <summary>Original prompt</summary>
@@ -1110,9 +1129,6 @@ function AgentTasksWorkspace({
                         <summary aria-label="Questions and answers">Questions / answers</summary>
                         <ol tabIndex={0}>{selected.input_requests.filter((request) => request.answer !== null).map((request) => <li key={request.id}><h3>{request.step_id === "research" ? "Work question" : "Planning question"}</h3><p>{request.question}</p><h4>Your answer</h4><p>{request.answer}</p></li>)}</ol>
                       </details> : null}
-                      {canRedirect(selected) ? <AgentDirectionForm key={selected.id} revision={selected.revision}
-                        disabled={busy || Boolean(selected.summary) || agentContextBlocked(selected)}
-                        onSave={(instruction) => void act(selected, { action: "redirect", instruction })} /> : null}
                     </div>
                     {selected.project_context && (!selected.project_context.available || !selected.project_context.current) ? <p className="agents-project-context-notice">
                       {!selected.project_context.available ? "This Project is no longer available. Continuing or running this agent again is unavailable." : "The Project context has changed. Start a new agent to use its current instructions and knowledge."}
@@ -1316,41 +1332,54 @@ function AgentProjectContextBadge({ task, onOpenProject }: { task: AgentTask; on
     : <span className={className} title={description} aria-label={`Project: ${name}${state ? ` · ${state}` : ""}`}>{contents}</span>;
 }
 
-function AgentDirectionForm({ revision, disabled, onSave }: {
+function AgentDirectionForm({ revision, open, disabled, onClose, onSave }: {
   revision: number;
+  open: boolean;
   disabled: boolean;
+  onClose: () => void;
   onSave: (instruction: string) => void;
 }) {
   const [draft, setDraft] = useState<AnswerDraft>({ text: "", revision });
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (open) input.current?.focus();
+  }, [open]);
   const instruction = draft.text.trim();
   const bytes = new TextEncoder().encode(instruction).byteLength;
   const changed = Boolean(instruction) && draft.revision !== revision;
   const ready = !disabled && !changed && bytes > 0 && bytes <= 4000;
-  return <details className="agents-direction">
-    <summary>Change direction</summary>
-    <div className="agents-input-panel">
-      <form aria-label="Change direction" onSubmit={(event) => {
-        event.preventDefault();
-        if (ready) onSave(instruction);
-      }}>
+  return <div id="agent-direction-editor" className="agents-input-panel agents-direction" hidden={!open}>
+    <form aria-label="Change direction" onSubmit={(event) => {
+      event.preventDefault();
+      if (ready) onSave(instruction);
+    }} onKeyDown={(event) => {
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        event.stopPropagation();
+        onClose();
+      }
+    }}>
+      <div className="agents-direction-heading">
         <label htmlFor="agent-direction">New instructions</label>
-        <textarea id="agent-direction" rows={2} maxLength={4000} disabled={disabled} value={draft.text}
-          aria-describedby="agent-direction-help agent-direction-size" aria-invalid={bytes > 4000}
-          onChange={(event) => setDraft({ text: event.target.value, revision: instruction ? draft.revision : revision })} />
+        <span id="agent-direction-size" className="agents-input-help">{bytes} / 4,000 bytes</span>
+      </div>
+      <textarea ref={input} id="agent-direction" rows={3} maxLength={4000} disabled={disabled} value={draft.text}
+        aria-describedby="agent-direction-help agent-direction-size" aria-invalid={bytes > 4000}
+        onChange={(event) => setDraft({ text: event.target.value, revision: instruction ? draft.revision : revision })} />
+      {changed ? <div className="agents-input-conflict" role="alert">
+        <p>This agent changed. Review the latest revision before applying these instructions.</p>
+        <ActionButton disabled={disabled} onClick={() => setDraft({ ...draft, revision })}>Use with latest revision</ActionButton>
+      </div> : null}
+      <div className="agents-direction-footer">
         <p className="agents-input-help" id="agent-direction-help">
-          This agent keeps the original prompt, answers, saved files and source. It replaces the plan, clears pending questions, approvals, queued actions and checks, then resumes.
+          Audrey keeps your answers and saved work. It replans and clears pending actions, questions, approvals and checks.
         </p>
-        {changed ? <div className="agents-input-conflict" role="alert">
-          <p>This agent changed. Review the latest revision before applying these instructions.</p>
-          <ActionButton disabled={disabled} onClick={() => setDraft({ ...draft, revision })}>Use with latest revision</ActionButton>
-        </div> : null}
-        <div className="agents-input-footer">
-          <p id="agent-direction-size" className="agents-input-help">{bytes} / 4,000 bytes</p>
+        <div className="agents-direction-actions">
+          <ActionButton onClick={onClose}>Close</ActionButton>
           <ActionButton variant="primary" type="submit" disabled={!ready}>Save and resume</ActionButton>
         </div>
-      </form>
-    </div>
-  </details>;
+      </div>
+    </form>
+  </div>;
 }
 
 function AgentInputPanel({ request, revision, draft, busy, contextBlocked, onChange, onUseLatest, onAnswer }: {
@@ -1384,9 +1413,12 @@ function AgentInputPanel({ request, revision, draft, busy, contextBlocked, onCha
   </section>;
 }
 
-function AgentTaskControls({ task, busy, onAction, onDelete }: {
+function AgentTaskControls({ task, busy, directionButton, editingDirection, onToggleDirection, onAction, onDelete }: {
   task: AgentTask;
   busy: boolean;
+  directionButton: React.Ref<HTMLButtonElement>;
+  editingDirection: boolean;
+  onToggleDirection: () => void;
   onAction: (action: "pause" | "resume" | "cancel" | "rerun") => void;
   onDelete: () => void;
 }) {
@@ -1409,6 +1441,9 @@ function AgentTaskControls({ task, busy, onAction, onDelete }: {
     <div className="conversation-actions agents-detail-actions" role="group" aria-label="Agent controls">
       {isMoving(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("pause")}>Pause</ActionButton> : null}
       {task.status === "paused" && !task.approval_pending ? <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => onAction("resume")}>Resume</ActionButton> : null}
+      {canRedirect(task) ? <ActionButton ref={directionButton} aria-expanded={editingDirection} aria-controls="agent-direction-editor"
+        disabled={busy || (!editingDirection && (Boolean(task.summary) || agentContextBlocked(task)))}
+        onClick={onToggleDirection}>Change direction</ActionButton> : null}
       {!isFinished(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("cancel")}>Cancel</ActionButton> : null}
       {isFinished(task) ? <>
         <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => { setConfirmingDelete(false); onAction("rerun"); }}>Run again</ActionButton>

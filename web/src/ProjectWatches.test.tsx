@@ -26,6 +26,16 @@ it("lists and opens the same Project watch before its first check and prefills w
   expect(create).not.toHaveBeenCalled(); expect(action).not.toHaveBeenCalled();
 });
 
+it("identifies expired price targets inside a Project", async () => {
+  vi.spyOn(api, "listWatches").mockResolvedValue({ items: [{
+    ...watch, enabled: false, price_target: { product: "2 TB SSD", under_cents: 9999, duration_days: 14 },
+    price_summary: { expired: true, ends_at: watch.updated_at, checks: 0, alerts: 0, missed_checks: 1, stores: [] },
+  }] });
+  render(<ProjectHome {...props()} onOpenProjectWatch={vi.fn()} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Watches" }));
+  expect(await screen.findByText("Price target · Expired")).toBeVisible();
+});
+
 it("offers only exact-name Private text watches inside Private Projects and explains linked-watch deletion", async () => {
   const privateProject = { ...project, private_required: true };
   const privateWatch: api.PublicWatch = { ...watch, id: "private-watch", title: "Private notes watch", source_kind: "project_files", source_filename: "notes.md", private_required: true, url: null, project: { ...watch.project!, private_required: true } };

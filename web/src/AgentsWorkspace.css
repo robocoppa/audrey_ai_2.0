@@ -266,6 +266,7 @@
 .agents-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-1); }
 .conversation-actions.agents-detail-actions { flex-wrap: wrap; justify-content: flex-end; }
 .agents-detail-actions .action-button { min-width: 6.5rem; }
+.agents-detail-actions .action-button[aria-expanded="true"] { background: var(--surface-active); color: var(--accent-text); }
 .agents-detail-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
 .agents-detail-heading { display: flex; flex: 1 1 17rem; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
 .agents-detail-heading > h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
@@ -418,8 +419,23 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-input-history h3, .agents-input-history h4 { margin: 0 0 var(--space-1); color: var(--muted); font-size: 0.71rem; }
 .agents-input-history h4 { margin-top: 0.55rem; }
 .agents-input-history p { margin: 0; }
-.agents-direction .agents-input-panel { margin: var(--space-2) 0 0; border-color: var(--border); background: var(--surface-overlay); }
+.agents-input-panel.agents-direction {
+  margin: 0 0 var(--space-3);
+  border-color: var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-overlay);
+}
+.agents-direction form { gap: var(--space-3); }
+.agents-direction-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1); }
+.agents-direction-heading label { font-size: var(--font-size-body); }
+.agents-direction-heading span { font-variant-numeric: tabular-nums; }
+.agents-direction textarea { padding: var(--space-3); font-size: var(--font-size-body); }
 .agents-direction textarea[aria-invalid="true"] { border-color: var(--danger); }
+.agents-direction:has([aria-invalid="true"]) .agents-direction-heading span { color: var(--danger); }
+.agents-direction-footer, .agents-direction-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.agents-direction-footer p { flex: 1 1 20rem; margin: 0; text-wrap: pretty; }
+.agents-direction .agents-input-conflict { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.agents-direction .agents-input-conflict p { flex: 1 1 22rem; margin: 0; }
 .agents-approval, .agents-approval-history { overflow-wrap: anywhere; }
 .agents-approval { display: grid; gap: var(--space-2); font-size: var(--font-size-body-sm); }
 .agents-approval :is(h3, p) { margin: 0; }
@@ -443,6 +459,11 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 }
 
 @media (max-width: 1100px) {
+  .agents-detail-actions:has(> :nth-child(3)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(max-content, 1fr) minmax(0, 1fr);
+  }
+  .agents-detail-actions:has(> :nth-child(3)) .action-button { min-width: 0; padding-inline: var(--space-2); }
   .app-shell-ready > .topbar {
     grid-template-columns: 2.65rem minmax(0, 1fr) 2.65rem;
     row-gap: 0.4rem;

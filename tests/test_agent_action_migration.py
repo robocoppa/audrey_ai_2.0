@@ -40,7 +40,7 @@ async def test_schema54_rolls_back_and_replays_without_losing_pending_actions(tm
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 54
+        assert upgraded.schema_version == 55
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == task
         with upgraded._conn as db:
             assert not db.execute("SELECT 1 FROM app_agent_actions").fetchone()
@@ -51,7 +51,7 @@ async def test_schema54_rolls_back_and_replays_without_losing_pending_actions(tm
 
     replayed = ApplicationStore(path)
     try:
-        assert replayed.schema_version == 54
+        assert replayed.schema_version == 55
         db = replayed._conn
         row = db.execute("SELECT action_id,state,arguments_json FROM app_agent_actions").fetchone()
         assert tuple(row) == (action_id, "pending", "{}")

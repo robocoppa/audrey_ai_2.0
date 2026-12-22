@@ -41,6 +41,156 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+describe("price targets", () => {
+  const target = { product: "2 TB SSD", under_cents: 12999, duration_days: 14 };
+  const urls = ["https://shop.example/disk", "https://another.example/disk", "https://third.example/disk"];
+  const summary: api.WatchPriceSummary = {
+    ends_at: "2026-11-13T15:00:00Z", checks: 4, alerts: 1, missed_checks: 2, expired: false,
+    stores: [
+      { url: urls[0], product: target.product, last_success_at: occurrences[1], last_price_cents: 11900, best_offer_cents: 11200,
+        best_offer_at: occurrences[0], best_offer_report: "Recorded <b>offer</b> with free shipping.", gaps: 0, reason: "" },
+      { url: urls[1], product: "", last_success_at: null, last_price_cents: null, gaps: 1, reason: "Unknown shipping" },
+    ],
+  };
+  const saved = watch({ title: "Drives", url: urls[0], additional_urls: [urls[1]], price_target: target,
+    price_summary: summary, latest_run: null, criterion: "Generated price criterion" });
+  const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  function draft() {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(<WatchForm timezone="America/Denver" busy={false} onSave={save} onCancel={vi.fn()} />);
+    change("Watch source", "price_target");
+    change("Title", saved.title); change("Product", "  2 TB SSD  ");
+    change("Product page URL", "shop.example/disk");
+    change("Under (USD)", "129.99");
+    return save;
+  }
+
+  it("creates a 14-day target in exact cents for up to three pages without a criterion", async () => {
+    const save = draft();
+    expect(screen.queryByLabelText("What changes matter?")).toBeNull();
+    expect(screen.getByText(/in-stock items with known shipping/)).toHaveTextContent(/Updates only.*never buys/);
+    expect(screen.getByLabelText("Duration (days)")).toHaveValue(14);
+    click("Add another page"); change("Additional page URL 2", urls[1]);
+    click("Add another page"); change("Additional page URL 3", urls[2]);
+    expect(screen.queryByRole("button", { name: "Add another page" })).toBeNull();
+    await screen.findByText("Schedule preview (UTC)");
+    click("Create watch");
+    expect(save).toHaveBeenCalledExactlyOnceWith({ title: saved.title, url: urls[0], additional_urls: urls.slice(1),
+      price_target: target, enabled: true, schedule: saved.schedule }, undefined);
+  });
+
+  it("rejects invalid money, durations and duplicate pages without silently rounding", async () => {
+    const save = draft();
+    const form = screen.getByRole("form", { name: "Create watch" });
+    for (const amount of ["", "0", "-4", "2.005", "1000000.01", "1e3", "$", "n/a"]) {
+      change("Under (USD)", amount);
+      fireEvent.submit(form);
+    }
+    change("Under (USD)", "1000000.00");
+    for (const duration of ["0", "366", "1.5"]) {
+      change("Duration (days)", duration);
+      fireEvent.submit(form);
+    }
+    change("Duration (days)", "365");
+    click("Add another page"); change("Additional page URL 2", urls[0]);
+    click("Create watch");
+    expect(screen.getByRole("alert")).toHaveTextContent("different public page");
+    expect(save).not.toHaveBeenCalled();
+    click("Remove page 2"); click("Create watch");
+    expect(save.mock.calls[0][0].price_target).toEqual({ ...target, under_cents: 100000000, duration_days: 365 });
+    change("Under (USD)", "$0.01"); change("Duration (days)", "1");
+    click("Create watch");
+    expect(save.mock.calls[1][0].price_target).toEqual({ ...target, under_cents: 1, duration_days: 1 });
+    await screen.findByText("Schedule preview (UTC)");
+  });
+
+  it("excludes Private Projects and keeps price fields out of other watch modes", async () => {
+    const ordinary = project(), privateProject = project({ id: "private", name: "Private draft", private_required: true });
+    vi.mocked(api.listProjects).mockResolvedValue({ items: [ordinary, privateProject], next_cursor: null, limits: projectLimits });
+    const save = draft();
+    await screen.findByRole("option", { name: ordinary.name });
+    expect(screen.queryByRole("option", { name: /Private draft/ })).toBeNull();
+    change("Schedule status", "paused");
+    change("Watch source", "public_page");
+    change("What changes matter?", "A new release"); click("Create watch");
+    expect(save.mock.calls[0][0]).toEqual({ title: saved.title, enabled: true, schedule: saved.schedule, criterion: "A new release", url: urls[0] });
+    change("Watch source", "project_files"); change("Project", ordinary.id); click("Create watch");
+    expect(save.mock.calls[1][0]).toEqual({ title: saved.title, enabled: true, schedule: saved.schedule, source_kind: "project_files", project_id: ordinary.id });
+  });
+
+  it("locks product pages and limits while allowing a schedule and title change", async () => {
+    const save = vi.fn();
+    render(<WatchForm watch={saved} busy={false} onSave={save} onCancel={vi.fn()} />);
+    for (const label of ["Watch source", "Product", "Under (USD)", "Duration (days)", "Product page URL", "Additional page URL 2"]) {
+      expect(screen.getByLabelText(label)).toBeDisabled();
+    }
+    expect(screen.queryByRole("button", { name: /Remove page|Add another page/ })).toBeNull();
+    expect(screen.getByLabelText("Project")).toBeEnabled();
+    change("Title", "Disk sales"); change("Cadence", "hourly"); change("Schedule status", "paused");
+    await screen.findByText("Schedule preview (UTC)");
+    click("Save watch");
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: "Disk sales", enabled: false, schedule: { kind: "interval", interval_minutes: 60, timezone: "America/Denver" },
+    }), 1);
+  });
+
+  it.each([
+    ["Price alert", "changed", true], ["No price alert", "unchanged", false], ["Partial coverage", null, null],
+  ] as const)("shows the saved %s and coverage instead of a page comparison", async (label, outcome, significant) => {
+    const run = savedRun({ definition: saved, missed_checks: 2, outcome, significant, report: "Recorded store observations.",
+      source_results: [{ url: urls[0], report: "Recorded page offer.", outcome: "unchanged", significant: false, diff: "" }],
+      diff: "Do not display a normalized comparison" });
+    vi.mocked(api.listWatches).mockResolvedValue({ items: [{ ...saved, latest_run: run }] });
+    vi.mocked(api.listWatchRuns).mockResolvedValue({ items: [run] });
+    vi.mocked(api.getWatchRun).mockResolvedValue(run);
+    workspace();
+    const check = within(await screen.findByRole("region", { name: "Selected check" }));
+    expect(await check.findByRole("heading", { name: label })).toBeVisible();
+    expect(screen.getByText("4 checks · 2 missed · 1 alert")).toBeVisible();
+    expect(screen.getByText("$119.00")).toBeVisible();
+    const best = screen.getByText("Best $112.00", { selector: "summary" });
+    expect(best).toBeVisible();
+    const evidence = within(best.parentElement!).getByText("Recorded <b>offer</b> with free shipping.");
+    expect(evidence).not.toBeVisible();
+    fireEvent.click(best);
+    expect(evidence).toBeVisible();
+    expect(best.parentElement!.querySelector("time")).toHaveAttribute("datetime", occurrences[0]);
+    expect(screen.getByText("1 gap")).toBeVisible();
+    expect(screen.getByText("Unknown shipping")).toBeVisible();
+    expect(check.getByText("2 scheduled checks missed")).toBeVisible();
+    expect(check.getByText(run.report)).toBeVisible();
+    fireEvent.click(check.getByText("Store results (1)"));
+    expect(check.getByText("Recorded page offer.")).toBeVisible();
+    expect(screen.queryByText(/baseline|normalized|Saved page text|Page changes|Local model assessment/i)).toBeNull();
+  });
+
+  it("explains a target ending before the next scheduled slot and keeps Run now available", async () => {
+    vi.mocked(api.listWatches).mockResolvedValue({ items: [{ ...saved, enabled: true, next_run_at: null }] });
+    vi.mocked(api.listWatchRuns).mockResolvedValue({ items: [] });
+    workspace();
+    expect(await screen.findByText(/Use Run now to check prices/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
+    expect(screen.queryByText(/baseline|Not scheduled/i)).toBeNull();
+  });
+
+  it("keeps expired history accessible and allows confirmed deletion without running or resuming", async () => {
+    vi.mocked(api.listWatches).mockResolvedValue({ items: [{ ...saved, enabled: false, price_summary: { ...summary, expired: true } }] });
+    vi.mocked(api.listWatchRuns).mockResolvedValue({ items: [] });
+    const remove = vi.spyOn(api, "deleteWatch").mockResolvedValue(undefined);
+    workspace();
+    expect(await screen.findByText("No saved price checks yet.")).toBeVisible();
+    expect(screen.getAllByText("Expired")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Run now" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+    expect(screen.queryByText(/baseline/i)).toBeNull();
+    click("Delete watch");
+    expect(remove).not.toHaveBeenCalled();
+    click("Confirm delete watch");
+    await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith(saved.id, saved.revision));
+  });
+});
+
 describe("watch history navigation", () => {
   it("restores only the linked watch and switches history with its selection", async () => {
     const second = watch({ id: "watch-2", title: "Second watch", latest_run: null });
