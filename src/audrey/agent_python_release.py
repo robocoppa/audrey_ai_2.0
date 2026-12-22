@@ -1,0 +1,95 @@
+"""Host checks for an explicitly requested, tested Python workspace ZIP.
+
+The source is decoded as data. Only the isolated worker can run the tests.
+A guest's narrative and a model's report never decide whether to publish.
+"""
+from __future__ import annotations
+
+import json
+
+from audrey.agent_code_snapshots import (
+    CodeSnapshotRequest,
+    read_code_snapshot,
+    render_code_snapshot,
+)
+
+
+def archive_snapshot(snapshot: dict, filename: str) -> tuple[dict, str]:
+    """Run against the exact file tree decoded from the deterministic archive."""
+    rendered = render_code_snapshot(CodeSnapshotRequest.from_workspace(snapshot["files"], filename=filename))
+    files = {item["path"]: item["content"] for item in json.loads(read_code_snapshot(rendered.data))["files"]}
+    if files != snapshot["files"]:
+        raise ValueError("The packaged source differs from the workspace.")
+    return {"revision": snapshot["revision"], "files": files}, rendered.sha256
+
+
+def passed(receipt: dict | None) -> bool:
+    return bool(
+        receipt and receipt["status"] == "passed" and receipt["exit_code"] == 0
+        and receipt["tests_run"] > 0 and not (receipt["skipped"] or receipt["failures"] or receipt["errors"])
+    )
+
+
+def release_check(record: dict, revision: int) -> dict | None:
+    """Return the current pair of results, including failed checks, or None if absent/stale."""
+    if not record.get("python_release"):
+        return None
+    work = next(step for step in record["steps"] if step["id"] == "research")
+    check = work.get("release_check")
+    suite = record.get("test_result")
+    if (not suite or not suite.get("current") or suite["revision"] != revision
+            or not check or check["revision"] != revision):
+        return None
+    return check
+
+
+def verified_digest(record: dict, revision: int) -> str | None:
+    check = release_check(record, revision)
+    if not check or not passed(record["test_result"]):
+        return None
+    acceptance = check.get("acceptance")
+    if not passed(acceptance) or acceptance["revision"] != revision or acceptance["preset"] != "python-acceptance":
+        return None
+    return check["sha256"]
+
+
+def repair_advice(suite: dict, acceptance: dict | None) -> str:
+    """Trusted checkpoint text, with no guest messages or generated instructions."""
+    is_suite = not passed(suite)
+    result = suite if is_suite else acceptance
+    label = "Python suite" if is_suite else "Separate acceptance run"
+    if not result or result["status"] == "no_tests":
+        return ("Add runnable unittest cases, including test_acceptance.py at the workspace root. "
+                "Exercise the requested behavior from a clean start with explicit assertions.")
+    if result["skipped"]:
+        return f"{label} skipped {result['skipped']} tests. Resolve the skips and run every required check."
+    if result["status"] == "failed":
+        return (f"{label} recorded {result['failures']} failures and {result['errors']} errors. "
+                "Read the failure locations and the relevant source. Fix the first shared cause, preserve "
+                "the required assertions and retest the changed revision.")
+    return f"{label} ended with status {result['status']}. Check the runner diagnostics and correct the cause."
+
+
+def verification_report(record: dict, revision: int, report: str) -> str:
+    """Only attach worker evidence after the saved download's digest was checked."""
+    check = release_check(record, revision)
+    acceptance = check["acceptance"]
+    counts = (f"**Verified Python ZIP** · Revision {revision} · "
+              f"{record['test_result']['tests_run']} tests passed in the full suite · "
+              f"{acceptance['tests_run']} passed in a separate acceptance run · No skips")
+    if failed := check.get("failure"):
+        counts += (f"\n\nChecks failed at revision {failed['revision']} "
+                   f"({failed['failures']} failed, {failed['errors']} errors) before passing at revision {revision}.")
+    output = acceptance["output"].strip()
+    if output:
+        # Never let a guest close the Markdown code fence or supply a link.
+        output = output.replace("`", "\\u0060")
+        shortened = acceptance["truncated"] or len(output.encode()) > 3000
+        output = output.encode()[-3000:].decode("utf-8", "ignore")
+        label = "Acceptance console (shortened)" if shortened else "Acceptance console"
+        counts += f"\n\n{label}\n\n```text\n{output}\n```"
+    result = counts + "\n\n" + report
+    if len(result.encode()) > 64000:
+        marker = "\n\n[Agent report shortened to retain verification results.]"
+        result = result.encode()[:64000 - len(marker)].decode("utf-8", "ignore") + marker
+    return result

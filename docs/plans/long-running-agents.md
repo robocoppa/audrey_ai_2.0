@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestone 1 complete · Milestone 2 ready for the Tower check**
+**December 22, 2026 · Milestones 1 and 2 complete · Milestone 3 awaits Tower verification**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -284,7 +284,7 @@ Each milestone ends with an observable result.
     `journey.txt`, exactly `ALPHABRAVOCHARLIEDELTAECHO` (26 bytes). The live
     report leaves the interruption point unknown. The automated recovery
     test covers a restart with a write still pending.
-- [ ] **2. Prove fair sharing.** Run a long job, a second owner's job and
+- [x] **2. Prove fair sharing.** Run a long job, a second owner's job and
   interactive chat. Observe handoffs, progress under contention, continuous
   use when alone and no inference slot held during waits.
   - [x] Share GPU time by owner within each workload. Count model loading
@@ -292,10 +292,27 @@ Each milestone ends with an observable result.
   - [x] Check a chat handoff and completion of both owners' agents through
     the application runtime with simulated model replies. Check different
     call lengths, queue cancellation, aging and Watch timeouts locally.
-  - [ ] Confirm on Tower with two signed-in owners and local inference.
-    Check progress during contention and when one owner stops.
+  - [x] Confirm two owners and chat share the GPU on Tower. The December 22
+    trace shows 16 alternating background handoffs, eight per owner. A chat
+    won the contested handoff after 1.116 seconds in the queue. Both owners
+    received further turns.
+  - [x] Confirm completion on Tower. The owner reported that chat and both
+    agents finished. The run requested eight astronomy chapters and three
+    camping files. The individual downloads were not independently checked.
 - [ ] **3. Prove repair and delivery.** Let the agent build the game. Demonstrate
   a real failed check, a repair, a successful replay and a verified download.
+  - [x] Add **Verify Python ZIP** to Coding workspaces with edit, test and
+    export access. Run the full suite on the packaged tree, then replay
+    `test_acceptance.py` from the root in a fresh isolated interpreter.
+  - [x] Send failed checks back for repair. Require both runs to pass with
+    no skips on the current revision. Match the saved ZIP to the tested
+    bytes at publication and again before completion, including on restart.
+  - [x] Exercise the coordinator with scripted local replies and simulated
+    worker results in ordinary and Private Projects. Check the actual
+    download response and reject missing, changed or stale evidence.
+  - [ ] Rebuild the worker on Tower and pass its isolated interpreter checks.
+  - [ ] Have a local agent build the game in a fresh Project. Inspect the
+    failed and passing revisions, replay trace and downloaded source.
 - [ ] **4. Prove user control.** Exercise pause, cancellation, a changed goal,
   a saved answer and narrowly scoped approval. Show exactly what resumed,
   what was invalidated and what needs a decision.
@@ -306,6 +323,8 @@ Each milestone ends with an observable result.
   interactive wait, model reloads, discarded work, repeated actions and
   unnecessary questions. Add specialized reviewers, parallel workers or
   separate compute only when the results justify them.
+  - [ ] Measure the 20% background GPU time target under sustained chat
+    and agent demand. The December 22 run had just one contested handoff.
 
 ## First implementation and framework decision
 

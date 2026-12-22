@@ -16,9 +16,10 @@ import {
   listProjects,
   type AgentTask,
   type AgentTaskStatus,
-  type CodingPermission,
+  validPythonReleaseFilename,
   type AgentTestIssue,
   type AgentTestResult,
+  type AgentAcceptanceResult,
   type AgentInputRequest,
   type AudreyProject,
   type AudreyProjectFile,
@@ -28,7 +29,7 @@ import {
 } from "./api";
 import "./AgentsWorkspace.css";
 import { AgentOutputs, AgentWorkspaceDownload } from "./AgentOutputs";
-import { AgentCodingBadge, AgentCodingOptions } from "./AgentCodingOptions";
+import { AgentCodingBadge, AgentCodingOptions, type AgentCodingDraft } from "./AgentCodingOptions";
 import { AgentRecentActivity } from "./AgentRecentActivity";
 import { AgentFileInputsView, AgentFilePicker } from "./AgentFileInputs";
 import { WatchesWorkspace } from "./WatchesWorkspace";
@@ -86,8 +87,10 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         outputs: task.outputs ?? saved.outputs,
         // Summaries omit tests. Detail reads recheck the workspace even when the task revision stays the same.
         test_result: saved.test_result,
+        acceptance_result: saved.acceptance_result,
         coding_workspace: task.coding_workspace ?? saved.coding_workspace,
         coding_permissions: task.coding_permissions ?? saved.coding_permissions,
+        python_release: task.python_release ?? saved.python_release,
         file_inputs: task.file_inputs ?? saved.file_inputs,
         input_requests: sameRevision ? saved.input_requests : task.input_requests,
         steps: task.steps.map((step) => {
@@ -356,7 +359,8 @@ function AgentTasksWorkspace({
   const [projectLimits, setProjectLimits] = useState<ProjectLimits>({ max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 });
   const [creatingProject, setCreatingProject] = useState(false);
   const [composerProject, setComposerProject] = useState<AudreyProject | null>(null);
-  const [composerCodingPermissions, setComposerCodingPermissions] = useState<CodingPermission[] | null>(null);
+  const [composerCoding, setComposerCoding] = useState<AgentCodingDraft | null>(null);
+  const invalidRelease = composerCoding?.pythonRelease !== undefined && !validPythonReleaseFilename(composerCoding.pythonRelease);
   const [composerFiles, setComposerFiles] = useState<{ projectId: string; files: AudreyProjectFile[] } | null>(null);
   const [composerOrigin, setComposerOrigin] = useState<{ id: string; revision: number } | null>(null);
   const [pendingKnowledgeRequest, setPendingKnowledgeRequest] = useState<KnowledgeAgentRequest | null>(null);
@@ -524,14 +528,14 @@ function AgentTasksWorkspace({
           needsChoice = true;
         } else {
           if (composerProject?.id !== request.project.id) setComposerFiles(null);
-          setComposerCodingPermissions(null);
+          setComposerCoding(null);
           setObjective(nextObjective); setComposerProject(request.project); setUnavailableProjectId(null);
           setComposerOrigin({ id: knowledgeRequest.entry.id, revision: knowledgeRequest.entry.revision }); setPendingKnowledgeRequest(null);
         }
       } else {
         if (composerProject?.id !== request.project.id) {
           setComposerFiles(null);
-          setComposerCodingPermissions(null);
+          setComposerCoding(null);
         }
         setComposerProject(request.project); setUnavailableProjectId(null); setComposerOrigin(null); setPendingKnowledgeRequest(null);
       }
@@ -690,13 +694,13 @@ function AgentTasksWorkspace({
 
   async function startTask(text: string) {
     const trimmedObjective = text.trim();
-    if (busyRef.current || !trimmedObjective || objectiveTooLong(text) || pendingKnowledgeRequest || composerProject?.id === unavailableProjectId) return;
+    if (busyRef.current || invalidRelease || !trimmedObjective || objectiveTooLong(text) || pendingKnowledgeRequest || composerProject?.id === unavailableProjectId) return;
     const requestedProject = composerProject;
     const requestedOrigin = composerOrigin;
     const requestedFiles = composerFiles?.projectId === requestedProject?.id ? composerFiles?.files ?? [] : [];
     const requestedFileIds = requestedFiles.map(({ id }) => id);
-    const permissions = requestedProject ? composerCodingPermissions : null;
-    const key = JSON.stringify([trimmedObjective, requestedProject?.id ?? null, requestedOrigin, requestedFileIds, permissions]);
+    const coding = requestedProject ? composerCoding : null;
+    const key = JSON.stringify([trimmedObjective, requestedProject?.id ?? null, requestedOrigin, requestedFileIds, coding]);
     const navigation = navigationGeneration.current;
     const draftSerial = openedComposerRequest.current;
     busyRef.current = true;
@@ -721,10 +725,14 @@ function AgentTasksWorkspace({
       let task: AgentTask;
       if (!requestedProject) {
         task = await createAgentTask(trimmedObjective, requestId);
-      } else if (permissions) {
+      } else if (coding) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined,
           requestedFileIds.length ? requestedFileIds : undefined,
-          { codingWorkspace: true, ...(permissions.length < 3 ? { codingPermissions: permissions } : {}) });
+          {
+            codingWorkspace: true,
+            ...(coding.permissions.length < 3 ? { codingPermissions: coding.permissions } : {}),
+            ...(coding.pythonRelease !== undefined ? { pythonRelease: coding.pythonRelease } : {}),
+          });
       } else if (requestedFileIds.length) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFileIds);
       } else if (requestedOrigin) {
@@ -737,7 +745,7 @@ function AgentTasksWorkspace({
       knownIds.current?.add(task.id);
       setTasks((current) => mergeTasks(current, [task], deletedIds.current));
       if (draftSerial === openedComposerRequest.current) {
-        setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null);
+        setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCoding(null);
       }
       if (navigation === navigationGeneration.current) {
         select(task.id);
@@ -969,7 +977,7 @@ function AgentTasksWorkspace({
                     <div className="agents-detail-meta">
                       {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                       {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
-                      {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions} /> : null}
+                      {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions} pythonRelease={selected.python_release} /> : null}
                       {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
                         : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
                     </div>
@@ -1012,7 +1020,7 @@ function AgentTasksWorkspace({
                   <div className="agents-project-picker">
                     <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
                       setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
-                      setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCodingPermissions(null); setComposerError(""); setComposerNotice("");
+                      setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCoding(null); setComposerError(""); setComposerNotice("");
                     }}>
                       <option value="">None</option>
                       {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
@@ -1026,7 +1034,7 @@ function AgentTasksWorkspace({
                   {projectsCursor ? <button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
                   {composerProject?.id === unavailableProjectId ? <p className="agents-project-unavailable" role="alert">The selected Project is unavailable. Choose another Project or None.</p> : null}
                   {composerProject && composerProject.id !== unavailableProjectId ? <AgentCodingOptions
-                    permissions={composerCodingPermissions} disabled={busy} onChange={setComposerCodingPermissions}
+                    value={composerCoding} disabled={busy} onChange={setComposerCoding}
                   /> : null}
                   {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
                     projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
@@ -1037,7 +1045,7 @@ function AgentTasksWorkspace({
                     <blockquote>{pendingKnowledgeRequest.entry.text}</blockquote>
                     <div><button className="agents-secondary" type="button" disabled={busy} onClick={() => {
                       if (composerProject?.id !== pendingKnowledgeRequest.project.id) setComposerFiles(null);
-                      setComposerCodingPermissions(null);
+                      setComposerCoding(null);
                       setObjective(knowledgeTaskObjective(pendingKnowledgeRequest.entry)); setComposerProject(pendingKnowledgeRequest.project);
                       setComposerOrigin({ id: pendingKnowledgeRequest.entry.id, revision: pendingKnowledgeRequest.entry.revision });
                       setUnavailableProjectId(null); setPendingKnowledgeRequest(null); setComposerError(""); objectiveRef.current?.focus();
@@ -1049,8 +1057,8 @@ function AgentTasksWorkspace({
                 {composerError ? <p className="agents-error" role="alert">{composerError}</p> : null}
                 {composerNotice ? <p className="agents-notice" role="status">{composerNotice}</p> : null}
                 <div className="agents-draft-actions">
-                  {objective || composerOrigin || composerFiles?.files.length || composerCodingPermissions ? <ActionButton size="md" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</ActionButton> : null}
-                  <ActionButton variant="create" size="md" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</ActionButton>
+                  {objective || composerOrigin || composerFiles?.files.length || composerCoding ? <ActionButton size="md" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCoding(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</ActionButton> : null}
+                  <ActionButton variant="create" size="md" type="submit" disabled={busy || invalidRelease || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</ActionButton>
                 </div>
               </form>
             </div>
@@ -1094,7 +1102,9 @@ function AgentTasksWorkspace({
                       <AgentRecentActivity key={selected.id} task={selected} visible={visible && !sidebarOpen} timezone={timezone} />
                     </div>
                     {selected.coding_workspace && selected.test_result ?
-                      <AgentTests key={selected.id} test={selected.test_result} timestamp={timestamp} /> : null}
+                      <AgentTests key={selected.id} test={selected.test_result} timestamp={timestamp} release={Boolean(selected.python_release)} /> : null}
+                    {selected.acceptance_result ?
+                      <AgentTests key={`${selected.id}:acceptance`} test={selected.acceptance_result} timestamp={timestamp} release /> : null}
                     <AgentOutputs key={`${selected.id}:${visible}`} outputs={selected.outputs} />
                     <section className="agents-result" aria-labelledby="agent-result-title">
                       <h3 id="agent-result-title" className="message-label">Result</h3>
@@ -1122,7 +1132,7 @@ function AgentTasksWorkspace({
           projectsRequest.current?.abort();
           setProjects((current) => [project, ...current.filter((item) => item.id !== project.id)]);
           setProjectsLoading(false); setProjectsError(""); setProjectRefresh((value) => value + 1);
-          setComposerProject(project); setComposerFiles(null); setComposerCodingPermissions(null); setComposerOrigin(null); setPendingKnowledgeRequest(null); setUnavailableProjectId(null);
+          setComposerProject(project); setComposerFiles(null); setComposerCoding(null); setComposerOrigin(null); setPendingKnowledgeRequest(null); setUnavailableProjectId(null);
           setCreatingProject(false); setComposerError(""); setComposerNotice("Project created and selected. Your task draft is kept.");
           window.requestAnimationFrame(() => objectiveRef.current?.focus());
         }} /> : null}
@@ -1168,9 +1178,15 @@ function AgentTestIssues({ issues }: { issues: AgentTestIssue[] }) {
   </div>;
 }
 
-function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (value: string) => string }) {
-  const status = { passed: "Passed", failed: "Failed", no_tests: "No tests ran", timeout: "Timed out", error: "Test error" }[test.status];
-  const tone = !test.current || test.status === "no_tests" ? "paused" : test.status === "passed" ? "completed" : "failed";
+function AgentTests({ test, timestamp, release }: {
+  test: AgentTestResult | AgentAcceptanceResult;
+  timestamp: (value: string) => string;
+  release: boolean;
+}) {
+  const label = test.preset === "python-acceptance" ? "Acceptance replay" : "Python tests";
+  const skipped = release && test.status === "passed" && test.skipped > 0;
+  const status = { passed: skipped ? "Passed with skips" : "Passed", failed: "Failed", no_tests: "No tests ran", timeout: "Timed out", error: "Test error" }[test.status];
+  const tone = !test.current || skipped || test.status === "no_tests" ? "paused" : test.status === "passed" ? "completed" : "failed";
   const summary = [
     `Revision ${test.revision}`,
     test.current ? "" : status,
@@ -1179,9 +1195,9 @@ function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (va
     test.skipped ? `${test.skipped} skipped` : "",
   ].filter(Boolean).map((item) => item.replaceAll(" ", "\u00a0")).join(" · ");
   const output = test.output ? <pre aria-label="Test output" tabIndex={0}>{test.output}</pre> : null;
-  return <details className="agents-tests agents-detail-summary agents-step-details" aria-label="Python tests">
+  return <details className="agents-tests agents-detail-summary agents-step-details" aria-label={label}>
     <summary>
-      <strong>Python tests</strong>
+      <strong>{label}</strong>
       <span className={`agents-status agents-status-${tone}`}>{test.current ? status : "Out of date"}</span>
       <span className="agents-test-summary">{summary}</span>
       <span className="agents-step-save-action">Details</span>

@@ -16,6 +16,7 @@ from pathlib import Path
 SOCKET = Path("/run/audrey-tests/worker.sock")
 RUNTIME = Path(__file__).resolve().with_name("runtime.py")
 PRESET = "python-unittest"
+ACCEPTANCE = "python-acceptance"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESULT_LIMIT = 64 * 1024
 JOB_SECONDS = 10
@@ -46,7 +47,7 @@ def _request(raw: bytes) -> dict:
     if not isinstance(job, dict) or job.keys() != {"revision", "preset", "files"}:
         raise ValueError
     revision, files = job["revision"], job["files"]
-    if (job["preset"] != PRESET or type(revision) is not int or not 1 <= revision < 2**63
+    if (job["preset"] not in (PRESET, ACCEPTANCE) or type(revision) is not int or not 1 <= revision < 2**63
             or not isinstance(files, dict) or not 1 <= len(files) <= 32):
         raise ValueError
     total = 0
@@ -122,9 +123,11 @@ def _result(raw: bytes, files: dict[str, str]) -> dict:
     return result
 
 
-async def run_job(files: dict[str, str]) -> dict:
+async def run_job(files: dict[str, str], *, preset: str = PRESET) -> dict:
     """Only launch the trusted runtime. Project text is stdin data, never argv or host Python."""
-    payload = json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode()
+    if preset not in (PRESET, ACCEPTANCE):
+        raise ValueError
+    payload = json.dumps({"files": files, "preset": preset}, ensure_ascii=False, separators=(",", ":")).encode()
     with tempfile.TemporaryDirectory(prefix="job-") as directory:
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-B", str(RUNTIME), cwd=directory, env={},
@@ -146,7 +149,12 @@ async def run_job(files: dict[str, str]) -> dict:
                     raise TimeoutError
                 if code != 0:
                     raise ValueError
-                return _result(raw, files)
+                result = _result(raw, files)
+                if preset == ACCEPTANCE and result["status"] == "passed" and result["skipped"]:
+                    # unittest can exit zero when only some tests ran. Keep
+                    # the actual counts and exit code, but withhold acceptance.
+                    result.update(status="error", output="One or more acceptance tests were skipped.")
+                return result
         except TimeoutError:
             return {
                 "status": "timeout", "exit_code": None, **dict.fromkeys(_COUNTS, 0),
@@ -168,9 +176,9 @@ async def _run_serial(job: dict, slot: asyncio.Lock, disconnect: asyncio.Task) -
         if disconnect.done():
             return {"error": "invalid"}
         started = time.monotonic_ns()
-        result = await run_job(job["files"])
+        result = await run_job(job["files"], preset=job["preset"])
         duration = (time.monotonic_ns() - started) // 1_000_000
-        return {**result, "revision": job["revision"], "preset": PRESET, "duration_ms": duration}
+        return {**result, "revision": job["revision"], "preset": job["preset"], "duration_ms": duration}
 
 
 async def _reply(reader: asyncio.StreamReader, slot: asyncio.Lock) -> dict:

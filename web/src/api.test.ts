@@ -180,6 +180,27 @@ describe("Project agent requests", () => {
     expect(bodies[1].coding_permissions).toEqual(["test", "export"]);
     expect(bodies[2]).not.toHaveProperty("coding_permissions");
   });
+  it("binds an explicit Python ZIP name only to a fully enabled coding workspace", async () => {
+    const saved = { coding_workspace: true, python_release: "Demo 2.zip" };
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(saved));
+    vi.stubGlobal("fetch", fetchMock);
+    const send = (options: Parameters<typeof createAgentTask>[5]) => createAgentTask("Ship", "id", "project", undefined, undefined, options);
+    await expect(send({ pythonRelease: "demo.zip" })).rejects.toThrow("Python ZIP");
+    await expect(send({ codingWorkspace: true, codingPermissions: ["test", "export"], pythonRelease: "demo.zip" })).rejects.toThrow("Python ZIP");
+    for (const pythonRelease of ["", "tests.py", ".zip", "CON.zip", "../demo.zip", "file?.zip", "a".repeat(177) + ".zip"]) {
+      await expect(send({ codingWorkspace: true, pythonRelease })).rejects.toThrow("Python ZIP");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(send({ codingWorkspace: true, pythonRelease: saved.python_release })).resolves.toEqual(saved);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      objective: "Ship", request_id: "id", project_id: "project", ...saved,
+    });
+    for (const invalid of [{ python_release: "demo.zip" }, { ...saved, python_release: null }, { ...saved, coding_permissions: [] }]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse(invalid));
+      await expect(getAgentTask("owned")).rejects.toThrow("Python ZIP");
+    }
+  });
+
   it("validates saved coding permissions on detail and list reads", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -618,6 +639,33 @@ describe("saved agent task requests", () => {
     await expect(getAgentTask("owned")).rejects.toThrow("The saved test result could not be read.");
     fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ ...detail, summary: true }] }));
     await expect(listAgentTasks()).rejects.toThrow("The saved test result could not be read.");
+  });
+
+  it("accepts a bounded acceptance replay only for the matching release and suite", async () => {
+    const suite = { revision: 7, preset: "python-unittest", status: "passed", exit_code: 0, tests_run: 3,
+      failures: 0, errors: 0, skipped: 0, duration_ms: 100, output: "OK", truncated: false, tested_at: progress.saved_at, current: true };
+    const replay = { ...suite, preset: "python-acceptance", status: "failed", tests_run: 1, failures: 1, exit_code: 1,
+      output: "Replay failed", issues: [], omitted_issues: 1 };
+    const saved = { coding_workspace: true, python_release: "release.zip", test_result: suite, acceptance_result: replay };
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const read = (patch: object) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...saved, ...patch }));
+      return getAgentTask("owned");
+    };
+    expect(await read({})).toEqual(saved);
+    const stale = { ...replay, current: false };
+    expect((await read({ test_result: { ...suite, current: false }, acceptance_result: stale })).acceptance_result).toEqual(stale);
+    for (const patch of [
+      { python_release: undefined }, { test_result: undefined }, { test_result: { ...suite, skipped: 1 } },
+      { acceptance_result: stale }, { acceptance_result: { ...replay, revision: 8 } },
+    ]) await expect(read(patch)).rejects.toThrow("acceptance replay");
+    for (const patch of [
+      { acceptance_result: null }, { acceptance_result: suite }, { test_result: replay }, { summary: true },
+      { acceptance_result: { ...replay, output: "x".repeat(4097) } },
+      { acceptance_result: { ...replay, omitted_issues: 2 } },
+      { acceptance_result: { ...replay, tested_at: "never" } },
+    ]) await expect(read(patch)).rejects.toThrow("saved test result");
   });
 
   it("checks structured Python diagnostics against the recorded totals and bounds", async () => {

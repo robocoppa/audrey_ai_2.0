@@ -668,6 +668,10 @@ export interface AgentTestResult {
   current: boolean;
 }
 
+export interface AgentAcceptanceResult extends Omit<AgentTestResult, "preset"> {
+  preset: "python-acceptance";
+}
+
 const CODING_PERMISSIONS = ["edit", "test", "export"] as const;
 export type CodingPermission = typeof CODING_PERMISSIONS[number];
 
@@ -677,7 +681,9 @@ export interface AgentTask {
   private_required?: boolean;
   coding_workspace?: boolean;
   coding_permissions?: CodingPermission[];
+  python_release?: string;
   test_result?: AgentTestResult;
+  acceptance_result?: AgentAcceptanceResult;
   id: string;
   objective: string;
   status: AgentTaskStatus;
@@ -802,7 +808,7 @@ function issueText(value: unknown, limit: number): value is string {
     && !/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value);
 }
 
-function validTestIssues(test: AgentTestResult): boolean {
+function validTestIssues(test: AgentTestResult | AgentAcceptanceResult): boolean {
   const { issues, omitted_issues: omitted } = test;
   if (issues === undefined && omitted === undefined) return true; // Earlier test runs only saved the console.
   if (test.status !== "failed" || test.exit_code !== 1 || test.failures + test.errors === 0
@@ -833,6 +839,18 @@ function validCodingPermissions(value: unknown): value is CodingPermission[] {
     && new Set(value).size === value.length;
 }
 
+// Match the workspace ZIP filename rules before submitting a draft.
+export function validPythonReleaseFilename(name: unknown): name is string {
+  return typeof name === "string" && [...name].length <= 180 && name === name.trim()
+    && !name.startsWith(".") && /\.zip$/iu.test(name)
+    && !/[<>:"/\\|?*\p{C}]/u.test(name) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./iu.test(name);
+}
+
+function validPythonRelease(filename: unknown, workspace?: boolean, permissions?: CodingPermission[]) {
+  return workspace === true && (permissions === undefined || permissions.length === CODING_PERMISSIONS.length)
+    && validPythonReleaseFilename(filename);
+}
+
 function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.private_required !== undefined && typeof task.private_required !== "boolean") {
     throw new ApiError(502, "The saved agent's processing mode could not be read. Refresh this agent.");
@@ -840,10 +858,15 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.coding_permissions !== undefined && (task.coding_workspace !== true || !validCodingPermissions(task.coding_permissions))) {
     throw new ApiError(502, "The saved coding permissions could not be read. Refresh this agent.");
   }
-  if (task?.test_result !== undefined) {
-    const test = task.test_result;
+  if (task?.python_release !== undefined && !validPythonRelease(task.python_release, task.coding_workspace, task.coding_permissions)) {
+    throw new ApiError(502, "The saved Python ZIP request could not be read. Refresh this agent.");
+  }
+  for (const [test, expectedPreset] of [
+    [task?.test_result, "python-unittest"], [task?.acceptance_result, "python-acceptance"],
+  ] as const) {
+    if (test === undefined) continue;
     if (!test || typeof test !== "object" || task.coding_workspace !== true || task.summary
-      || test.preset !== "python-unittest" || !["passed", "failed", "no_tests", "timeout", "error"].includes(test.status)
+      || test.preset !== expectedPreset || !["passed", "failed", "no_tests", "timeout", "error"].includes(test.status)
       || !Number.isSafeInteger(test.revision) || test.revision < 1 || !utcProgressTime(test.tested_at)
       || typeof test.current !== "boolean" || typeof test.truncated !== "boolean"
       || typeof test.output !== "string" || new TextEncoder().encode(test.output).byteLength > 4096
@@ -853,6 +876,13 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
       || (test.status === "passed" && (test.exit_code !== 0 || test.tests_run <= test.skipped || test.failures || test.errors))
       || (test.status === "no_tests" && (test.tests_run > test.skipped || test.failures || test.errors))) {
       throw new ApiError(502, "The saved test result could not be read. Refresh this agent.");
+    }
+  }
+  if (task?.acceptance_result !== undefined) {
+    const suite = task.test_result;
+    if (!task.python_release || suite?.status !== "passed" || suite.skipped !== 0
+      || suite.revision !== task.acceptance_result.revision || suite.current !== task.acceptance_result.current) {
+      throw new ApiError(502, "The acceptance replay does not match the saved Python tests. Refresh this agent.");
     }
   }
   if (Array.isArray(task?.steps)) {
@@ -935,7 +965,7 @@ export function getAgentTask(taskId: string, signal?: AbortSignal): Promise<Agen
 
 export function createAgentTask(
   objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number },
-  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[] },
+  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[]; pythonRelease?: string },
 ): Promise<AgentTask> {
   if (options?.codingWorkspace && !projectId) {
     return Promise.reject(new ApiError(422, "Choose a Project for the coding workspace."));
@@ -943,6 +973,9 @@ export function createAgentTask(
   const permissions = options?.codingPermissions;
   if (permissions !== undefined && (!options?.codingWorkspace || !validCodingPermissions(permissions))) {
     return Promise.reject(new ApiError(422, "Choose valid coding workspace permissions."));
+  }
+  if (options?.pythonRelease !== undefined && !validPythonRelease(options.pythonRelease, options.codingWorkspace, permissions)) {
+    return Promise.reject(new ApiError(422, "Choose a valid Python ZIP filename and allow editing, testing and file exports."));
   }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
@@ -955,6 +988,7 @@ export function createAgentTask(
       ...(origin ? { knowledge_entry_id: origin.id, knowledge_entry_revision: origin.revision } : {}),
       ...(fileIds?.length ? { file_ids: fileIds } : {}),
       ...(options?.codingWorkspace ? { coding_workspace: true } : {}),
+      ...(options?.pythonRelease !== undefined ? { python_release: options.pythonRelease } : {}),
       ...(permissions && permissions.length < CODING_PERMISSIONS.length ? { coding_permissions: permissions } : {}) }),
   }).then(readAgentTaskFiles);
 }

@@ -123,12 +123,24 @@ def _office_text(data: bytes, suffix: str) -> str:
         workbook.close()
 
 
-def _read_source(root, namespace, file_id, suffix):
+def _source_bytes(root, namespace, file_id, suffix):
     with _source(root, namespace, file_id, suffix) as (descriptor, pin):
         with os.fdopen(os.dup(descriptor), "rb") as stream:
             data = stream.read(MAX_OUTPUT_BYTES + 1)
         if len(data) != pin[2] or len(data) > MAX_OUTPUT_BYTES or _pin(os.fstat(descriptor)) != pin:
             raise _UnavailableOutputError
+    return data, pin
+
+
+def _source_digest(root, namespace, file_id, suffix):
+    data, pin = _source_bytes(root, namespace, file_id, suffix)
+    if _physical_pin(root, namespace, file_id, suffix) != pin:
+        raise _UnavailableOutputError
+    return hashlib.sha256(data).hexdigest(), pin
+
+
+def _read_source(root, namespace, file_id, suffix):
+    data, pin = _source_bytes(root, namespace, file_id, suffix)
     try:
         if suffix == ".zip":
             text = read_code_snapshot(data)

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
 from audrey.agent_coding_context import AGENT_TOOL_RESULT_CHARS, test_result_context
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_python_release import archive_snapshot, passed, repair_advice
 from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import CODING_PERMISSIONS, AgentTaskAccessError, AgentTaskError
@@ -214,14 +215,33 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
             current()
 
     with store._lock:
-        _, snapshot = current()
+        live, snapshot = current()
     if not snapshot["files"]:
         return {"error": "workspace_empty", "detail": "Save Python tests before running the test preset."}
     # No SQLite lock, transaction or GPU permit is held while the guest runs.
+    digest = acceptance = None
+    if filename := live.get("python_release"):
+        try:
+            snapshot, digest = await asyncio.to_thread(archive_snapshot, snapshot, filename)
+        except ValueError:
+            return {"error": "archive_invalid", "detail": "The saved source could not be packaged for testing."}
+        check_current()
     receipt = await run_workspace_tests(snapshot, check_current)
+    if digest and passed(receipt):
+        check_current()
+        acceptance = await run_workspace_tests(snapshot, check_current, acceptance=True)
     with store._lock, write_transaction(store._conn):
         record, _ = current()
-        saved = store.agents.record_workspace_test(record, receipt)
+        saved = store.agents.record_workspace_test(record, receipt, archive_sha256=digest, acceptance=acceptance)
+    if digest:
+        saved["release_verified"] = passed(saved) and passed(acceptance)
+        if not saved["release_verified"]:
+            saved["release_next_step"] = repair_advice(saved, acceptance)
+        if acceptance is not None:
+            saved["acceptance_status"] = acceptance["status"]
+            if not passed(acceptance):
+                # This is a transport view only. Keep the suite's receipt unchanged.
+                saved["acceptance_diagnostic"] = acceptance["output"][-750:]
     return test_result_context(snapshot, saved)
 
 

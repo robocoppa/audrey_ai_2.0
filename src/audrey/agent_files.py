@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from audrey.agent_code_snapshots import CodeSnapshotRequest, render_code_snapshot
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_python_release import verified_digest
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentOutputLimitError, AgentTaskError, _stamp
 from audrey.app_state.projects import PROJECT_MAX_FILES
@@ -182,6 +183,35 @@ def _workspace_files_locked(store, record, revision):
     return snapshot["files"]
 
 
+@contextmanager
+def guard_release(app, record: dict):
+    """Recheck download availability on final commit, even after a worker restart."""
+    from audrey.agent_output_reads import _source_digest
+
+    store = app.state.application_store
+    db = app.state.uploads_db
+    download = next(step for step in record["steps"] if step["id"] == "review")["release_download"]
+    namespace = store._conn.execute(
+        "SELECT storage_namespace FROM app_users WHERE user_id=?", (record["user_id"],),
+    ).fetchone()[0]
+    root = Path((app.state.cfg.raw.get("kb") or {}).get("upload_root", "/data/uploads"))
+    # complete() already holds the app lock. No model or guest runs here.
+    with db._lock:
+        available = db._conn.execute(
+            "SELECT 1 FROM uploads u WHERE u.file_id=? AND u.user=? AND u.filename=? AND u.status='ready' "
+            "AND u.origin='generated' AND u.private_required=? AND NOT EXISTS "
+            "(SELECT 1 FROM file_deletions d WHERE d.file_id=u.file_id AND d.user=u.user)",
+            (download["file_id"], namespace, record["python_release"], int(record["private_required"])),
+        ).fetchone()
+        try:
+            matches = available and _source_digest(root, namespace, download["file_id"], ".zip")[0] == download["sha256"]
+        except (OSError, ValueError):
+            matches = False
+        if not matches:
+            raise AgentDispatchStoppedError("The verified ZIP was removed or changed before completion. Saved source is retained.")
+        yield
+
+
 def _project_link(store, record, file_id, now):
     """Use the caller's application transaction rather than nest BEGIN writes."""
     context = record["project_context"]
@@ -218,6 +248,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
     record = guard()
     private_required = bool(record["private_required"])
     workspace_revision = None
+    archive_digest = None
     try:
         if len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode()) > 262144:
             raise ValueError
@@ -229,6 +260,13 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                     raise ValueError
                 with store._lock:
                     files = _workspace_files_locked(store, _authority(app, principal, task, scope_guard), workspace_revision)
+                if filename := record.get("python_release"):
+                    archive_digest = verified_digest(record, workspace_revision)
+                    if task["current_step"] != "review" or arguments["filename"] != filename or not archive_digest:
+                        raise GeneratedFileError(
+                            "release_pending",
+                            "Audrey publishes the selected ZIP automatically after Review and passing checks.",
+                        )
                 body = CodeSnapshotRequest.from_workspace(files, filename=arguments["filename"])
             else:
                 body = CodeSnapshotRequest.model_validate(arguments)
@@ -306,6 +344,17 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                 await uploads._settle_private_persistence(asyncio.to_thread(_write_new, paths[1], rendered.text.encode("utf-8")))
                 guard()
 
+            if archive_digest:
+                # Check staged bytes as well as reused immutable outputs before
+                # publication. The final transaction rechecks the physical file.
+                from audrey.agent_output_reads import _physical_pin, _source_digest
+
+                root = Path((app.state.cfg.raw.get("kb") or {}).get("upload_root", "/data/uploads"))
+                source_args = (root, principal.storage_namespace, file_id, ".zip")
+                actual, pin = await asyncio.to_thread(_source_digest, *source_args)
+                if actual != archive_digest:
+                    raise GeneratedFileError("output_changed", "The ZIP differs from the tested source.")
+
             def publish():
                 # Global lock order is application -> uploads. There is no
                 # await between the final lease fence, publication and receipt.
@@ -316,6 +365,8 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                     if workspace_revision is not None:
                         # A different Agent can edit this Project while the archive is staged.
                         _workspace_files_locked(store, record, workspace_revision)
+                        if archive_digest and _physical_pin(*source_args) != pin:
+                            raise GeneratedFileError("output_changed", "The verified ZIP changed during publication.")
                         # The replacement has a different content ID. Its own
                         # tombstone check cannot detect deletion of the original.
                         if pending and pending["filename"] == body.filename:
@@ -361,6 +412,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                         store._conn.execute("UPDATE app_agent_outputs SET status='ready',committed_at=? WHERE file_id=?", (now, file_id))
                     store.agents.record_output(
                         record, file_id=file_id, stage=task["current_step"], workspace_revision=workspace_revision,
+                        archive_sha256=archive_digest,
                     )
                     return {"file_id": file_id, "filename": body.filename,
                             "download_url": f"/api/files/{file_id}/download", "created_at": receipt["created_at"],

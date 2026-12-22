@@ -98,6 +98,23 @@ class AgentWorkflow:
             if invalidated:
                 break
 
+    async def dispatch_release_model_batch(self, calls: list[dict], dispatch: Dispatch) -> list[ToolResult]:
+        """Reserve ZIP publication for the coordinator. Never queue an early model export."""
+        deferred = {}
+        allowed = []
+        for index, call in enumerate(calls):
+            command = self._command(call)
+            if command and command.kind == "create_file" and command.arguments.get("format") == "zip":
+                deferred[index] = ToolResult(
+                    name="create_file", call_id=call.get("id"), elapsed_s=0, is_error=True,
+                    content=json.dumps({"error": "release_pending",
+                                        "detail": "Audrey publishes the requested ZIP after Review. Finish the source and tests."}),
+                )
+            else:
+                allowed.append(call)
+        results = iter(await self.dispatch_batch(allowed, dispatch))
+        return [deferred[i] if i in deferred else next(results) for i in range(len(calls))]
+
     async def dispatch_batch(self, calls: list[dict], dispatch: Dispatch) -> list[ToolResult]:
         commands = [self._command(call) for call in calls]
         writes = [command for command in commands if command is not None]

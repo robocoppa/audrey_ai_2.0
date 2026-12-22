@@ -116,7 +116,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2) var(--space-4);
+  gap: var(--space-2) var(--space-3);
   margin-block: var(--space-2) var(--space-1);
   padding-inline-start: calc(1rem + var(--space-2));
 }
@@ -134,7 +134,23 @@
   padding: var(--space-1) var(--space-2);
   font-size: inherit;
 }
-.agents-detail-meta .agents-coding-badge { max-width: 100%; }
+.agents-release-name { flex: 1 1 13rem; }
+.agents-release-name input {
+  flex: 1 1 7.5rem;
+  min-width: 0;
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--input-surface);
+  color: var(--text);
+  font: inherit;
+}
+.agents-release-name input[aria-invalid="true"] { border-color: var(--danger); }
+.agents-coding-workspace p[role="alert"] { color: var(--danger); }
+.agents-coding-workspace code { overflow-wrap: anywhere; }
+.agents-detail-meta .agents-coding-badge { min-width: 0; max-width: 100%; gap: var(--space-1); }
+.agents-release-request { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .agents-composer textarea { width: 100%; resize: vertical; min-height: 7rem; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.86rem; line-height: 1.5; }
 .agents-composer textarea:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .agents-composer select { width: 100%; min-width: 0; min-height: var(--control-height-lg); padding: 0.65rem; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.83rem; }
@@ -308,6 +324,7 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-work-checkpoint-header > :is(time, span) { color: var(--muted); font-size: var(--font-size-xs); }
 .agents-work-checkpoint-next { margin: var(--space-2) 0 0; color: var(--text-soft); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .agents-tests { margin-top: var(--space-3); padding: 0; color: var(--muted); font-size: var(--font-size-label); line-height: var(--line-height-ui); }
+.agents-tests + .agents-tests { margin-top: var(--space-1); }
 .agents-tests > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: var(--control-height-lg); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); }
 .agents-tests > summary strong { color: var(--text-soft); font-size: var(--font-size-body); }
 .agents-tests .agents-step-save-action { margin-inline-start: auto; font-size: var(--font-size-sm); }

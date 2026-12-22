@@ -1,4 +1,9 @@
-import type { CodingPermission } from "./api";
+import { validPythonReleaseFilename, type CodingPermission } from "./api";
+
+export interface AgentCodingDraft {
+  permissions: CodingPermission[];
+  pythonRelease?: string;
+}
 
 const modes: { label: string; permissions: CodingPermission[]; help: string }[] = [
   { label: "Edit and test", permissions: ["edit", "test", "export"], help: "The agent can change the Project’s code and run Python unit tests in isolation." },
@@ -12,38 +17,55 @@ function modeFor(permissions: CodingPermission[]) {
     && mode.permissions.includes("test") === permissions.includes("test"))!;
 }
 
-export function AgentCodingBadge({ permissions }: { permissions?: CodingPermission[] }) {
+export function AgentCodingBadge({ permissions, pythonRelease }: { permissions?: CodingPermission[]; pythonRelease?: string }) {
   const restricted = permissions && permissions.length < 3;
   return <span className="agents-status agents-coding-badge">
     Coding workspace{restricted ? ` · ${modeFor(permissions).label} · Exports ${permissions.includes("export") ? "on" : "off"}` : ""}
+    {pythonRelease && <span className="agents-release-request" title={pythonRelease}>· Verify {pythonRelease}</span>}
   </span>;
 }
 
-export function AgentCodingOptions({ permissions, disabled, onChange }: {
-  permissions: CodingPermission[] | null;
+export function AgentCodingOptions({ value, disabled, onChange }: {
+  value: AgentCodingDraft | null;
   disabled: boolean;
-  onChange: (permissions: CodingPermission[] | null) => void;
+  onChange: (value: AgentCodingDraft | null) => void;
 }) {
-  const mode = permissions && modeFor(permissions);
+  const mode = value && modeFor(value.permissions);
+  const release = value?.pythonRelease;
+  const invalid = release !== undefined && !validPythonReleaseFilename(release);
   return <div className="agents-coding-workspace">
     <label>
-      <input type="checkbox" checked={permissions !== null} disabled={disabled} aria-describedby="agent-coding-workspace-help"
-        onChange={(event) => onChange(event.target.checked ? modes[0].permissions : null)} />
+      <input type="checkbox" checked={value !== null} disabled={disabled} aria-describedby="agent-coding-workspace-help"
+        onChange={(event) => onChange(event.target.checked ? { permissions: modes[0].permissions } : null)} />
       Coding workspace
     </label>
-    {permissions && mode ? <div className="agents-coding-options">
+    {value && mode ? <div className="agents-coding-options">
       <label>Workspace mode
         <select value={mode.label} disabled={disabled} aria-describedby="agent-coding-workspace-help"
-          onChange={(event) => onChange(modes[event.target.selectedIndex].permissions)}>
+          onChange={(event) => onChange({ permissions: modes[event.target.selectedIndex].permissions })}>
           {modes.map(({ label }) => <option key={label}>{label}</option>)}
         </select>
       </label>
       <label title="Allow the agent to save output files in My Files">
-        <input type="checkbox" checked={permissions.includes("export")} disabled={disabled}
-          onChange={(event) => onChange(event.target.checked ? [...permissions, "export"] : permissions.filter((item) => item !== "export"))} />
+        <input type="checkbox" checked={value.permissions.includes("export")} disabled={disabled}
+          onChange={(event) => onChange({ permissions: event.target.checked
+            ? [...value.permissions, "export"] : value.permissions.filter((item) => item !== "export") })} />
         Allow file exports
       </label>
+      {value.permissions.length === 3 && <label>
+        <input type="checkbox" checked={release !== undefined} disabled={disabled} aria-describedby="agent-coding-workspace-help"
+          onChange={(event) => onChange({ permissions: value.permissions, ...(event.target.checked ? { pythonRelease: "release.zip" } : {}) })} />
+        Verify Python ZIP
+      </label>}
+      {release !== undefined && <label className="agents-release-name">ZIP filename
+        <input type="text" value={release} required spellCheck={false} disabled={disabled}
+          aria-invalid={invalid} aria-describedby={invalid ? "agent-release-error" : "agent-coding-workspace-help"}
+          onChange={(event) => onChange({ ...value, pythonRelease: event.target.value })} />
+      </label>}
     </div> : null}
-    <p id="agent-coding-workspace-help">{mode?.help ?? "Choose how the agent uses your Project’s code. It can run Python unit tests in an isolated environment without internet access or extra packages."}</p>
+    {invalid && <p id="agent-release-error" role="alert">Use a filename ending in .zip, up to 180 characters, without folders or reserved names.</p>}
+    <p id="agent-coding-workspace-help">{release !== undefined
+      ? <>Audrey runs the full suite from the ZIP and separately tests <code>test_acceptance.py</code> in a fresh environment. That file is required at the project root. Both runs must find tests with no failures or skips.</>
+      : mode?.help ?? "Choose how the agent uses your Project’s code. It can run Python unit tests in an isolated environment without internet access or extra packages."}</p>
   </div>;
 }

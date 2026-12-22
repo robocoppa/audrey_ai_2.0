@@ -16,6 +16,7 @@ from test_coding_workspaces import _edit
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
+from audrey.app_state.agents import AgentTaskError
 from audrey.auth import require_principal
 from audrey.routes.app import router
 from audrey.tools.discovery import ToolRegistry, ToolSpec
@@ -413,6 +414,59 @@ async def test_new_agents_take_their_operation_limit_from_server_settings(agents
     assert created.status_code == 201, created.text
     task = await agents.store.agents.claim()
     assert task["limits"]["max_operations"] == expected
+
+
+async def test_python_release_is_owner_bound_idempotent_and_survives_rerun(agents):
+    project = await agents.store.projects.create(user_id=agents.owners[0].user_id, name="Library")
+    options = {"project_id": project.project_id, "coding_workspace": True, "python_release": "My library-1.2.zip"}
+    created = await _create(agents, **options)
+    assert created.status_code == 201, created.text
+    task = created.json()
+    assert task["python_release"] == options["python_release"]
+    assert all("python_release" not in step for step in task["steps"])
+    url = f"/api/agents/{task['id']}"
+    assert (await agents.client.get(url)).json() == task
+    summary = (await agents.client.get("/api/agents")).json()["items"][0]
+    assert "python_release" not in summary
+    retry = await _create(agents, **options, coding_permissions=["test", "export", "edit"])
+    assert retry.json()["id"] == task["id"]
+    for changed in ("another.zip", None):
+        assert (await _create(agents, **{**options, "python_release": changed})).status_code == 409
+
+    lease = await agents.store.agents.claim()
+    assert lease["python_release"] == lease["steps"][1]["python_release"] == options["python_release"]
+    failed = await agents.store.agents.fail(
+        task_id=lease["id"], lease_token=lease["lease_token"], fence=lease["fence"], error="Interrupted.",
+    )
+    assert (await _rerun(agents, failed, python_release="replacement.zip")).status_code == 422
+    retried = await _rerun(agents, failed)
+    assert retried.json()["python_release"] == options["python_release"]
+    assert (await agents.store.agents.claim())["python_release"] == options["python_release"]
+    agents.current[0] = agents.owners[1]
+    assert (await agents.client.get(url)).status_code == 404
+
+
+async def test_python_release_requires_safe_filename_and_full_coding_permissions(agents):
+    user_id = agents.owners[0].user_id
+    project = await agents.store.projects.create(user_id=user_id, name="Library")
+    options = {"project_id": project.project_id, "coding_workspace": True, "python_release": "library.zip"}
+    for invalid in (
+        {"coding_workspace": False}, {"project_id": None},
+        *({"coding_permissions": subset} for subset in ([], ["edit", "test"], ["test", "export"], ["edit", "export"])),
+        *({"python_release": name} for name in (
+            True, "", ".zip", "library.txt", "../library.zip", "con.zip", "test.zip ", "x" * 177 + ".zip",
+        )),
+    ):
+        request = {**options, **invalid}
+        response = await _create(agents, **request)
+        assert response.status_code == 422, response.text
+        with pytest.raises(AgentTaskError):
+            await agents.store.agents.create(user_id=user_id, request_id="test", objective="Build library", **request)
+    assert not agents.wakes
+    assert await agents.store.agents.claim() is None
+    ordinary = await _create(agents, **{**options, "python_release": None})
+    assert ordinary.status_code == 201 and "python_release" not in ordinary.json()
+    assert (await _create(agents, **options)).status_code == 409
 
 
 async def _failed_project_agent(agents, *, private=False, coding=True):

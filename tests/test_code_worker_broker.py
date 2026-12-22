@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -27,7 +28,15 @@ from pathlib import Path
 assert sys.flags.isolated and sys.dont_write_bytecode
 assert "PARENT_SECRET" not in os.environ
 assert sys.argv == [__file__]
-files = json.load(sys.stdin)
+job = json.load(sys.stdin)
+assert set(job) == {"files", "preset"}
+files = job["files"]
+if job["preset"] == "python-acceptance":
+    assert files["test_acceptance.py"] == "entry"
+    assert files["pkg/helper.py"] == "dependency"
+    assert files["pkg/test_acceptance.py"] == "nested"
+else:
+    assert job["preset"] == "python-unittest"
 mode = "canary" if set(files) == {"test_canary.py"} else files["pkg/tests.py"]
 home = Path(__file__).parent
 (home / mode).write_text(json.dumps([os.getpid(), os.getcwd()]))
@@ -52,6 +61,8 @@ if mode == "false-pass" or (mode == "canary" and (home / "bad-canary").exists())
     receipt["tests_run"] = 0
 if mode == "failed":
     receipt.update(status="failed", failures=1, exit_code=1, output="an assertion failed")
+if mode == "mixed":
+    receipt.update(tests_run=2, skipped=1)
 print(json.dumps(receipt))
 ''')
     monkeypatch.setenv("PARENT_SECRET", "sensitive")
@@ -82,6 +93,9 @@ def test_broker_rejects_invalid_trees(files):
 @pytest.mark.parametrize("raw", [
     b'{"preset":"python-unittest","revision":1,"files":{"t.py":"x","t.py":"y"}}\n',
     _line({**_request(), "command": "shell"}), _line({**_request(), "preset": "other"}),
+    _line({**_request(), "preset": "python-acceptance", "tests": ["other.py"]}),
+    _line({**_request(), "preset": "python-acceptance", "argv": ["other.py"]}),
+    _line({**_request(), "preset": "python-acceptance:other.py"}),
     _line({**_request(), "revision": True}), _line({**_request(), "revision": 0}),
     _line({**_request(), "revision": 2**63}), _line(_request())[:-1], b"\xff\n",
     b" " * (2 * 1024 * 1024) + b"\n",
@@ -89,6 +103,23 @@ def test_broker_rejects_invalid_trees(files):
 def test_broker_rejects_invalid_envelopes(raw):
     with pytest.raises(ValueError):
         broker._request(raw)
+
+
+def test_acceptance_discovery_only_selects_exact_root_entry(monkeypatch):
+    # Import just the trusted selection logic, without the image's Wasmtime dependency.
+    monkeypatch.setitem(sys.modules, "wasmtime", object())
+    spec = importlib.util.spec_from_file_location("worker_runtime", broker.RUNTIME)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    files = {"pkg/test_acceptance.py": "", "Test_acceptance.py": "", "tests.py": "", "pkg/unit_test.py": ""}
+    assert module.discover(files, "python-acceptance") == []
+    files["test_acceptance.py"] = ""
+    assert module.discover(files, "python-acceptance") == ["test_acceptance.py"]
+    assert module.discover(files, "python-unittest") == [
+        "pkg/test_acceptance.py", "pkg/unit_test.py", "test_acceptance.py", "tests.py",
+    ]
+    with pytest.raises(ValueError):
+        module.discover(files, "test_acceptance.py")
 
 
 _ISSUE = {"test_id": "pkg/tests.py::Tests.test_data", "kind": "error", "exception": "ValueError",
@@ -224,6 +255,33 @@ async def test_startup_requires_a_real_passing_canary(runtime):
     with pytest.raises(ValueError):
         await asyncio.wait_for(broker.serve(path), 2)
     assert not await asyncio.to_thread(path.exists)
+
+
+@pytest.mark.parametrize(("mode", "status"), [("good", "passed"), ("failed", "failed"), ("mixed", "error")])
+async def test_acceptance_round_trip_uses_separate_guest_and_same_files(runtime, mode, status):
+    request = _request(mode)
+    request["files"].update({
+        "test_acceptance.py": "entry", "pkg/helper.py": "dependency", "pkg/test_acceptance.py": "nested",
+    })
+    async with _serving(runtime) as path:
+        async def submit(preset):
+            reader, writer = await _connect(path)
+            writer.write(_line({**request, "preset": preset}))
+            await writer.drain()
+            result = await _receive(reader, writer)
+            assert result["preset"] == preset and result["revision"] == request["revision"]
+            child = await _marker(runtime / mode)
+            _assert_reaped(*child)
+            return result, child
+
+        full, first = await submit("python-unittest")
+        replay, second = await submit("python-acceptance")
+        assert first[0] != second[0] and first[1] != second[1]
+        assert full["status"] == ("failed" if mode == "failed" else "passed")
+        assert replay["status"] == status
+        if mode == "mixed":
+            assert replay["tests_run"] == 2 and replay["skipped"] == 1
+            assert "skipped" in replay["output"]
 
 
 @pytest.mark.parametrize("mode", ["flood", "crash", "malformed", "extra", "false-pass", "oversize"])

@@ -39,7 +39,19 @@ def compile_runtime():
     DIGEST.write_text(hashlib.sha256(data).hexdigest())
 
 
-def execute(files: dict[str, str]) -> dict:
+def discover(files: dict[str, str], preset: str) -> list[str]:
+    """Choose guest entry points. Both presets still mount the full source tree."""
+    if preset == "python-acceptance":
+        return ["test_acceptance.py"] if "test_acceptance.py" in files else []
+    if preset != "python-unittest":
+        raise ValueError("Unknown test preset")
+    return [
+        path for path in sorted(files)
+        if Path(path).match("test*.py") or Path(path).match("*_test.py")
+    ]
+
+
+def execute(files: dict[str, str], preset: str) -> dict:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (8, 9))
     resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
@@ -47,7 +59,7 @@ def execute(files: dict[str, str]) -> dict:
     # before spawning this process. Never mount its socket or the host cwd.
     tree = Path.cwd() / "source"
     tree.mkdir(mode=0o700)
-    tests = []
+    tests = discover(files, preset)
     for path, body in sorted(files.items()):
         destination = tree / path
         if not destination.is_relative_to(tree) or ".." in destination.parts:
@@ -55,8 +67,6 @@ def execute(files: dict[str, str]) -> dict:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("xb") as target:
             target.write(body.encode())
-        if destination.match("test*.py") or destination.match("*_test.py"):
-            tests.append(path)
 
     with MODULE.open("rb") as binary:
         if hashlib.file_digest(binary, "sha256").hexdigest() != DIGEST.read_text():
@@ -132,6 +142,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--compile"]:
         compile_runtime()
     elif len(sys.argv) == 1 and os.geteuid() != 0:
-        print(json.dumps(execute(json.load(sys.stdin.buffer)), ensure_ascii=False, separators=(",", ":")))
+        job = json.load(sys.stdin.buffer)
+        result = execute(job["files"], job["preset"])
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
     else:
         raise SystemExit(2)

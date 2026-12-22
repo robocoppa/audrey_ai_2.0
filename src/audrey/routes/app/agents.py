@@ -10,7 +10,7 @@ from collections.abc import Coroutine
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from audrey.agent_code_snapshots import CodeSnapshotRequest, render_code_snapshot
 from audrey.agent_dispatch import (
@@ -28,6 +28,7 @@ from audrey.app_state.agents import (
     AgentTaskError,
     CodingPermission,
     WorkspaceTestReceipt,
+    validate_python_release,
 )
 from audrey.auth import require_scope
 from audrey.identity import Principal
@@ -164,6 +165,10 @@ class AgentTestResultResponse(WorkspaceTestReceipt):
         return self
 
 
+class AgentAcceptanceResultResponse(AgentTestResultResponse):
+    preset: Literal["python-acceptance"]
+
+
 class AgentTaskResponse(BaseModel):
     id: str
     objective: str
@@ -179,7 +184,9 @@ class AgentTaskResponse(BaseModel):
     private_required: bool = False
     coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
     coding_permissions: list[CodingPermission] | None = Field(default=None, exclude_if=lambda value: value is None)
+    python_release: str | None = Field(default=None, exclude_if=lambda value: value is None)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
+    acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
     outputs: list[AgentOutputResponse] = Field(
@@ -192,6 +199,7 @@ class AgentTaskSummaryResponse(AgentTaskResponse):
     summary: Literal[True] = True
     outputs: list[AgentOutputResponse] = Field(default_factory=list, exclude=True)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude=True)
+    acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude=True)
 
 
 class AgentListResponse(BaseModel):
@@ -227,6 +235,7 @@ class AgentCreateRequest(BaseModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=300)
     coding_workspace: bool = Field(default=False, strict=True)
     coding_permissions: list[CodingPermission] | None = Field(default=None, max_length=3)
+    python_release: Annotated[str, StringConstraints(strict=True, strip_whitespace=False, min_length=1, max_length=180)] | None = None
     knowledge_entry_id: str | None = Field(default=None, min_length=1, max_length=300)
     knowledge_entry_revision: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     file_ids: list[Annotated[str, Field(min_length=1, max_length=200, strict=True)]] = Field(
@@ -247,6 +256,10 @@ class AgentCreateRequest(BaseModel):
             not self.coding_workspace or len(set(self.coding_permissions)) != len(self.coding_permissions)
         ):
             raise ValueError("Choose distinct permissions for a Coding workspace.")
+        if self.python_release is not None:
+            validate_python_release(
+                self.python_release, coding_workspace=self.coding_workspace, coding_permissions=self.coding_permissions,
+            )
         if len(set(self.file_ids)) != len(self.file_ids):
             raise ValueError("Choose each file only once.")
         return self
@@ -356,7 +369,7 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        knowledge_entry_id=body.knowledge_entry_id,
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
                                        knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace,
-                                       coding_permissions=body.coding_permissions)
+                                       coding_permissions=body.coding_permissions, python_release=body.python_release)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:
         raise HTTPException(status_code=503, detail=str(error)) from None

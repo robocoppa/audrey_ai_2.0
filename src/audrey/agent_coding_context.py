@@ -13,6 +13,7 @@ from audrey.agent_dispatch import (
     AgentWorkCheckpoint,
     checkpoint_text,
 )
+from audrey.agent_python_release import passed, repair_advice
 from audrey.app_state.agent_projects import token_count
 
 # Prompt and reply have to fit in the same Ollama context. Reserve 16K for
@@ -175,7 +176,14 @@ def coding_handoff(
             "error": "encountered an error", "no_tests": "found no runnable tests",
         }[status]
         facts.append(f"The Python test run for revision {revision} {outcome}.")
-        if status != "passed":
+        if current.get("python_release"):
+            replay = current.get("acceptance_result")
+            if passed(receipt) and passed(replay):
+                facts.append("The separate acceptance run passed.")
+            else:
+                facts.append("The ZIP still needs verification.")
+                next_step = repair_advice(receipt, replay)
+        elif status != "passed":
             next_step = (
                 "Check the recorded test result against the saved source. "
                 "If repairs were requested, address the cause and retest the changed revision. "

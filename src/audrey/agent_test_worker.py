@@ -11,16 +11,18 @@ from audrey.app_state.agents import AgentTaskError, validate_test_receipt
 
 SOCKET = "/run/audrey-tests/worker.sock"
 PRESET = "python-unittest"
+ACCEPTANCE_PRESET = "python-acceptance"
 
 
 class TestWorkerUnavailableError(Exception):
     pass
 
 
-async def run_workspace_tests(snapshot: dict, check_current: Callable[[], None]) -> dict:
+async def run_workspace_tests(snapshot: dict, check_current: Callable[[], None], *, acceptance: bool = False) -> dict:
     """Closing the connection removes a queued job or stops its running guest."""
     request = json.dumps({
-        "preset": PRESET, "revision": snapshot["revision"], "files": snapshot["files"],
+        "preset": ACCEPTANCE_PRESET if acceptance else PRESET,
+        "revision": snapshot["revision"], "files": snapshot["files"],
     }, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     try:
         # Up to four short jobs may already be waiting on the single runner.
@@ -52,8 +54,10 @@ async def run_workspace_tests(snapshot: dict, check_current: Callable[[], None])
     try:
         if not raw.endswith(b"\n"):
             raise ValueError
-        receipt = validate_test_receipt(json.loads(raw))
+        receipt = validate_test_receipt(json.loads(raw), acceptance=acceptance)
         if receipt["revision"] != snapshot["revision"]:
+            raise ValueError
+        if acceptance and "test_acceptance.py" not in snapshot["files"] and receipt["status"] == "passed":
             raise ValueError
         # A guest can forge traceback locations. Only accept lines that exist
         # in the exact submitted tree, using Python's universal newline rules.

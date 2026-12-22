@@ -233,7 +233,9 @@ class AgentRuntime:
                 return
             task = saved
         final = next(step["result"] for step in task["steps"] if step["id"] == "review")
-        await self.repository.complete(**lease, result=final)
+        # A recovered claim may start after Review with no model or tool calls.
+        options = {"release_guard": getattr(self.executor, "guard_release", None)} if task.get("python_release") else {}
+        await self.repository.complete(**lease, result=final, **options)
 
     async def _execute_step(self, task: dict, *, step_id: str, lease: dict, timer: AgentStepTimer) -> dict | None:
         input_correction = None

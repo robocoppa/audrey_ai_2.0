@@ -15,11 +15,12 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from audrey.agent_code_snapshots import _check_path
+from audrey.agent_code_snapshots import CodeSnapshotRequest, _check_path
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
@@ -30,6 +31,7 @@ from audrey.agent_dispatch import (
     WORK_CHECKPOINT_SUMMARY_BYTES,
     work_checkpoint_count,
 )
+from audrey.agent_python_release import passed, verified_digest
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
@@ -76,6 +78,19 @@ _SAVED_FIELDS = (
 
 class AgentTaskError(ValueError):
     """Task input, transition or resource allowance is invalid."""
+
+
+def validate_python_release(
+    filename: str, *, coding_workspace: bool, coding_permissions: list[CodingPermission] | None,
+) -> None:
+    if not coding_workspace or (coding_permissions is not None and set(coding_permissions) != set(CODING_PERMISSIONS)):
+        raise AgentTaskError("A Python release requires a Coding workspace with edit, test and export permissions.")
+    if not isinstance(filename, str) or not 1 <= len(filename) <= 180:
+        raise AgentTaskError("Choose a ZIP filename up to 180 characters long.")
+    try:
+        CodeSnapshotRequest.check_filename(filename)
+    except ValueError as error:
+        raise AgentTaskError(str(error)) from None
 
 
 class AgentTaskConflictError(AgentTaskError):
@@ -177,10 +192,17 @@ class WorkspaceTestReceipt(BaseModel):
         return self
 
 
-def validate_test_receipt(receipt: dict) -> dict:
+class AcceptanceTestReceipt(WorkspaceTestReceipt):
+    """Never substitute a separate acceptance run for the complete suite."""
+
+    preset: Literal["python-acceptance"]
+
+
+def validate_test_receipt(receipt: dict, *, acceptance: bool = False) -> dict:
     """Never include untrusted test output in an error or an activity event."""
     try:
-        return WorkspaceTestReceipt.model_validate(receipt).model_dump()
+        schema = AcceptanceTestReceipt if acceptance else WorkspaceTestReceipt
+        return schema.model_validate(receipt).model_dump()
     except ValidationError:
         raise AgentTaskError("Invalid coding test result.") from None
 
@@ -336,10 +358,18 @@ class AgentsRepository:
             work = next(step for step in record["steps"] if step["id"] == "research")
             if "coding_permissions" in work:
                 record["coding_permissions"] = work["coding_permissions"]
+            if "python_release" in work:
+                record["python_release"] = work["python_release"]
             if receipt := work.get("test_result"):
                 record["test_result"] = {
                     **receipt, "current": self._test_current(record["user_id"], record["project_context"], receipt),
                 }
+                # Both isolated jobs are committed together against one archive.
+                acceptance = work.get("release_check", {}).get("acceptance")
+                if record.get("python_release") and acceptance and acceptance["revision"] == receipt["revision"]:
+                    record["acceptance_result"] = {
+                        **acceptance, "tested_at": receipt["tested_at"], "current": record["test_result"]["current"],
+                    }
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
         record["file_inputs"] = self._file_inputs_public(record["task_id"], record["user_id"])
         return record
@@ -406,6 +436,7 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
+                                      "python_release", "release_check", "release_download",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
                                       "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
@@ -416,7 +447,9 @@ class AgentsRepository:
             "project_context": record["project_context"],
             **({"coding_workspace": True} if record["coding_workspace"] else {}),
             **({"coding_permissions": list(record["coding_permissions"])} if "coding_permissions" in record else {}),
+            **({"python_release": record["python_release"]} if "python_release" in record else {}),
             **({"test_result": dict(record["test_result"])} if record.get("test_result") else {}),
+            **({"acceptance_result": dict(record["acceptance_result"])} if record.get("acceptance_result") else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
             **({"file_inputs": record["file_inputs"]} if record["file_inputs"] is not None else {}),
         }
@@ -743,7 +776,9 @@ class AgentsRepository:
         ).fetchone()[0]
         return latest == receipt["revision"]
 
-    def record_workspace_test(self, record: dict, receipt: dict) -> dict:
+    def record_workspace_test(
+        self, record: dict, receipt: dict, *, archive_sha256: str | None = None, acceptance: dict | None = None,
+    ) -> dict:
         """Publish one receipt in the native workspace tool's fenced transaction."""
         if not self._conn.in_transaction:
             raise RuntimeError("Test results require a coding task transaction.")
@@ -759,6 +794,26 @@ class AgentsRepository:
             raise AgentTaskConflictError("The coding workspace changed before the test result was saved.")
         saved["tested_at"] = _stamp(self._clock())
         work = next(step for step in live["steps"] if step["id"] == "research")
+        if live.get("python_release"):
+            if not archive_sha256 or not re.fullmatch(r"[0-9a-f]{64}", archive_sha256):
+                raise AgentTaskConflictError("The Python release test has no archive digest.")
+            if passed(saved) != (acceptance is not None):
+                raise AgentTaskConflictError("The Python release needs a separate acceptance run.")
+            if acceptance is not None:
+                acceptance = validate_test_receipt(acceptance, acceptance=True)
+                if acceptance["revision"] != saved["revision"]:
+                    raise AgentTaskConflictError("The Python acceptance revision changed.")
+            check = {"revision": saved["revision"], "sha256": archive_sha256, "acceptance": acceptance}
+            # Only an actual failed test run on earlier source counts as repair
+            # evidence. Skips, absent tests and worker outages still block release.
+            previous = work.get("release_check", {}).get("failure")
+            last = acceptance or saved
+            if last["status"] == "failed" and last["exit_code"] == 1 and (last["failures"] or last["errors"]):
+                check["failure"] = {key: last[key] for key in ("revision", "failures", "errors")}
+            elif previous and previous["revision"] < saved["revision"]:
+                check["failure"] = previous
+            work["release_check"] = check
+            _review_step(live["steps"]).pop("release_download", None)
         work["test_result"] = saved
         if work["status"] == "running" and "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
             # This run's baseline survives history pruning. Run again on a
@@ -805,6 +860,7 @@ class AgentsRepository:
             raise RuntimeError("Workspace changes require a coding task transaction.")
         work = next(step for step in record["steps"] if step["id"] == "research")
         review = _review_step(record["steps"])
+        review.pop("release_download", None)
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
         if renew:
@@ -841,6 +897,7 @@ class AgentsRepository:
 
     def record_output(
         self, record: dict, *, file_id: str, stage: str, workspace_revision: int | None = None,
+        archive_sha256: str | None = None,
     ) -> None:
         """Publish current-version metadata inside the native publication transaction.
 
@@ -873,6 +930,11 @@ class AgentsRepository:
             # Never infer an older archive's revision from the current Project.
             _integer(workspace_revision, 1, 2**63 - 1)
             review = _review_step(record["steps"])
+            if filename := record.get("python_release"):
+                if (stage != "review" or filename != row["filename"] or not archive_sha256
+                        or verified_digest(record, workspace_revision) != archive_sha256):
+                    raise AgentTaskConflictError("The ZIP does not match the verified Python release.")
+                review["release_download"] = {"file_id": file_id, "sha256": archive_sha256}
             review.setdefault("zip_revisions", {})[file_id] = workspace_revision
             review.pop("pending_zip", None)
         self._save(record)
@@ -897,6 +959,7 @@ class AgentsRepository:
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
         file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
         coding_permissions: list[CodingPermission] | None = None,
+        python_release: str | None = None,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -914,6 +977,8 @@ class AgentsRepository:
         # Older clients and saved tasks used the full set. An empty list
         # explicitly grants inspection only and must survive a rerun.
         permissions = [item for item in CODING_PERMISSIONS if coding_permissions is None or item in coding_permissions]
+        if python_release is not None:
+            validate_python_release(python_release, coding_workspace=coding_workspace, coding_permissions=permissions)
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
 
         if file_inputs is not None and (
@@ -949,6 +1014,7 @@ class AgentsRepository:
             if existing is not None:
                 record = self._record(existing)
                 if (record["coding_workspace"] != coding_workspace
+                        or record.get("python_release") != python_release
                         or list(record.get("coding_permissions", CODING_PERMISSIONS)) != permissions):
                     raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
@@ -980,8 +1046,12 @@ class AgentsRepository:
             steps = [{"id": key, "label": label, "status": "pending", "result": "",
                       **({"output_ids": []} if key in {"research", "review"} else {})}
                      for key, label in _STEP_LABELS]
-            if coding_workspace and permissions != list(CODING_PERMISSIONS):
-                next(step for step in steps if step["id"] == "research")["coding_permissions"] = permissions
+            if coding_workspace:
+                work_step = next(step for step in steps if step["id"] == "research")
+                if permissions != list(CODING_PERMISSIONS):
+                    work_step["coding_permissions"] = permissions
+                if python_release is not None:
+                    work_step["python_release"] = python_release
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"
                        "updated_at,private_required")
             values = "?,?,?,?,'queued',?,?,?,?,?"
@@ -1374,6 +1444,19 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
+    @staticmethod
+    def _require_release(record: dict) -> None:
+        if not (filename := record.get("python_release")):
+            return
+        download = _review_step(record["steps"]).get("release_download") or {}
+        for item in record["outputs"]:
+            revision = item.get("workspace_revision")
+            if (revision and item["current"] is True and item["filename"] == filename
+                    and item["file_id"] == download.get("file_id") and download.get("sha256")
+                    and verified_digest(record, revision) == download["sha256"]):
+                return
+        raise AgentTaskLimitError("The current revision needs a verified Python ZIP. Saved edits are retained.")
+
     async def checkpoint(
         self, *, task_id: str, lease_token: str, fence: int, step_id: str, result: str,
     ) -> dict:
@@ -1386,6 +1469,8 @@ class AgentsRepository:
             self._budget(record)
             if step_id == "review" and self.pending_workspace_zip(record):
                 raise AgentTaskLimitError("The ZIP needs the latest saved edits. Use Run again to retry Review.")
+            if step_id == "review":
+                self._require_release(record)
             saved_result = _output_links(result, record["outputs"]) if step_id in {"research", "review"} else result
             step = next((item for item in record["steps"] if item["id"] == step_id), None)
             if step is not None and step["status"] == "completed" and step["result"] == saved_result:
@@ -1642,7 +1727,9 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
-    async def complete(self, *, task_id: str, lease_token: str, fence: int, result: str) -> dict:
+    async def complete(
+        self, *, task_id: str, lease_token: str, fence: int, result: str, release_guard: Callable | None = None,
+    ) -> dict:
         result = _text(result, maximum=64000, name="task result")
 
         def work() -> dict:
@@ -1652,11 +1739,15 @@ class AgentsRepository:
             self._budget(record)
             if any(step["status"] != "completed" for step in record["steps"]):
                 raise AgentTaskConflictError("Complete all agent steps before saving the result.")
-            record.update(status="completed", result=_output_links(result, record["outputs"]), error="")
-            self._clear_lease(record)
-            self._save(record)
-            insert_agent_notice(self._conn, record, created_at=record["updated_at"])
-            return self._public(record)
+            self._require_release(record)
+            if record.get("python_release") and not release_guard:
+                raise AgentTaskLimitError("The verified ZIP must be checked before completion.")
+            with release_guard(record) if record.get("python_release") else nullcontext():
+                record.update(status="completed", result=_output_links(result, record["outputs"]), error="")
+                self._clear_lease(record)
+                self._save(record)
+                insert_agent_notice(self._conn, record, created_at=record["updated_at"])
+                return self._public(record)
 
         return await asyncio.to_thread(self._transaction, work)
 
@@ -1758,6 +1849,10 @@ class AgentsRepository:
                             step.pop("coding_checkpoint_count", None)
                             step.pop("coding_edit_revision", None)
                             step.pop("baseline_revision", None)
+                            if record.get("python_release"):
+                                step.pop("test_result", None)
+                            step.pop("release_check", None)
+                            step.pop("release_download", None)
                 else:
                     work_step = next(step for step in record["steps"] if step["id"] == "research")
                     if work_step["status"] != "completed" and record["coding_workspace"]:
@@ -1785,6 +1880,10 @@ class AgentsRepository:
             record["fence"] += 1
             self._clear_lease(record)
             self._save(record)
+            if action == "rerun" and record.get("python_release"):
+                # Refresh derived test freshness and current file flags after
+                # clearing a completed release. Unfinished work keeps its receipts.
+                return self._public(self._load(task_id, user_id))
             return self._public(record)
 
         return await asyncio.to_thread(self._transaction, work)

@@ -3,7 +3,7 @@
 import asyncio
 import os
 
-from broker import run_job
+from broker import ACCEPTANCE, run_job
 
 SOURCE = """import unittest
 from widget import twice
@@ -21,6 +21,43 @@ class WidgetTests(unittest.TestCase):
         with self.assertRaises(OSError):
             open('/workspace/new-file', 'w')
 """
+
+async def verify_acceptance():
+    # Nested and unrelated modules must never run in the replay job, but
+    # the root acceptance test must be able to import the delivered package.
+    files = {
+        "libdata/__init__.py": "",
+        "libdata/engine.py": "def play(commands): return sum(commands)",
+        "libdata/test_acceptance.py": "raise AssertionError('nested acceptance')",
+        "tests.py": "raise AssertionError('unrelated suite')",
+    }
+    absent = await run_job(files, preset=ACCEPTANCE)
+    assert (absent["status"], absent["tests_run"], absent["exit_code"]) == ("no_tests", 0, 5), absent
+    files["test_acceptance.py"] = """import unittest
+from libdata.engine import play
+
+class Replay(unittest.TestCase):
+    def test_replay(self):
+        self.assertEqual(play([3, 4]), 7)
+        print("Reached state 7")
+"""
+    full = await run_job(files)
+    assert (full["status"], full["tests_run"], full["errors"]) == ("failed", 1, 2), full
+    replay = await run_job(files, preset=ACCEPTANCE)
+    assert (replay["status"], replay["tests_run"], replay["skipped"]) == ("passed", 1, 0), replay
+    assert "Reached state 7" in replay["output"]
+    files["test_acceptance.py"] += """
+    @unittest.skip("incomplete")
+    def test_missing(self): pass
+"""
+    partial = await run_job(files, preset=ACCEPTANCE)
+    assert (partial["status"], partial["tests_run"], partial["skipped"]) == ("error", 2, 1), partial
+    files["test_acceptance.py"] = files["test_acceptance.py"].replace(
+        "class Replay", '@unittest.skip("incomplete")\nclass Replay',
+    )
+    skipped = await run_job(files, preset=ACCEPTANCE)
+    assert (skipped["status"], skipped["tests_run"], skipped["skipped"]) == ("no_tests", 2, 2), skipped
+
 
 async def verify():
     assert os.geteuid() != 0
@@ -97,7 +134,8 @@ class Many(unittest.TestCase):
     assert 0 < wide["omitted_issues"] < 20 and wide["failures"] == 20, wide
     assert len(wide["issues"]) + wide["omitted_issues"] == 20
     assert wide["issues"][0]["message"] == "🌲" * 240
-    print("Verified isolated Python test preset")
+    await verify_acceptance()
+    print("Verified isolated Python test and acceptance presets")
 
 
 if __name__ == "__main__":
