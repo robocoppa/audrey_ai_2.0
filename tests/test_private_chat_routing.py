@@ -15,6 +15,7 @@ from audrey.model_catalog import configured_models
 from audrey.models.health import HealthTracker
 from audrey.models.ollama import OllamaClient
 from audrey.pipeline.fair_gate import FairLocalGate
+from audrey.pipeline.prompts import PRIVATE_EVIDENCE_GUIDANCE
 from audrey.pipeline.run_events import RunEventContext, RunFinishedEvent, ToolCallFinishedEvent
 from audrey.processing_policy import ProcessingPolicyError
 from audrey.routes.inflight import UserInflightRegistry
@@ -42,16 +43,21 @@ async def test_private_invalid_writer_refused_before_transport(private_cfg, writ
         await private_processing.prepare_native_private_runtime(SimpleNamespace(state=SimpleNamespace(cfg=private_cfg)))
 
 
-@pytest.mark.parametrize(("question", "calculator", "expected"), [
-    ("How many tickets are in 23 boxes of 17 tickets each?", True, [ROUTER, CHAT, CHAT]),
-    ("Compare staging measurements with results from a debug build.", False, [CHAT]),
-    ("Complete this function:\ndef double(n):\n    pass", False, [CODE]),
-], ids=["general-with-calculator", "reasoning", "code"])
-async def test_private_chat_uses_one_local_writer(private_cfg, monkeypatch, question, calculator, expected):
+@pytest.mark.parametrize(("question", "calculator", "fault", "expected"), [
+    ("How many tickets are in 23 boxes of 17 tickets each?", True, None, [ROUTER, CODE, CHAT, CHAT, CHAT]),
+    ("Compare staging measurements with results from a debug build.", False, None, [CODE, CHAT, CHAT]),
+    ("Complete this function:\ndef double(n):\n    pass", False, None, [CHAT, CODE, CODE]),
+    ("Review this function:\ndef double(n):\n    return n + n", False, None, [CODE, CHAT, CHAT]),
+    ("How many tickets are in 23 boxes of 17 tickets each?", True, "cooldown", [ROUTER, CODE, CODE, CODE]),
+    ("Compare these measurements.", False, "changed-pin", [CODE]),
+], ids=["general-with-calculator", "reasoning", "code", "review", "verified-fallback", "changed-pin"])
+async def test_private_chat_synthesizes_verified_local_drafts(
+    private_cfg, monkeypatch, question, calculator, fault, expected,
+):
     cfg = private_cfg
     raw = cfg.raw
     private = next(model for model in configured_models(cfg) if model.id == "private")
-    assert (private.mode, private.protocol_model) == ("local", "audrey_fast")
+    assert (private.mode, private.protocol_model) == ("local", "audrey_local")
     assert "private" in private.capabilities
     assert raw["private_processing"]["chat_model"] == CHAT
     assert raw["private_processing"]["code_model"] == CODE
@@ -72,13 +78,16 @@ async def test_private_chat_uses_one_local_writer(private_cfg, monkeypatch, ques
             })
         assert request.url.path == "/api/chat"
         body = json.loads(request.content)
-        calls.append(body["model"])
-        message = {"content": "Finished."}
+        calls.append(body)
+        if fault == "changed-pin" and body["model"] == CODE:
+            # Swap the second draft's tag after the initial roster verification.
+            pins[CHAT] = "f" * 64
+        message = {"content": f"Independent answer by {body['model']}"}
         if body["model"] == ROUTER:
             message = {"content": json.dumps({"task": "general", "confidence": 1.0})}
-        else:
-            assert {tool["function"]["name"] for tool in body["tools"]} == {"calculate", "create_file"}
-        if calculator and body["model"] != ROUTER:
+        elif body["stream"]:
+            message = {"content": "391 tickets." if calculator else "Finished."}
+        elif calculator and body.get("tools"):
             results = [m for m in body["messages"] if m["role"] == "tool"]
             if not results:
                 function = {"name": "calculate", "arguments": {"expression": "23 * 17"}}
@@ -87,7 +96,7 @@ async def test_private_chat_uses_one_local_writer(private_cfg, monkeypatch, ques
                 [result] = results
                 assert result["tool_name"] == "calculate"
                 assert json.loads(result["content"])["result"] == "391"
-                message = {"content": "391 tickets."}
+                message["content"] += " with 391 tickets."
         return httpx.Response(200, json={"message": message, "done": True})
 
     def client(url, **kwargs):
@@ -109,14 +118,25 @@ async def test_private_chat_uses_one_local_writer(private_cfg, monkeypatch, ques
                       "Owner", "user", "active", "test")
     events = []
     context = RunEventContext("run_test", "con_test", "msg_test", private.mode, events.append)
-    messages = [{"role": "user", "content": question}]
+    messages = [
+        {"role": "system", "content": PRIVATE_EVIDENCE_GUIDANCE},
+        {"role": "user", "content": question},
+    ]
     payload = ChatCompletionRequest(model=private.protocol_model, messages=messages, stream=True)
     async with runtime.scope(app) as view:
-        assert "deep_panel_local" not in view.state.cfg.raw
-        assert "deep_panel_local" in cfg.raw
+        isolated = view.state.cfg.raw
+        assert not {"deep_panel", "deep_panel_cloud", "deep_panel_research"}.intersection(isolated)
+        assert not isolated["agentic"]["planning"]["enabled"]
+        assert cfg.raw["agentic"]["planning"]["enabled"]
+        assert cfg.raw["deep_panel_local"]["general"]["synthesizer"] == "mistral-5-nano:latest"
         for task, writer in (("general", CHAT), ("reasoning", CHAT), ("code", CODE)):
             assert [candidate.name for candidate in view.state.registry.candidates(task)] == [writer]
-        view.state.health.record_failure(expected[-1], "in cooldown")
+            peer = CHAT if writer == CODE else CODE
+            assert isolated["deep_panel_local"][task] == {
+                "workers": [peer, writer], "synthesizer": writer, "fallback_synth": peer,
+            }
+        if fault == "cooldown":
+            view.state.health.record_failure(CHAT, "in cooldown")
         handlers = make_private_tool_handlers(view, owner)
         with private_tool_scope(user_id=owner.storage_namespace, handlers=handlers):
             frames = [frame async for frame in _stream_via_pipeline(
@@ -125,7 +145,32 @@ async def test_private_chat_uses_one_local_writer(private_cfg, monkeypatch, ques
                 event_context=context, model_tools=view.state.tools,
             )]
 
-    assert calls == expected
+    assert [call["model"] for call in calls] == expected
+    if fault == "changed-pin":
+        assert isinstance(events[-1], RunFinishedEvent) and events[-1].status == "failed"
+        assert "Independent answer" not in "".join(frames)
+        return
+    drafts = [call for call in calls[:-1] if call["model"] != ROUTER]
+    for call in drafts:
+        assert not call["stream"]
+        assert question in [msg["content"] for msg in call["messages"] if msg["role"] == "user"]
+        tools = {tool["function"]["name"] for tool in call.get("tools", [])}
+        if call["model"] == expected[-1]:
+            assert tools == {"calculate", "create_file"}
+            assert "answer directly without tools" in str(call["messages"])
+        else:
+            assert tools == set()
+            assert "independently" in str(call["messages"])
+    synth = calls[-1]
+    assert synth["stream"] and not synth.get("tools")
+    assert PRIVATE_EVIDENCE_GUIDANCE in str(synth["messages"])
+    request = synth["messages"][-1]["content"]
+    assert question in request
+    for model in {call["model"] for call in drafts}:
+        assert f"Independent answer by {model}" in request
+    if calculator:
+        assert "with 391 tickets" in request
+    assert "Independent answer" not in "".join(frames)
     assert isinstance(events[-1], RunFinishedEvent) and events[-1].status == "succeeded"
     assert events[-1].concrete_model == expected[-1]
     statuses = [event.status for event in events if isinstance(event, ToolCallFinishedEvent)]

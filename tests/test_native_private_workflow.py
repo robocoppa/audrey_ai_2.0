@@ -57,7 +57,7 @@ async def native(document_setup, tmp_path, monkeypatch):  # noqa: F811 - importe
     monkeypatch.setattr("audrey.private_task_admission.prepare_native_private_runtime", prepare)
 
     async def stream(execution_app, _payload, messages, _options, *, event_context, **_kw):
-        assert _payload.model == "audrey_fast"
+        assert _payload.model == "audrey_local"
         captured.append(messages)
         emitter = event_context.emitter
         emitter.run_started()
@@ -134,7 +134,7 @@ async def test_private_document_chat_roundtrip_stays_local_and_out_of_ordinary_r
     assert run.status_code == 202, run.text
     await _settle(s, run.json()["id"])
     assert PRIVATE_TEXT in json.dumps(s.captured[-1])
-    assert "answer directly without tools" in json.dumps(s.captured[-1])
+    assert "unstated conditions" in json.dumps(s.captured[-1])
     assert "one of several workers" not in json.dumps(s.captured[-1])
     saved = await s.client.get(f"/api/conversations/{conversation['id']}/messages")
     assert [message["role"] for message in saved.json()["items"]] == ["user", "assistant"]

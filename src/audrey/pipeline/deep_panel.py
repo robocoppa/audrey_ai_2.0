@@ -21,9 +21,8 @@ model is in `fast_path.tool_capable_models`, the worker runs a ReAct loop
 `agentic.react.deep_worker`. The GPU gate is acquired for each local model
 call, allowing visual tools to acquire it between calls. Tool-grounded drafts
 carry `tool_rounds` > 0 in their `WorkerDraft`.
-Those workers also receive `DEEP_WORKER_SYSTEM` (see `_with_worker_system`),
-which tells them they're producing one draft of several — tool-free workers
-run on the unmodified conversation, exactly as before.
+Those workers also receive a draft role (see `_with_worker_system`). Private
+assigns tools to one worker and asks its peer for an independent assessment.
 
 If `state["subtasks"]` is non-empty, workers are assigned to subtasks
 round-robin so each draft answers a different slice. Otherwise every worker
@@ -65,6 +64,7 @@ from audrey.pipeline.prompts import (
     FACTCHECK_STRUCTURE_SYSTEM,
     FACTCHECK_SYSTEM,
     PRIVATE_DEEP_WORKER_SYSTEM,
+    PRIVATE_PEER_SYSTEM,
     RESEARCH_STRUCTURE_SYSTEM,
     RESEARCHER_SYSTEM,
     VERIFIER_SYSTEM,
@@ -74,7 +74,7 @@ from audrey.pipeline.prompts import (
 from audrey.pipeline.react import ReactResult, run_react
 from audrey.pipeline.run_observations import RunEventToolObserver
 from audrey.pipeline.state import TaskType, WorkerDraft
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
 from audrey.tools.discovery import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -386,7 +386,7 @@ async def _run_one_worker(
     subtask: str = "",
     tool_observer: RunEventToolObserver | None = None,
 ) -> WorkerDraft:
-    """Execute one worker. Always returns a WorkerDraft — never raises.
+    """Return a WorkerDraft for provider failures. Propagate policy refusals.
 
     If `tool_capable` is True and `tools` has entries, runs a ReAct loop;
     otherwise a single `ollama.chat`. ReAct acquires the GPU only for model
@@ -399,8 +399,8 @@ async def _run_one_worker(
         # Inside the `try` but outside the gate, deliberately on both counts.
         # Outside the gate because first sight of a model can cost an
         # `/api/show`, and holding the GPU through a metadata round trip
-        # serialises every other local worker behind it. Inside the `try`
-        # because this function promises never to raise — see below.
+        # serialises every other local worker behind it. A provider outage
+        # here is handled like an outage during generation.
         think = await think_for(ollama, cfg, role="deep_worker", model=model)
         async with (nullcontext() if use_tools else
                     gate.acquire(model, location=location, user_id=user_id)):
@@ -486,7 +486,11 @@ async def _run_one_worker(
             tool_rounds=0,
             tool_calls=[],
         )
-    except OllamaError as e:
+    except (OllamaError, ProcessingPolicyError) as e:
+        # Private transport outages use a redacted code. A changed model
+        # identity or a forbidden endpoint must stop the whole panel.
+        if isinstance(e, ProcessingPolicyError) and e.code != "private_model_unavailable":
+            raise
         elapsed = round(time.monotonic() - start, 2)
         health.record_failure(model, str(e))
         log.warning("deep_panel: worker %s failed in %.2fs: %s", model, elapsed, e)
@@ -621,15 +625,17 @@ def _prepare_panel(
 
     capable = tool_capable_models or set()
     have_tools = bool(tools is not None and tools.by_name)
-    # Private and ordinary Local share a pool. Only the protected scope
-    # restricts retrieval to owned sources.
-    default_role = PRIVATE_DEEP_WORKER_SYSTEM if current_processing_policy() is not None else DEEP_WORKER_SYSTEM
+    private = current_processing_policy() is not None
+    if private:
+        # Private queues the synthesizer last. Only one draft may issue local
+        # calls, especially create_file. If it is cooling, use the remaining
+        # verified worker. The other draft reasons from the supplied context.
+        eligible = [name for name, _ in workers if name in capable]
+        capable = set(eligible[-1:])
+    default_role = PRIVATE_DEEP_WORKER_SYSTEM if private else DEEP_WORKER_SYSTEM
     worker_role = prompt_from_config(cfg, "deep_worker", default_role)
 
-    # Only TOOL-CAPABLE workers get the role prompt. A worker running a plain
-    # one-shot chat has no evidence to reason about and no search process to
-    # narrate, so the prompt would be pure token cost — and leaving those
-    # messages untouched keeps the tool-free path byte-identical to before.
+    # Ordinary one-shot workers keep the original messages.
     per_worker_messages: list[list[dict[str, Any]]] = []
     # ⚠️ Kept alongside the messages because `_messages_for_subtask` REPLACES
     # the last user message — so a worker in a split panel never sees the
@@ -644,6 +650,8 @@ def _prepare_panel(
         msgs = _messages_for_subtask(messages, subtask) if subtasks else messages
         if have_tools and name in capable:
             msgs = _with_worker_system(msgs, worker_role)
+        elif private:
+            msgs = _with_worker_system(msgs, PRIVATE_PEER_SYSTEM)
         per_worker_messages.append(msgs)
         per_worker_subtask.append(subtask)
 
@@ -725,7 +733,12 @@ async def run_panel(
     )
     if not coros:
         return [], []
-    drafts = await asyncio.gather(*coros)
+    tasks = [asyncio.create_task(coro) for coro in coros]
+    try:
+        drafts = await asyncio.gather(*tasks)
+    finally:
+        # A policy refusal must not leave another worker running tools.
+        await cancel_and_drain(tasks)
     attempted = [name for name, _ in workers]
     return list(drafts), attempted
 

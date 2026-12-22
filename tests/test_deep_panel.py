@@ -42,6 +42,7 @@ from audrey.pipeline.deep_panel import (
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.ledger import Claim, ResearchResult, Source
 from audrey.pipeline.prompts import DEEP_WORKER_SYSTEM
+from audrey.processing_policy import ProcessingPolicyError
 
 
 class _Cfg:
@@ -2493,8 +2494,8 @@ async def test_both_structuring_sites_send_the_ledger_structure_think_policy(sit
 
 
 @pytest.mark.asyncio
-async def test_a_worker_that_raises_anything_still_returns_a_draft():
-    """⚠️ `_run_one_worker` documents "never raises". Until 2026-08-17 it caught
+async def test_unexpected_worker_failure_still_returns_a_draft():
+    """Policy refusals propagate separately. Until 2026-08-17 the worker caught
     only `OllamaError`, so anything else escaped into `asyncio.gather` — and on
     the streaming path that DEADLOCKED the response generator rather than
     failing it, with the headers already sent so the client could not be told.
@@ -2596,6 +2597,32 @@ class TestCharsPerTokIsMeasuredOnRawOutput:
         assert cpt < 0.5
 
 # ─── Cancellation ownership ───────────────────────────────────────────
+
+
+async def test_panel_policy_refusal_drains_the_other_worker_before_returning():
+    started, settled = asyncio.Event(), asyncio.Event()
+
+    class Provider:
+        async def chat(self, *, model, **kwargs):
+            if model == "changed":
+                await started.wait()
+                raise ProcessingPolicyError("local_model_digest_mismatch")
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                settled.set()
+
+    models = (("changed", 100, "local"), ("peer", 90, "local"))
+    cfg = _cfg_with_pool(["changed", "peer"], models)
+    with pytest.raises(ProcessingPolicyError) as refusal:
+        await asyncio.wait_for(run_panel(
+            cfg, Provider(), _registry(*models), HealthTracker(), FairLocalGate(concurrency=2),
+            pool_key="deep_panel", task="reasoning", messages=[], subtasks=[],
+            options={}, timeout_s=5.0, max_workers_cloud=0,
+        ), timeout=2)
+    assert refusal.value.code == "local_model_digest_mismatch"
+    assert settled.is_set()
 
 
 async def _assert_cancel_drains_workers(stream, started, settled, child_tasks):

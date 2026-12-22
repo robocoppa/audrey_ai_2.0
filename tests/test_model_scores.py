@@ -151,6 +151,46 @@ def test_muse_15_uses_its_own_default_thinking_results_and_distinct_prompt_mix()
         assert all(points == expected for points in row["points"].values())
 
 
+def test_mistral_5_nano_uses_both_saved_draws_and_the_matching_blind_reviews():
+    tag = "mistral-5-nano:latest"
+    review = json.loads((EVALS / "results" / "2026-12-21-142437-mistral5-nano-review.json").read_text())
+    answers = (EVALS / "results" / review["answer_key"]).read_text()
+    letters = {}
+    for line in answers.splitlines():
+        if line.endswith(f"| `{tag}` |"):
+            case, letter, _ = line.strip("| ").split(" | ")
+            letters[case] = letter
+    entry = json.loads((EVALS / "model-scorecards.json").read_text())[f"direct/{tag}"]
+    reviewed = review["scores_by_case_and_letter"]
+    for row in entry["observations"]:
+        assert row["source"] == review["answer_key"]
+        draws = [case + suffix for case in row["case"].split(", ") for suffix in ("", "#2")]
+        assert row["samples"] == len(draws)
+        assert all(f"## {draw} [{tag}]" in answers for draw in draws)
+        if row["case"] in reviewed:
+            grades = [reviewed[draw][letters[draw]] for draw in draws]
+            assert [sum(map(int, "".join(grades))), 12] in row["points"].values()
+
+
+async def test_discovered_mistral_5_nano_publishes_only_measured_ratings_for_the_tested_version():
+    tag = "mistral-5-nano:latest"
+    digest = "2b1be44154eb6664b7df20f04238136ee3b2b12ba515c895e26bc2174ba328e0"
+    ollama = SimpleNamespace(tags=AsyncMock(return_value=[{"name": tag, "digest": "sha256:" + digest}]))
+    inventory = await discover_models(CFG, ollama)
+    model, = [item for item in inventory.models if item.id == f"direct/{tag}"]
+    card = model_response(model).scorecard
+    assert card.primary_benchmark == "other"
+    assert {key: (rating.score, rating.samples) for key, rating in card.scores.items()} == {
+        "reasoning": (10, 6), "writing": (8.3, 2), "coding": (8.8, 4),
+        "mathematics": (10, 4), "knowledge": (10, 8), "research": (10, 6),
+        "instructions": (10, 12), "agentic": (10, 2), "context": (10, 2),
+    }
+    assert (card.speed.first_text_seconds, card.speed.total_seconds, card.speed.tokens_per_second) == (
+        7.07, 8.80, 83.75,
+    )
+    assert not model_scorecard(replace(model, digest="f" * 64)).scores
+
+
 def test_flash_replies_cover_the_same_eight_prompts_as_glm_54():
     name = "2026-12-17-glm-flash-picker.json"
     report = json.loads((EVALS / "results" / name).read_text())
@@ -230,7 +270,7 @@ def test_advice_respects_access_and_matches_what_the_picker_says():
     private = models["private"]
     qwen = models["direct/qwen4:latest"]
     disabled = replace(qwen, id="direct/hidden:latest", enabled=False)
-    assert private.protocol_model == models["fast"].protocol_model
+    assert private.protocol_model == models["local"].protocol_model
     assert model_scorecard(private).location == "local"
     assert model_scorecard(private).scores == (_registry()["private"].scores if "private" in _registry() else {})
     advice = model_advice_message("Compare writing scores", [qwen, private, disabled])["content"]

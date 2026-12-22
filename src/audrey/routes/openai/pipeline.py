@@ -501,8 +501,8 @@ async def _stream_via_pipeline(
                     "tool_observer": tool_observer,
                 }
                 if current_processing_policy() is not None:
-                    # Private selects its sole writer from this decision. Calling
-                    # the router again adds latency and could switch writers.
+                    # Protected single-writer runs such as Tax review can reuse
+                    # this classification without a second router call.
                     state.update(task_type=task, classify_reason=reason, classify_confidence=conf)
                 banner_q: StreamSignalQueue[str | None] = StreamSignalQueue(maxsize=128)
 

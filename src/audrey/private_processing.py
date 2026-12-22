@@ -153,13 +153,24 @@ def private_configuration(cfg: Any, policy: ProcessingPolicy) -> Any:
         writers = _private_writers(raw)
         for model in set(writers.values()):
             policy.assert_model_allowed(model)
-        # A cooling writer must never send the turn to a different model.
-        # Router, title and embedding pins grant no answer-writing roles.
+        # Only the two verified writers may draft or synthesize. The separate
+        # Local panel and the router, title and embedding pins grant no roles.
         raw["model_registry"] = {
             task: [{"name": model, "location": "local"}] for task, model in writers.items()
         }
-        for key in ("deep_panel", "deep_panel_local", "deep_panel_cloud", "deep_panel_research"):
+        for key in ("deep_panel", "deep_panel_cloud", "deep_panel_research"):
             raw.pop(key, None)
+        panel = raw["deep_panel_local"] = {}
+        for task, writer in writers.items():
+            peer = writers["general"] if task == "code" else writers["code"]
+            # Queue the tool user last so synthesis can reuse its loaded weights.
+            panel[task] = {
+                "workers": [peer, writer] if peer != writer else [writer],
+                "synthesizer": writer,
+                "fallback_synth": peer,
+            }
+        # Both drafts need the complete request, including any file instructions.
+        raw.setdefault("agentic", {}).setdefault("planning", {})["enabled"] = False
     else:
         # Explicitly scoped runtimes can also be used without native chat.
         def permitted(entry):
@@ -197,6 +208,7 @@ def _tax_review_configuration(cfg: Any) -> Any:
     if not candidates:
         raise ProcessingPolicyError("private_processing_unavailable")
     writer = max(candidates, key=lambda entry: int(entry.get("priority", 0)))
+    raw.pop("deep_panel_local", None)
     raw["model_registry"] = {task: [deepcopy(writer)] for task in ("code", "reasoning", "general", "vl")}
     raw.setdefault("agentic", {}).setdefault("react", {}).update(
         max_rounds=12, compress_after_round=4, compress_keep_last=8,

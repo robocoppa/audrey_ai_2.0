@@ -297,7 +297,7 @@ PLANNER_SYSTEM = (
 )
 
 # ─── Deep-panel worker role ───────────────────────────────────────────
-# Injected only for TOOL-CAPABLE deep-panel workers (see
+# Injected for tool-capable workers and the independent Private draft (see
 # `deep_panel._prepare_panel`). Until 2026-07-21 deep workers ran with no role
 # prompt at all — they saw the bare conversation and had no idea they were one
 # of several drafts feeding a synthesizer.
@@ -346,16 +346,31 @@ DEEP_WORKER_SYSTEM = (
     + _DEEP_WORKER_SAFEGUARDS
 )
 
-PRIVATE_TOOL_GUIDANCE = (
-    "- When the supplied information suffices, answer directly without tools. "
+# Shared by both Private drafts and the final synthesis.
+PRIVATE_EVIDENCE_GUIDANCE = (
+    "Separate observations from assumptions. Leave unstated conditions unknown. "
+    "When comparing results, distinguish numerical differences from judgments "
+    "about quality or causes. Only rank results when the evidence supports a "
+    "common basis for comparison."
+)
+
+PRIVATE_PEER_SYSTEM = (
+    _DEEP_WORKER_ROLE
+    + "Assess the supplied evidence independently. Check for unsupported "
+    "assumptions and give the strongest answer the evidence allows. You have "
+    "no tools in this draft. Never claim to have read other sources or taken actions."
+)
+
+PRIVATE_DEEP_WORKER_SYSTEM = (
+    _DEEP_WORKER_ROLE
+    + "- When the supplied information suffices, answer directly without tools. "
     "Base the analysis on what the user supplied and flag any material conflicts.\n"
     "- Search saved sources only when the user asks for them or a necessary "
     "detail is missing and likely to be there. Search again only if a different "
     "query or source could fill a specific gap. Use available tools for "
     "calculations, verification and file operations when needed.\n"
+    + _DEEP_WORKER_SAFEGUARDS
 )
-
-PRIVATE_DEEP_WORKER_SYSTEM = _DEEP_WORKER_ROLE + PRIVATE_TOOL_GUIDANCE + _DEEP_WORKER_SAFEGUARDS
 
 SYNTH_SYSTEM = (
     "You are the panel synthesizer. You receive the original user request "
@@ -1035,7 +1050,8 @@ __all__ = [
     "CLASSIFIER_SYSTEM",
     "PLANNER_SYSTEM",
     "DEEP_WORKER_SYSTEM",
-    "PRIVATE_TOOL_GUIDANCE",
+    "PRIVATE_EVIDENCE_GUIDANCE",
+    "PRIVATE_PEER_SYSTEM",
     "PRIVATE_DEEP_WORKER_SYSTEM",
     "SYNTH_SYSTEM",
     "RESEARCHER_SYSTEM",

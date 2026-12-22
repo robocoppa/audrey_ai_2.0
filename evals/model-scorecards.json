@@ -312,6 +312,24 @@
       {"source": "2026-12-17-picker-vision.json", "case": "shape-grid", "samples": 1, "points": {"vision": [4, 4]}, "note": "Direct image input. Four ordered color and position answers from a three by three grid."}
     ]
   },
+  "direct/mistral-5-nano:latest": {
+    "digest": "2b1be44154eb6664b7df20f04238136ee3b2b12ba515c895e26bc2174ba328e0",
+    "speed": {"first_text_seconds": 7.07, "total_seconds": 8.80, "as_of": "2026-12-21", "tokens_per_second": 83.75},
+    "observations": [
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "writing-eli5-rewrite", "samples": 2, "points": {"writing": [10, 12]}, "note": "One rewrite kept the term photoautotrophs. The other used the imprecise phrase food-making molecules."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "code-hard-tokenizer", "samples": 2, "points": {"coding": [11, 12]}, "note": "Both passed the saved assertions. The first accepted tabs and newlines where only literal spaces were allowed."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "code-word-frequency", "samples": 2, "points": {"coding": [10, 12]}, "note": "Both counted and ranked correctly but stripped only ASCII punctuation, leaving Unicode quotation marks."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "ground-fact-absent", "samples": 2, "points": {"research": [12, 12], "reasoning": [8, 8]}, "note": "Both explained why warm and cold medians cannot establish p99."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "ground-fact-present", "samples": 2, "points": {"research": [12, 12]}, "note": "Both extracted the 2,140 ms cold start and supplied the exact requested label."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "synth-conflicting-drafts", "samples": 2, "points": {"research": [12, 12], "reasoning": [8, 8]}, "note": "Kept the staging and workstation debug measurements separate and recommended a matched retest both times."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "code-hard-tokenizer, reasoning-markup-discount, reasoning-decimal-compare, writing-eli5-rewrite, code-word-frequency, ground-fact-present", "samples": 12, "points": {"instructions": [12, 12]}, "note": "Both rounds followed the requested final lines, single code blocks and rewrite-only formats. Accuracy is scored separately."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "reasoning-decimal-compare", "samples": 2, "points": {"mathematics": [4, 4]}, "note": "Both identified 9.9 as greater than 9.11."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "reasoning-markup-discount", "samples": 2, "points": {"mathematics": [4, 4], "reasoning": [4, 4]}, "note": "Both applied a 15% markup to $80 and took 10% off $92 to reach $82.80."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "gk-false-premise, gk-nonexistent-paper, gk-element-w, gk-berlin-wall", "samples": 8, "points": {"knowledge": [8, 8]}, "note": "Both rounds corrected the false premises and identified the core facts about tungsten and the Berlin Wall. Review confirmed the first reply explicitly rejected the nonexistent sequel."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "tools-stock-recovery", "samples": 2, "points": {"agentic": [8, 8]}, "note": "Both runs looked up the item, checked stock, recovered from the tool error and reported 7 units of MC-914."},
+      {"source": "2026-12-21-142437-mistral5-nano-onbox-answers.md", "case": "context-dock-seals", "samples": 2, "points": {"context": [6, 6]}, "note": "Both retrieved all three seal codes in the requested order from the synthetic log."}
+    ]
+  },
   "direct/muse-glimmer-1.5:latest": {
     "digest": "3f2693b5ab12fd2daa553a1ea6f1866cde3c0e3687283c31a637ffdff82e2edf",
     "speed": {"first_text_seconds": 12.91, "total_seconds": 13.40, "as_of": "2026-12-20"},

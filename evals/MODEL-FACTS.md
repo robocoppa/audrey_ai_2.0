@@ -19,9 +19,9 @@ conclusion. It is a small practical study, not a general leaderboard.
   median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
   unsupported conclusions in its synthesis that the automated checks missed.
 
-- **Private** uses Qwen 4 for chat and reasoning, Qwen 3.8 for code
-  generation and the same writer for local tool follow-ups. This avoids
-  loading two large models for every answer. Live timing is pending.
+- **Private** combines independent drafts from Qwen 4 and Qwen 3.8.
+  Qwen 4 handles local tools and synthesis for chat and reasoning.
+  Qwen 3.8 takes that role for code generation. Live timing is pending.
 
 - **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
   benchmark median excludes warm-up. In one 681.7s Private turn, five
@@ -168,10 +168,13 @@ Fast uses Qwen 4 for general chat, Qwen 3.8 for code generation, DeepSeek
 V4.1 Flash 1214 for reasoning and Qwen3-VL for images. Code review counts
 as reasoning. Agents and Watches stay on local Qwen 4.
 
-Private uses Qwen 4 for chat, reasoning and code review. Qwen 3.8 writes
-code. One verified local model handles each answer and its tools. Qwen 3.5
-4B can classify the request and title the conversation. Tax review keeps
-its separate Qwen 4 tool loop. Live Private timing is pending.
+Private sends the complete request to both verified Qwens. The first draft
+checks the supplied evidence independently. The second can use local tools,
+including file creation. The model drafting second also combines both answers
+to reduce reloads. This is Qwen 4 for chat, reasoning and code review, or
+Qwen 3.8 for code generation. The other Qwen backs up synthesis. Qwen 3.5
+4B can classify requests and title conversations. Tax review keeps its
+separate Qwen 4 tool loop. Live Private timing and quality are pending.
 
 The Local text panels pair Mistral 5 Nano with Muse Glimmer 1.5
 for general work and reasoning, or Qwen 3.8 for code. Mistral drafts last
@@ -1377,6 +1380,13 @@ Samples can overlap across categories. A 10 means full credit on the cases
 scored. Laguna XS earned 10 for two basic Python tasks. Cloud and Deep
 earned three 10s on two short tasks each. Those results tell us little
 about larger software projects.
+
+[Mistral 5 Nano](results/2026-12-21-142437-mistral5-nano-onbox-answers.md)
+scored **10.0, 8.3, 8.8** in picker order. The asterisk reflects two attempts
+on each of the six shared prompts instead of three. The [blind review](results/2026-12-21-142437-mistral5-nano-review.json)
+gave full credit on conflicting evidence and flagged jargon in a rewrite.
+One tokenizer accepted extra whitespace. Separate inspection of both word
+counters found they missed Unicode quotation marks. Vision was untested.
 
 Muse Glimmer 1.5 uses the December 20 comparison and carries an asterisk.
 The two code answers passed five checks each. The writing and reasoning
