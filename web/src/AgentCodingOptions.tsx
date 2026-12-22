@@ -3,6 +3,7 @@ import { validPythonReleaseFilename, type CodingPermission } from "./api";
 export interface AgentCodingDraft {
   permissions: CodingPermission[];
   pythonRelease?: string;
+  requireReleaseApproval?: true;
 }
 
 const modes: { label: string; permissions: CodingPermission[]; help: string }[] = [
@@ -57,15 +58,23 @@ export function AgentCodingOptions({ value, disabled, onChange }: {
           onChange={(event) => onChange({ permissions: value.permissions, ...(event.target.checked ? { pythonRelease: "release.zip" } : {}) })} />
         Verify Python ZIP
       </label>}
-      {release !== undefined && <label className="agents-release-name">ZIP filename
-        <input type="text" value={release} required spellCheck={false} disabled={disabled}
-          aria-invalid={invalid} aria-describedby={invalid ? "agent-release-error" : "agent-coding-workspace-help"}
-          onChange={(event) => onChange({ ...value, pythonRelease: event.target.value })} />
-      </label>}
+      {release !== undefined && <div className="agents-release-options">
+        <label className="agents-release-name">ZIP filename
+          <input type="text" value={release} required spellCheck={false} disabled={disabled}
+            aria-invalid={invalid} aria-describedby={invalid ? "agent-release-error" : "agent-coding-workspace-help"}
+            onChange={(event) => onChange({ ...value, pythonRelease: event.target.value })} />
+        </label>
+        <label>
+          <input type="checkbox" disabled={disabled} checked={Boolean(value.requireReleaseApproval)} aria-describedby="agent-coding-workspace-help"
+            onChange={(event) => onChange({ permissions: value.permissions, pythonRelease: release,
+              ...(event.target.checked ? { requireReleaseApproval: true } : {}) })} />
+          Ask before publishing
+        </label>
+      </div>}
     </div> : null}
     {invalid && <p id="agent-release-error" role="alert">Use a filename ending in .zip, up to 180 characters, without folders or reserved names.</p>}
     <p id="agent-coding-workspace-help">{release !== undefined
-      ? <>Audrey runs the full suite from the ZIP and separately tests <code>test_acceptance.py</code> in a fresh environment. That file is required at the project root. Both runs must find tests with no failures or skips.</>
+      ? <>Audrey runs the full suite from the ZIP and separately tests <code>test_acceptance.py</code> in a fresh environment. That file is required at the project root. Both runs must find tests with no failures or skips. {value?.requireReleaseApproval && "Audrey pauses for your approval. Only the approved ZIP can be saved to My Files."}</>
       : mode?.help ?? "Choose how the agent uses your Project’s code. It can run Python unit tests in an isolated environment without internet access or extra packages."}</p>
   </div>;
 }

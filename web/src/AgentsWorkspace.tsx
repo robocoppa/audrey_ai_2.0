@@ -14,8 +14,8 @@ import {
   getProject,
   listAgentTasks,
   listProjects,
+  type AgentAction,
   type AgentTask,
-  type AgentTaskStatus,
   validPythonReleaseFilename,
   type AgentTestIssue,
   type AgentTestResult,
@@ -28,9 +28,10 @@ import {
   type ProjectLimits,
 } from "./api";
 import "./AgentsWorkspace.css";
-import { AgentOutputs, AgentWorkspaceDownload } from "./AgentOutputs";
+import { AgentOutputs, AgentReleaseDecision, AgentWorkspaceDownload } from "./AgentOutputs";
 import { AgentCodingBadge, AgentCodingOptions, type AgentCodingDraft } from "./AgentCodingOptions";
 import { AgentRecentActivity } from "./AgentRecentActivity";
+import { agentStatusLabel } from "./agentStatus";
 import { AgentFileInputsView, AgentFilePicker } from "./AgentFileInputs";
 import { WatchesWorkspace } from "./WatchesWorkspace";
 import { ActivityWorkspace } from "./ActivityWorkspace";
@@ -42,11 +43,6 @@ import { SidebarItemButton } from "./SidebarItemButton";
 import { useCatalogSelection } from "./useCatalogSelection";
 import type { NavigateWorkspace, WorkspaceRouteRequest } from "./workspaceRoutes";
 
-const STATUS_LABELS: Record<AgentTaskStatus, string> = {
-  queued: "Queued", running: "Running", paused: "Paused", completed: "Completed",
-  cancelled: "Cancelled", failed: "Failed", waiting_for_input: "Waiting for input",
-};
-
 const PROJECT_CONTEXT_HELP = "Uses Project instructions and knowledge. Select files separately when the agent needs to read their text.";
 
 function stepLabel(step: AgentTask["steps"][number] | undefined): string | undefined {
@@ -55,6 +51,17 @@ function stepLabel(step: AgentTask["steps"][number] | undefined): string | undef
 
 function isMoving(task: AgentTask) {
   return task.status === "queued" || task.status === "running";
+}
+
+function taskStage(task: AgentTask) {
+  if (task.approval_pending) return "Review tested ZIP";
+  if (task.status === "waiting_for_input") return "Your answer is needed to continue";
+  return stepLabel(task.steps.find((step) => step.status === "running"))
+    ?? (task.status === "paused" ? "Completed steps saved" : task.status === "queued" ? "Waiting to start" : "Saved progress");
+}
+
+function canRedirect(task: AgentTask) {
+  return task.status === "paused" || task.status === "waiting_for_input";
 }
 
 function agentTitle(task: AgentTask) {
@@ -91,6 +98,9 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         coding_workspace: task.coding_workspace ?? saved.coding_workspace,
         coding_permissions: task.coding_permissions ?? saved.coding_permissions,
         python_release: task.python_release ?? saved.python_release,
+        require_release_approval: saved.require_release_approval,
+        release_approval: sameRevision ? saved.release_approval : undefined,
+        directions: saved.directions,
         file_inputs: task.file_inputs ?? saved.file_inputs,
         input_requests: sameRevision ? saved.input_requests : task.input_requests,
         steps: task.steps.map((step) => {
@@ -348,7 +358,7 @@ function AgentTasksWorkspace({
   const [composerError, setComposerError] = useState("");
   const [composerNotice, setComposerNotice] = useState("");
   const [composerFocus, setComposerFocus] = useState<{ needsChoice: boolean } | null>(null);
-  const [notice, setNotice] = useState<{ text: string; taskId: string } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; taskId: string; revision?: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, AnswerDraft>>({});
   const [projects, setProjects] = useState<AudreyProject[]>([]);
@@ -396,6 +406,7 @@ function AgentTasksWorkspace({
   }
   const selected = tasks.find((task) => task.id === selectedId);
   const detailId = selected?.id;
+  const taskNotice = selected && notice?.taskId === selected.id && (!notice.revision || notice.revision === selected.revision) ? notice.text : "";
   const visibleError = error || (unavailable ? "This agent is unavailable." : refreshIssue && !refreshIssue.quiet ? refreshIssue.message : "");
 
   // A task action can finish after the user navigates to another pane.
@@ -732,6 +743,7 @@ function AgentTasksWorkspace({
             codingWorkspace: true,
             ...(coding.permissions.length < 3 ? { codingPermissions: coding.permissions } : {}),
             ...(coding.pythonRelease !== undefined ? { pythonRelease: coding.pythonRelease } : {}),
+            ...(coding.requireReleaseApproval ? { requireReleaseApproval: true } : {}),
           });
       } else if (requestedFileIds.length) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFileIds);
@@ -772,8 +784,15 @@ function AgentTasksWorkspace({
     void startTask(objective);
   }
 
-  async function act(task: AgentTask, action: "pause" | "resume" | "cancel" | "rerun") {
-    if (busyRef.current || (action === "resume" || action === "rerun") && agentContextBlocked(task)) return;
+  async function act(task: AgentTask, action: AgentAction) {
+    const kind = typeof action === "string" ? action : action.action;
+    if (busyRef.current || (["resume", "rerun", "redirect", "approve"].includes(kind) && agentContextBlocked(task))) return;
+    if (action === "resume" && task.approval_pending) return;
+    if (typeof action === "object") {
+      if (task.summary || !canRedirect(task)) return;
+      if (action.action !== "redirect" && (!task.approval_pending || task.release_approval?.id !== action.approval_id
+        || task.release_approval.status !== "pending" || (kind === "approve" && !task.release_approval.current))) return;
+    }
     const navigation = navigationGeneration.current;
     busyRef.current = true;
     mutationGeneration.current += 1;
@@ -784,6 +803,14 @@ function AgentTasksWorkspace({
       const updated = await actOnAgentTask(task.id, action, task.revision);
       if (mounted.current) {
         setTasks((current) => mergeTasks(current, [updated], deletedIds.current));
+        if (kind !== "rerun" && navigation === navigationGeneration.current) {
+          const text = {
+            pause: "Paused. Completed steps are saved.", cancel: "Cancelled. Saved files are kept.",
+            resume: "Agent resumed.", redirect: "Direction saved. Replanning.",
+            approve: "ZIP approved for My Files.", decline: "ZIP declined. Source kept.",
+          }[kind];
+          setNotice({ taskId: updated.id, revision: updated.revision, text });
+        }
         if (action === "rerun" && navigation === navigationGeneration.current) {
           select(updated.id);
           onMainModeChange("agents");
@@ -943,11 +970,11 @@ function AgentTasksWorkspace({
               <ul className="agents-task-list">
                 {shownTasks.map((task) => (
                   <li key={task.id}>
-                    <SidebarItemButton className="agents-task-card" aria-pressed={!composing && selectedId === task.id} aria-label={`Open agent: ${agentTitle(task)}`} onClick={() => selectTask(task.id)}>
-                      <span className={`agents-status agents-status-${task.status}`}>{STATUS_LABELS[task.status]}{task.private_required ? " · Private" : ""}</span>
+                    <SidebarItemButton className="agents-task-card" aria-pressed={!composing && selectedId === task.id} aria-label={`Open agent: ${agentTitle(task)}`} aria-description={agentStatusLabel(task)} onClick={() => selectTask(task.id)}>
+                      <span className={`agents-status agents-status-${task.status}`}>{agentStatusLabel(task)}{task.private_required ? " · Private" : ""}</span>
                       <strong className="sidebar-item-title">{agentTitle(task)}</strong>
                       {task.project_context ? <span className="agents-project-badge sidebar-item-meta">Project: {task.project_context.project_name ?? "Unavailable"}</span> : null}
-                      <span className="agents-task-stage sidebar-item-meta">{task.status === "waiting_for_input" ? "Your answer is needed to continue" : stepLabel(task.steps.find((step) => step.status === "running")) ?? (task.status === "paused" ? "Completed steps saved" : task.status === "queued" ? "Waiting to start" : "Saved progress")}</span>
+                      <span className="agents-task-stage sidebar-item-meta">{taskStage(task)}</span>
                       <time className="sidebar-item-meta" dateTime={task.updated_at}>Last activity {timestamp(task.updated_at)}</time>
                     </SidebarItemButton>
                   </li>
@@ -971,15 +998,15 @@ function AgentTasksWorkspace({
                 <div className="thread-title agents-detail-title">
                   <div className="conversation-title-display agents-title-line">
                     <h2 className="workspace-page-title" title={agentTitle(selected)}>{agentTitle(selected)}</h2>
-                    <span className={`agents-status agents-status-${selected.status}`}>{STATUS_LABELS[selected.status]}</span>
+                    <span className={`agents-status agents-status-${selected.status}`}>{agentStatusLabel(selected)}</span>
                   </div>
-                  {selected.private_required || selected.project_context || selected.coding_workspace || notice?.taskId === selected.id || selected.status === "paused" ? (
+                  {selected.private_required || selected.project_context || selected.coding_workspace || taskNotice || selected.status === "paused" ? (
                     <div className="agents-detail-meta">
                       {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                       {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
                       {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions} pythonRelease={selected.python_release} /> : null}
-                      {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
-                        : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
+                      {taskNotice ? <span className="agents-task-notice" role="status">{taskNotice}</span>
+                        : selected.status === "paused" && !selected.approval_pending ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
                     </div>
                   ) : null}
                 </div>
@@ -1073,15 +1100,30 @@ function AgentTasksWorkspace({
                         <summary>Original prompt</summary>
                         <p tabIndex={0}>{selected.objective}</p>
                       </details>
+                      {selected.directions?.length ? <details className="agents-input-history">
+                        <summary>Directions ({selected.directions.length})</summary>
+                        <ol tabIndex={0}>{selected.directions.map(({ instruction, created_at }, i) => <li key={i}>
+                          <h3><time dateTime={created_at}>{timestamp(created_at)}</time></h3><p>{instruction}</p>
+                        </li>)}</ol>
+                      </details> : null}
                       {selected.input_requests?.some((request) => request.answer !== null) ? <details className="agents-input-history">
                         <summary aria-label="Questions and answers">Questions / answers</summary>
                         <ol tabIndex={0}>{selected.input_requests.filter((request) => request.answer !== null).map((request) => <li key={request.id}><h3>{request.step_id === "research" ? "Work question" : "Planning question"}</h3><p>{request.question}</p><h4>Your answer</h4><p>{request.answer}</p></li>)}</ol>
                       </details> : null}
+                      {canRedirect(selected) ? <AgentDirectionForm key={selected.id} revision={selected.revision}
+                        disabled={busy || Boolean(selected.summary) || agentContextBlocked(selected)}
+                        onSave={(instruction) => void act(selected, { action: "redirect", instruction })} /> : null}
                     </div>
                     {selected.project_context && (!selected.project_context.available || !selected.project_context.current) ? <p className="agents-project-context-notice">
                       {!selected.project_context.available ? "This Project is no longer available. Continuing or running this agent again is unavailable." : "The Project context has changed. Start a new agent to use its current instructions and knowledge."}
                     </p> : null}
                     <AgentFileInputsView inputs={selected.file_inputs} />
+                    {selected.release_approval ? <AgentReleaseDecision
+                      key={`${selected.id}:${selected.revision}:${selected.release_approval.id}:${visible}`}
+                      task={selected} approval={selected.release_approval} busy={busy} blocked={agentContextBlocked(selected)}
+                      onRefresh={refreshAgents} onDecide={(action, approval_id) => void act(selected, { action, approval_id })} />
+                      : selected.approval_pending ? <p className="agents-notice" role="status">Loading ZIP approval…</p>
+                      : selected.require_release_approval && !isFinished(selected) ? <p className="agents-input-help">Publishing the verified ZIP requires your approval.</p> : null}
                     {selected.status === "failed" && selected.coding_workspace === true && selected.project_context?.available === true
                       ? <AgentWorkspaceDownload key={`${selected.id}:${selected.revision}:${visible}`} task={selected} />
                       : selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
@@ -1109,7 +1151,7 @@ function AgentTasksWorkspace({
                     <section className="agents-result" aria-labelledby="agent-result-title">
                       <h3 id="agent-result-title" className="message-label">Result</h3>
                       <div className="agents-result-body">
-                        {selected.result ? <AgentMarkdown text={selected.result} /> : <p className="agents-result-empty">{selected.summary && selected.status === "completed" ? "Loading the saved result…" : selected.status === "failed" ? "This task stopped before a final result was saved. Any completed steps are available above." : selected.status === "cancelled" ? "This task was cancelled. Any completed steps are available above." : "The result will appear here when Audrey completes its review."}</p>}
+                        {selected.result ? <AgentMarkdown text={selected.result} /> : <p className="agents-result-empty">{selected.approval_pending ? "Waiting for your ZIP decision." : selected.summary && selected.status === "completed" ? "Loading the saved result…" : selected.status === "failed" ? "This task stopped before a final result was saved. Any completed steps are available above." : selected.status === "cancelled" ? "This task was cancelled. Any completed steps are available above." : "The result will appear here when Audrey completes its review."}</p>}
                       </div>
                     </section>
                   </>
@@ -1274,6 +1316,43 @@ function AgentProjectContextBadge({ task, onOpenProject }: { task: AgentTask; on
     : <span className={className} title={description} aria-label={`Project: ${name}${state ? ` · ${state}` : ""}`}>{contents}</span>;
 }
 
+function AgentDirectionForm({ revision, disabled, onSave }: {
+  revision: number;
+  disabled: boolean;
+  onSave: (instruction: string) => void;
+}) {
+  const [draft, setDraft] = useState<AnswerDraft>({ text: "", revision });
+  const instruction = draft.text.trim();
+  const bytes = new TextEncoder().encode(instruction).byteLength;
+  const changed = Boolean(instruction) && draft.revision !== revision;
+  const ready = !disabled && !changed && bytes > 0 && bytes <= 4000;
+  return <details className="agents-direction">
+    <summary>Change direction</summary>
+    <div className="agents-input-panel">
+      <form aria-label="Change direction" onSubmit={(event) => {
+        event.preventDefault();
+        if (ready) onSave(instruction);
+      }}>
+        <label htmlFor="agent-direction">New instructions</label>
+        <textarea id="agent-direction" rows={2} maxLength={4000} disabled={disabled} value={draft.text}
+          aria-describedby="agent-direction-help agent-direction-size" aria-invalid={bytes > 4000}
+          onChange={(event) => setDraft({ text: event.target.value, revision: instruction ? draft.revision : revision })} />
+        <p className="agents-input-help" id="agent-direction-help">
+          This agent keeps the original prompt, answers, saved files and source. It replaces the plan, clears pending questions, approvals, queued actions and checks, then resumes.
+        </p>
+        {changed ? <div className="agents-input-conflict" role="alert">
+          <p>This agent changed. Review the latest revision before applying these instructions.</p>
+          <ActionButton disabled={disabled} onClick={() => setDraft({ ...draft, revision })}>Use with latest revision</ActionButton>
+        </div> : null}
+        <div className="agents-input-footer">
+          <p id="agent-direction-size" className="agents-input-help">{bytes} / 4,000 bytes</p>
+          <ActionButton variant="primary" type="submit" disabled={!ready}>Save and resume</ActionButton>
+        </div>
+      </form>
+    </div>
+  </details>;
+}
+
 function AgentInputPanel({ request, revision, draft, busy, contextBlocked, onChange, onUseLatest, onAnswer }: {
   request: AgentInputRequest;
   revision: number;
@@ -1329,7 +1408,7 @@ function AgentTaskControls({ task, busy, onAction, onDelete }: {
   return (
     <div className="conversation-actions agents-detail-actions" role="group" aria-label="Agent controls">
       {isMoving(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("pause")}>Pause</ActionButton> : null}
-      {task.status === "paused" ? <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => onAction("resume")}>Resume</ActionButton> : null}
+      {task.status === "paused" && !task.approval_pending ? <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => onAction("resume")}>Resume</ActionButton> : null}
       {!isFinished(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("cancel")}>Cancel</ActionButton> : null}
       {isFinished(task) ? <>
         <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => { setConfirmingDelete(false); onAction("rerun"); }}>Run again</ActionButton>

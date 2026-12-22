@@ -675,6 +675,21 @@ export interface AgentAcceptanceResult extends Omit<AgentTestResult, "preset"> {
 const CODING_PERMISSIONS = ["edit", "test", "export"] as const;
 export type CodingPermission = typeof CODING_PERMISSIONS[number];
 
+export interface AgentReleaseApproval {
+  id: string;
+  status: "pending" | "approved" | "declined" | "invalidated";
+  revision: number;
+  filename: string;
+  sha256: string;
+  requested_at: string;
+  decided_at?: string;
+  current: boolean;
+}
+
+export type AgentAction = "pause" | "resume" | "cancel" | "rerun"
+  | { action: "redirect"; instruction: string }
+  | { action: "approve" | "decline"; approval_id: string };
+
 export interface AgentTask {
   title?: string;
   summary?: boolean;
@@ -682,6 +697,10 @@ export interface AgentTask {
   coding_workspace?: boolean;
   coding_permissions?: CodingPermission[];
   python_release?: string;
+  require_release_approval?: true;
+  approval_pending?: true;
+  release_approval?: AgentReleaseApproval;
+  directions?: Array<{ instruction: string; created_at: string }>;
   test_result?: AgentTestResult;
   acceptance_result?: AgentAcceptanceResult;
   id: string;
@@ -851,6 +870,23 @@ function validPythonRelease(filename: unknown, workspace?: boolean, permissions?
     && validPythonReleaseFilename(filename);
 }
 
+function validReleaseApproval(task: AgentTask) {
+  if (task.require_release_approval !== undefined && (task.require_release_approval !== true || !task.python_release)) return false;
+  if (task.approval_pending !== undefined && (task.approval_pending !== true || task.status !== "paused")) return false;
+  const approval = task.release_approval;
+  if (approval === undefined) return !task.approval_pending || task.summary === true;
+  return Boolean(task.require_release_approval && approval
+    && typeof approval.id === "string" && /^\S{1,100}$/u.test(approval.id)
+    && ["pending", "approved", "declined", "invalidated"].includes(approval.status)
+    && (approval.status === "pending") === Boolean(task.approval_pending)
+    && Number.isSafeInteger(approval.revision) && approval.revision > 0
+    && approval.filename === task.python_release
+    && typeof approval.sha256 === "string" && /^[a-f0-9]{64}$/u.test(approval.sha256)
+    && utcProgressTime(approval.requested_at)
+    && (approval.decided_at === undefined || utcProgressTime(approval.decided_at))
+    && typeof approval.current === "boolean");
+}
+
 function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.private_required !== undefined && typeof task.private_required !== "boolean") {
     throw new ApiError(502, "The saved agent's processing mode could not be read. Refresh this agent.");
@@ -860,6 +896,13 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   }
   if (task?.python_release !== undefined && !validPythonRelease(task.python_release, task.coding_workspace, task.coding_permissions)) {
     throw new ApiError(502, "The saved Python ZIP request could not be read. Refresh this agent.");
+  }
+  if (!validReleaseApproval(task)) {
+    throw new ApiError(502, "The saved ZIP approval could not be read. Refresh this agent.");
+  }
+  if (task.directions !== undefined && (!Array.isArray(task.directions) || task.directions.some((entry) =>
+    !checkpointText(entry?.instruction, 4000) || !utcProgressTime(entry.created_at)))) {
+    throw new ApiError(502, "The saved directions could not be read. Refresh this agent.");
   }
   for (const [test, expectedPreset] of [
     [task?.test_result, "python-unittest"], [task?.acceptance_result, "python-acceptance"],
@@ -965,7 +1008,7 @@ export function getAgentTask(taskId: string, signal?: AbortSignal): Promise<Agen
 
 export function createAgentTask(
   objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number },
-  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[]; pythonRelease?: string },
+  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[]; pythonRelease?: string; requireReleaseApproval?: boolean },
 ): Promise<AgentTask> {
   if (options?.codingWorkspace && !projectId) {
     return Promise.reject(new ApiError(422, "Choose a Project for the coding workspace."));
@@ -976,6 +1019,9 @@ export function createAgentTask(
   }
   if (options?.pythonRelease !== undefined && !validPythonRelease(options.pythonRelease, options.codingWorkspace, permissions)) {
     return Promise.reject(new ApiError(422, "Choose a valid Python ZIP filename and allow editing, testing and file exports."));
+  }
+  if (options?.requireReleaseApproval && !options.pythonRelease) {
+    return Promise.reject(new ApiError(422, "Enable Verify Python ZIP before requiring approval."));
   }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
@@ -989,6 +1035,7 @@ export function createAgentTask(
       ...(fileIds?.length ? { file_ids: fileIds } : {}),
       ...(options?.codingWorkspace ? { coding_workspace: true } : {}),
       ...(options?.pythonRelease !== undefined ? { python_release: options.pythonRelease } : {}),
+      ...(options?.requireReleaseApproval ? { require_release_approval: true } : {}),
       ...(permissions && permissions.length < CODING_PERMISSIONS.length ? { coding_permissions: permissions } : {}) }),
   }).then(readAgentTaskFiles);
 }
@@ -1005,13 +1052,19 @@ export function answerAgentInput(taskId: string, requestId: string, expectedRevi
 
 export function actOnAgentTask(
   taskId: string,
-  action: "pause" | "resume" | "cancel" | "rerun",
+  action: AgentAction,
   expectedRevision: number,
 ): Promise<AgentTask> {
+  const payload = typeof action === "string" ? { action } : action.action === "redirect"
+    ? { action: action.action, instruction: action.instruction.trim() }
+    : { action: action.action, approval_id: action.approval_id };
+  if (payload.action === "redirect" && !checkpointText(payload.instruction, 4000)) {
+    return Promise.reject(new ApiError(422, "Enter new directions of up to 4,000 UTF-8 bytes."));
+  }
   return apiJson<AgentTask>(`/api/agents/${encodeURIComponent(taskId)}/actions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, expected_revision: expectedRevision }),
+    body: JSON.stringify({ ...payload, expected_revision: expectedRevision }),
   }).then(readAgentTaskFiles);
 }
 
@@ -1149,7 +1202,7 @@ export interface WatchNotification {
 export interface ActivityNotice {
   id: string;
   origin: "agent" | "watch";
-  kind: "completed" | "change" | "failure" | "input_required";
+  kind: "completed" | "change" | "failure" | "input_required" | "approval_required";
   title: string;
   body: string;
   created_at: string;

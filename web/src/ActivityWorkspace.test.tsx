@@ -28,6 +28,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("unified Activity", () => {
+  it.each([true, false])("opens only a matching approval without granting it (matches %s)", async (matches) => {
+    const item = notice({ kind: "approval_required" });
+    const waiting = task({
+      status: "paused", result: "", python_release: "library.zip", approval_pending: true, require_release_approval: true,
+      release_approval: {
+        id: matches ? item.id : "other-decision", filename: "library.zip", status: "pending",
+        current: true, revision: 1, requested_at: item.created_at, sha256: "a".repeat(64),
+      },
+    });
+    const open = vi.fn();
+    const mutate = vi.spyOn(api, "actOnAgentTask").mockResolvedValue(waiting);
+    vi.mocked(api.listActivity).mockResolvedValue({ items: [item], unread_count: 1 });
+    vi.mocked(api.getActivityAgentTask).mockResolvedValue(waiting);
+    vi.mocked(api.readActivity).mockResolvedValue({ ...item, read_at: item.created_at });
+    workspace({ onOpenAgent: open, compact: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ZIP needs approval.*Review ZIP/ }));
+    if (matches) {
+      await waitFor(() => expect(open).toHaveBeenCalledWith(waiting));
+      expect(api.readActivity).toHaveBeenCalledOnce();
+    } else {
+      expect(await screen.findByText(/ZIP approval is no longer pending/)).toBeVisible();
+      expect(open).not.toHaveBeenCalled();
+      expect(api.readActivity).not.toHaveBeenCalled();
+    }
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
   it("labels mixed notices and renders all saved text without HTML or Markdown execution", async () => {
     const unsafe = "<img src=x onerror=alert(1)> **Saved text**";
     vi.mocked(api.listActivity).mockResolvedValue({ items: [notice({ title: unsafe, body: unsafe }), notice({ id: "failure", kind: "failure" }), notice({ id: "change", origin: "watch", kind: "change", target: { kind: "watch", watch_id: "watch-1", run_id: "old-run" } }), notice({ id: "watch-failed", origin: "watch", kind: "failure", target: { kind: "watch", watch_id: "watch-1", run_id: "old-run" } })], unread_count: 4 });

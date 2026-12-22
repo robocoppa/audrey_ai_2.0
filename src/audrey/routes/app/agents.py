@@ -22,6 +22,7 @@ from audrey.agent_dispatch import (
 )
 from audrey.agent_executor import agent_settings, research_authority
 from audrey.agent_knowledge_drafts import DraftError, ReportKnowledgeDrafts
+from audrey.agent_python_release import verified_digest
 from audrey.app_state.agents import (
     AgentTaskAccessError,
     AgentTaskConflictError,
@@ -169,6 +170,22 @@ class AgentAcceptanceResultResponse(AgentTestResultResponse):
     preset: Literal["python-acceptance"]
 
 
+class AgentDirectionResponse(BaseModel):
+    instruction: str = Field(min_length=1, max_length=4000)
+    created_at: str
+
+
+class AgentReleaseApprovalResponse(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    status: Literal["pending", "approved", "declined", "invalidated"]
+    revision: int = Field(ge=1, strict=True)
+    filename: str = Field(min_length=1, max_length=180)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    requested_at: str
+    decided_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    current: bool
+
+
 class AgentTaskResponse(BaseModel):
     id: str
     objective: str
@@ -185,6 +202,10 @@ class AgentTaskResponse(BaseModel):
     coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
     coding_permissions: list[CodingPermission] | None = Field(default=None, exclude_if=lambda value: value is None)
     python_release: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    require_release_approval: bool = Field(default=False, exclude_if=lambda value: not value)
+    approval_pending: bool = Field(default=False, exclude_if=lambda value: not value)
+    release_approval: AgentReleaseApprovalResponse | None = Field(default=None, exclude_if=lambda value: value is None)
+    directions: list[AgentDirectionResponse] = Field(default_factory=list, exclude_if=lambda value: not value)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
@@ -197,6 +218,9 @@ class AgentTaskResponse(BaseModel):
 
 class AgentTaskSummaryResponse(AgentTaskResponse):
     summary: Literal[True] = True
+    require_release_approval: bool = Field(default=False, exclude=True)
+    release_approval: AgentReleaseApprovalResponse | None = Field(default=None, exclude=True)
+    directions: list[AgentDirectionResponse] = Field(default_factory=list, exclude=True)
     outputs: list[AgentOutputResponse] = Field(default_factory=list, exclude=True)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude=True)
     acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude=True)
@@ -236,6 +260,7 @@ class AgentCreateRequest(BaseModel):
     coding_workspace: bool = Field(default=False, strict=True)
     coding_permissions: list[CodingPermission] | None = Field(default=None, max_length=3)
     python_release: Annotated[str, StringConstraints(strict=True, strip_whitespace=False, min_length=1, max_length=180)] | None = None
+    require_release_approval: bool = Field(default=False, strict=True)
     knowledge_entry_id: str | None = Field(default=None, min_length=1, max_length=300)
     knowledge_entry_revision: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     file_ids: list[Annotated[str, Field(min_length=1, max_length=200, strict=True)]] = Field(
@@ -260,15 +285,41 @@ class AgentCreateRequest(BaseModel):
             validate_python_release(
                 self.python_release, coding_workspace=self.coding_workspace, coding_permissions=self.coding_permissions,
             )
+        elif self.require_release_approval:
+            raise ValueError("Publication approval requires a verified Python ZIP.")
         if len(set(self.file_ids)) != len(self.file_ids):
             raise ValueError("Choose each file only once.")
         return self
 
 
-class AgentActionRequest(BaseModel):
+class AgentRevisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["pause", "resume", "cancel", "rerun"]
     expected_revision: int = Field(ge=1, strict=True)
+
+
+class AgentLifecycleRequest(AgentRevisionRequest):
+    action: Literal["pause", "resume", "cancel", "rerun"]
+
+
+class AgentRedirectRequest(AgentRevisionRequest):
+    action: Literal["redirect"]
+    instruction: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=4000)]
+
+    @model_validator(mode="after")
+    def bounded_instruction(self):
+        if len(self.instruction.encode()) > 4000:
+            raise ValueError("An instruction can use up to 4,000 UTF-8 bytes.")
+        return self
+
+
+class AgentReleaseDecisionRequest(AgentRevisionRequest):
+    action: Literal["approve", "decline"]
+    approval_id: str = Field(strict=True, min_length=1, max_length=100, pattern=r"^\S+$")
+
+
+AgentActionRequest = Annotated[
+    AgentLifecycleRequest | AgentRedirectRequest | AgentReleaseDecisionRequest, Field(discriminator="action"),
+]
 
 
 class AgentInputAnswerRequest(BaseModel):
@@ -369,7 +420,8 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        knowledge_entry_id=body.knowledge_entry_id,
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
                                        knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace,
-                                       coding_permissions=body.coding_permissions, python_release=body.python_release)
+                                       coding_permissions=body.coding_permissions, python_release=body.python_release,
+                                       require_release_approval=body.require_release_approval)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:
         raise HTTPException(status_code=503, detail=str(error)) from None
@@ -467,27 +519,48 @@ async def get_agent(task_id: str, request: Request, response: Response,
 @router.get("/agents/{task_id}/workspace.zip", response_class=Response)
 async def download_agent_workspace(
     task_id: str, request: Request, expected_revision: int = Query(ge=1, le=2**63 - 1),
+    approval_id: str | None = Query(default=None, min_length=1, max_length=100, pattern=r"^\S+$"),
     principal: Principal = Depends(_agents_access),
 ) -> Response:
-    """Recover current Project sources without running the Agent or saving a My Files copy."""
+    """Recover a failed task's Project head or preview the exact ZIP awaiting an owner decision."""
     store = getattr(request.app.state, "application_store", None)
     if not hasattr(store, "coding_workspaces"):
         raise HTTPException(503, "Coding workspaces are unavailable.")
+    repository = _repository(request) if approval_id is not None else None
 
     def snapshot():
         with store._lock:
-            return store.coding_workspaces.recovery_snapshot_locked(
-                user_id=principal.user_id, task_id=task_id, expected_revision=expected_revision,
+            if repository is None:
+                return store.coding_workspaces.recovery_snapshot_locked(
+                    user_id=principal.user_id, task_id=task_id, expected_revision=expected_revision,
+                ), None
+            record = repository._load(task_id, principal.user_id)
+            decision = record.get("release_approval")
+            if (
+                record["revision"] != expected_revision or record["status"] != "paused"
+                or not decision or decision["status"] != "pending" or decision["id"] != approval_id
+                or not decision["current"] or decision["filename"] != record.get("python_release")
+                or verified_digest(record, decision["revision"]) != decision["sha256"]
+            ):
+                raise AgentTaskConflictError("This approval has changed. Refresh the agent.")
+            repository._context(record)
+            source = store.coding_workspaces.snapshot_locked(
+                user_id=principal.user_id, project_id=record["project_context"]["project_id"],
             )
+            if source["revision"] != decision["revision"]:
+                raise AgentTaskConflictError("The workspace changed. Review the new revision.")
+            return source, decision["sha256"]
 
     try:
-        saved = await asyncio.to_thread(snapshot)
+        saved, expected_digest = await asyncio.to_thread(snapshot)
         if not saved["files"]:
             raise AgentTaskAccessError("There are no saved files in the coding workspace.")
         # Match the workspace's storage validation budget, including the internal filename.
         body = CodeSnapshotRequest.from_workspace(saved["files"])
         archive = await asyncio.to_thread(render_code_snapshot, body)
-        if snapshot() != saved:
+        if expected_digest is not None and archive.sha256 != expected_digest:
+            raise AgentTaskConflictError("The ZIP differs from the tested source. Refresh the agent.")
+        if snapshot() != (saved, expected_digest):
             raise AgentTaskConflictError("The workspace changed. Download it again.")
     except AgentTaskError as error:
         raise _error(error) from None
@@ -536,15 +609,19 @@ async def agent_action(
     try:
         # Resolve ownership before checking execution grants for queued work.
         current = await repository.get(user_id=principal.user_id, task_id=task_id)
-        if body.action in {"resume", "rerun"}:
+        if body.action in {"resume", "rerun", "redirect", "approve"}:
             await research_authority(request.app, principal.user_id, private_required=current["private_required"])
         options = {}
-        if body.action == "rerun":
+        if body.action in {"rerun", "redirect", "approve"}:
             settings = agent_settings(request.app)
             options = {
                 "max_attempts": settings.max_attempts,
                 "admission_limits": settings.task_limits(coding_workspace=current.get("coding_workspace", False)),
             }
+        if isinstance(body, AgentRedirectRequest):
+            options["instruction"] = body.instruction
+        elif isinstance(body, AgentReleaseDecisionRequest):
+            options["approval_id"] = body.approval_id
         task = await repository.control(
             user_id=principal.user_id,
             task_id=task_id,

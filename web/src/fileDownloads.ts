@@ -1,4 +1,4 @@
-import { apiResponse } from "./api";
+import { apiResponse, type AgentReleaseApproval } from "./api";
 
 export function nativeFileId(path: string | undefined): string | null {
   return path ? /^\/api\/files\/([a-zA-Z0-9_-]+)\/download$/u.exec(path)?.[1] ?? null : null;
@@ -16,16 +16,18 @@ export async function downloadOwnedFile(path: string, signal?: AbortSignal): Pro
   saveBlob(await response.blob(), filename, signal);
 }
 
-export async function downloadAgentWorkspace(taskId: string, taskRevision: number, signal?: AbortSignal): Promise<void> {
+export async function downloadAgentWorkspace(taskId: string, taskRevision: number, signal?: AbortSignal, approval?: AgentReleaseApproval): Promise<void> {
   if (typeof taskId !== "string" || !/^[a-zA-Z0-9_-]+$/u.test(taskId) || !Number.isSafeInteger(taskRevision) || taskRevision < 1) {
     throw new Error("Invalid workspace download request.");
   }
-  const response = await apiResponse(`/api/agents/${taskId}/workspace.zip?expected_revision=${taskRevision}`, {
+  const scope = approval ? `&approval_id=${encodeURIComponent(approval.id)}` : "";
+  const response = await apiResponse(`/api/agents/${taskId}/workspace.zip?expected_revision=${taskRevision}${scope}`, {
     signal, cache: "no-store", redirect: "error", headers: { Accept: "application/zip" },
   });
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const filename = /^attachment;\s*filename="(workspace-r[1-9]\d*\.zip)"$/iu.exec(disposition)?.[1];
-  if (!filename || response.status !== 200 || response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/zip") {
+  if (!filename || (approval && filename !== `workspace-r${approval.revision}.zip`)
+    || response.status !== 200 || response.headers.get("Content-Type")?.split(";")[0].trim() !== "application/zip") {
     throw new Error("Invalid workspace ZIP response.");
   }
   const blob = await response.blob();

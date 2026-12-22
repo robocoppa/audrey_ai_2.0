@@ -18,6 +18,22 @@ function mockDownload() {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("AgentOutputs", () => {
+  it("scopes the inspection ZIP to the pending approval and refuses a different workspace revision", async () => {
+    const download = mockDownload();
+    const approval = { status: "pending" as const, id: "release+1", revision: 3, filename: "release.zip",
+      sha256: "b".repeat(64), requested_at: "2026-12-22T11:20:00Z", current: true };
+    const archive = (revision: number) => new Response("PK\x03\x04", { headers: {
+      "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="workspace-r${revision}.zip"`,
+    } });
+    const fetchMock = vi.fn().mockResolvedValueOnce(archive(4)).mockResolvedValueOnce(archive(3));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(downloadAgentWorkspace("agt_a", 12, undefined, approval)).rejects.toThrow("Invalid workspace");
+    expect(download.click).not.toHaveBeenCalled();
+    await downloadAgentWorkspace("agt_a", 12, undefined, approval);
+    expect(fetchMock).toHaveBeenCalledWith("/api/agents/agt_a/workspace.zip?expected_revision=12&approval_id=release%2B1",
+      expect.objectContaining({ cache: "no-store", redirect: "error" }));
+    expect(download.click.mock.instances[0]).toHaveAttribute("download", "workspace-r3.zip");
+  });
   it("refuses unsafe workspace paths, non-ZIP bodies and mismatched attachments", async () => {
     const download = mockDownload();
     const headers = { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="workspace-r4.zip"' };

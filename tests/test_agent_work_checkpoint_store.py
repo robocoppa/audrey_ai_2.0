@@ -442,7 +442,7 @@ async def test_committed_checkpoints_survive_actual_reopen_pause_question_and_un
         paused = await second.agents.get(user_id=state.owner.user_id, task_id=task["id"])
         assert paused["steps"][1]["work_checkpoints"][0]["summary"] == checkpoints[0]["summary"]
         await second.agents.control(user_id=state.owner.user_id, task_id=task["id"], expected_revision=paused["revision"], action="resume")
-        task = await second.agents.claim()
+        task = await second.agents.claim(max_attempts=1)
         assert task["steps"][1]["work_checkpoints"] == checkpoints
         waiting = await second.agents.request_input(**_lease(task), step_id="research", question="Which date range is required?")
         await second.agents.answer_input(user_id=state.owner.user_id, task_id=task["id"],

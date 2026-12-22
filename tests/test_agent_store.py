@@ -426,6 +426,17 @@ async def test_pause_waiting_time_does_not_consume_active_allowance_or_reset_usa
     assert resumed["current_step"] == "research"
 
 
+async def test_pausing_an_expired_claim_does_not_refund_the_failed_attempt(state):
+    await _create(state)
+    task = await state.store.agents.claim(lease_seconds=60, max_attempts=1)
+    state.clock.advance(61)
+    paused = await _control(state, task, "pause")
+    await _control(state, paused, "resume")
+    assert await state.store.agents.claim(max_attempts=1) is None
+    failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert failed["status"] == "failed" and "retry limit" in failed["error"]
+
+
 async def test_optimistic_revision_rejects_a_stale_control(state):
     original = await _create(state)
     task = await state.store.agents.claim()
@@ -857,10 +868,18 @@ async def test_answer_uses_current_recovery_window_and_pause_does_not_reset_it(s
     assert queued["attempts"] == 7 and queued["input_requests"][0]["answer"] == "Fern Circle"
     resumed = await state.store.agents.claim(max_attempts=2)
     assert resumed["attempts"] == 8 and resumed["attempt_base"] == 6
-    paused = await _control(state, resumed, "pause")
+    for attempt in range(9, 13):
+        paused = await _control(state, resumed, "pause")
+        await _control(state, paused, "resume")
+        resumed = await state.store.agents.claim(max_attempts=2)
+        assert resumed["attempts"] == attempt and resumed["attempt_base"] == attempt - 2
+        assert resumed["input_requests"][0]["answer"] == "Fern Circle"
+    # Pausing a queued retry cannot refund the actual failed attempt.
+    retry = await state.store.agents.fail(**_lease(resumed), error="Retry", retry=True)
+    paused = await _control(state, retry, "pause")
     await _control(state, paused, "resume")
     assert await state.store.agents.claim(max_attempts=2) is None
     failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=queued["id"])
-    assert failed["attempts"] == 8 and failed["status"] == "failed"
+    assert failed["attempts"] == 12 and failed["status"] == "failed"
     assert "Use Run again" in failed["error"]
-    assert state.store._conn.execute("SELECT attempt_base FROM app_agent_tasks").fetchone()[0] == 6
+    assert state.store._conn.execute("SELECT attempt_base FROM app_agent_tasks").fetchone()[0] == 10

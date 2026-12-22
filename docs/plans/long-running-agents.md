@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestones 1 and 2 complete · Milestone 3 awaits Tower verification**
+**December 22, 2026 · Milestones 1–3 complete · Milestone 4 awaits Tower verification**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -299,7 +299,7 @@ Each milestone ends with an observable result.
   - [x] Confirm completion on Tower. The owner reported that chat and both
     agents finished. The run requested eight astronomy chapters and three
     camping files. The individual downloads were not independently checked.
-- [ ] **3. Prove repair and delivery.** Let the agent build the game. Demonstrate
+- [x] **3. Prove repair and delivery.** Let the agent build the game. Demonstrate
   a real failed check, a repair, a successful replay and a verified download.
   - [x] Add **Verify Python ZIP** to Coding workspaces with edit, test and
     export access. Run the full suite on the packaged tree, then replay
@@ -310,12 +310,28 @@ Each milestone ends with an observable result.
   - [x] Exercise the coordinator with scripted local replies and simulated
     worker results in ordinary and Private Projects. Check the actual
     download response and reject missing, changed or stale evidence.
-  - [ ] Rebuild the worker on Tower and pass its isolated interpreter checks.
-  - [ ] Have a local agent build the game in a fresh Project. Inspect the
-    failed and passing revisions, replay trace and downloaded source.
+  - [x] Confirm both isolated test runs on Tower. Qwen 4 built Echo Loop.
+    Audrey recorded six errors on revision 1. On revision 7 all nine tests
+    passed and the two acceptance tests passed again separately, with no skips.
+    The earlier error details and first passing revision were unavailable.
+  - [x] Inspect the delivered `time-loop.zip`. All six files matched the
+    reported design. The same 11 commands reached the exit with the echo
+    and stopped at the closed door without it. The archive passed its
+    integrity check and reproduced byte for byte from its own source.
+    [Game findings and limitations](../../evals/MODEL-FACTS.md#qwen-4-coding-agent-on-tower-december-22)
 - [ ] **4. Prove user control.** Exercise pause, cancellation, a changed goal,
   a saved answer and narrowly scoped approval. Show exactly what resumed,
   what was invalidated and what needs a decision.
+  - [x] Preserve pending actions across pause and resume. Drop them on
+    cancellation or a change of direction. Keep the original prompt, saved
+    answers, progress notes, committed files and Project source.
+  - [x] Offer **Ask before publishing** for a verified Python ZIP. Show the
+    pending decision in Updates and let the owner inspect the tested archive.
+    Bind approval to its filename, workspace revision and SHA-256 digest.
+  - [x] Exercise interrupted actions, changed instructions, stale approvals,
+    decline and restart during delivery with isolated stores and simulated replies.
+  - [ ] On Tower, change direction on the same Echo Loop agent, confirm a
+    saved answer survives and approve only the revised ZIP. Check cancellation.
 - [ ] **5. Prove recurring work.** Run the discount monitor through a missed
   check, a restart and a notification with an uncertain outcome. Confirm
   coverage reporting and duplicate prevention.
@@ -347,10 +363,17 @@ commits but its reply times out, Audrey reloads the saved state on the same
 worker claim.
 
 After a pause or worker restart, Audrey finishes pending actions before
-asking the local model for another decision. Cancellation or a terminal
-failure discards pending commands. The next decision can repeat reads and
-can propose new edits. Only accepted local actions have recovery identities.
-External effects and the existing stage limits remain separate work.
+asking the local model for another decision. Owner pauses preserve the
+remaining retry allowance. Cancellation or a terminal failure discards
+pending commands. **Change direction** also retires the current plan, tests,
+unanswered question and publication approval. It records the new instruction
+on the same agent and replans from committed work. Previously created files
+remain in My Files.
+
+When the owner requests approval, Audrey pauses after checking the Python
+ZIP. Approval resumes delivery from the stored review. Declining cancels
+the run and keeps the Project source. The decision applies only to saving
+that ZIP in My Files. External actions still need separate recovery rules.
 
 The local GPU queue runs in the backend process. When both workloads are
 waiting at a handoff, `fairness.background_gpu_share` targets 20% of occupied

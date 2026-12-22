@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AgentsWorkspace } from "./AgentsWorkspace";
 import * as api from "./api";
+import * as downloads from "./fileDownloads";
 import type { AgentTask } from "./api";
 
 function task(patch: Partial<AgentTask> = {}): AgentTask {
@@ -57,6 +58,19 @@ const pythonTests: api.AgentTestResult = {
   preset: "python-unittest", revision: 7, status: "passed", current: true, tests_run: 3, failures: 0, errors: 0, skipped: 1,
   tested_at: "2026-12-19T12:34:56Z", duration_ms: 1300, exit_code: 0, output: "OK (skipped=1)", truncated: false,
 };
+const pendingApproval: api.AgentReleaseApproval = {
+  status: "pending", id: "approval-3", revision: 7, filename: "app.zip", sha256: "b".repeat(64),
+  requested_at: "2026-12-22T13:00:00Z", current: true,
+};
+
+function approvalTask(patch: Partial<AgentTask> = {}) {
+  return task({
+    revision: 20, status: "paused", coding_workspace: true, project_context: projectContext,
+    python_release: pendingApproval.filename, require_release_approval: true, approval_pending: true, release_approval: pendingApproval,
+    test_result: { ...pythonTests, skipped: 0 }, acceptance_result: { ...pythonTests, preset: "python-acceptance", skipped: 0 },
+    ...patch,
+  });
+}
 
 beforeEach(() => {
   vi.spyOn(api, "listProjects").mockResolvedValue({ items: [], next_cursor: null, limits: { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 } });
@@ -945,12 +959,21 @@ describe("AgentsWorkspace", () => {
     render(<AgentsWorkspace composerProjectRequest={{ project, serial: 1 }} />);
     const workspace = () => screen.getByRole("checkbox", { name: "Coding workspace" });
     const verify = () => screen.getByRole("checkbox", { name: "Verify Python ZIP" });
+    const ask = () => screen.getByRole("checkbox", { name: "Ask before publishing" });
     const mode = () => screen.getByRole("combobox", { name: "Workspace mode" });
     const exports = () => screen.getByRole("checkbox", { name: "Allow file exports" });
     fireEvent.click(await screen.findByRole("checkbox", { name: "Coding workspace" }));
     expect(verify()).not.toBeChecked();
     fireEvent.click(verify());
     expect(verify()).toHaveAccessibleDescription(/test_acceptance.py.*project root.*no failures or skips/);
+    expect(ask()).not.toBeChecked();
+    fireEvent.click(ask());
+    expect(ask()).toHaveAccessibleDescription(/Only the approved ZIP can be saved to My Files/);
+    fireEvent.click(verify());
+    expect(screen.queryByRole("checkbox", { name: "Ask before publishing" })).toBeNull();
+    fireEvent.click(verify());
+    expect(ask()).not.toBeChecked();
+    fireEvent.click(ask());
     expect(screen.getByRole("textbox", { name: "ZIP filename" })).toHaveValue("release.zip");
     fireEvent.click(exports());
     expect(screen.queryByRole("checkbox", { name: "Verify Python ZIP" })).toBeNull();
@@ -958,6 +981,7 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(exports());
     expect(verify()).not.toBeChecked();
     fireEvent.click(verify());
+    expect(ask()).not.toBeChecked();
     fireEvent.change(mode(), { target: { value: "Edit only" } });
     expect(screen.queryByRole("checkbox", { name: "Verify Python ZIP" })).toBeNull();
     fireEvent.change(mode(), { target: { value: "Edit and test" } });
@@ -975,14 +999,15 @@ describe("AgentsWorkspace", () => {
     expect(verify()).not.toBeChecked();
   });
 
-  it("binds verification and the filename to retry identity and shows the saved request through list refresh", async () => {
+  it("binds verification, approval and the filename to retry identity and shows the saved request through list refresh", async () => {
     const objective = "Build a small library.";
-    const saved = task({ objective, project_context: projectContext, coding_workspace: true, python_release: "demo.zip" });
+    const saved = task({ objective, project_context: projectContext, coding_workspace: true, python_release: "demo.zip", require_release_approval: true });
     vi.spyOn(api, "getProject").mockResolvedValue(project);
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     const create = vi.spyOn(api, "createAgentTask")
       .mockRejectedValueOnce(new TypeError("Default response lost."))
       .mockRejectedValueOnce(new TypeError("Custom response lost."))
+      .mockRejectedValueOnce(new TypeError("Approval response lost."))
       .mockImplementationOnce(async () => { vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); return saved; });
     render(<AgentsWorkspace composerProjectRequest={{ project, serial: 1 }} />);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Coding workspace" }));
@@ -1003,14 +1028,20 @@ describe("AgentsWorkspace", () => {
     expect(create.mock.calls[1][1]).not.toEqual(create.mock.calls[0][1]);
     expect(create.mock.calls[1][5]).toEqual({ codingWorkspace: true, pythonRelease: "demo.zip" });
     expect(filename).toHaveValue("demo.zip");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ask before publishing" }));
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Approval response lost.");
+    expect(create.mock.calls[2][1]).not.toEqual(create.mock.calls[1][1]);
+    expect(create.mock.calls[2][5]).toEqual({ codingWorkspace: true, pythonRelease: "demo.zip", requireReleaseApproval: true });
     fireEvent.click(submit);
     expect(await screen.findByText("· Verify demo.zip")).toBeVisible();
-    expect(create.mock.calls[2]).toEqual(create.mock.calls[1]);
+    expect(create.mock.calls[3]).toEqual(create.mock.calls[2]);
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task({ summary: true, coding_workspace: true, revision: 3 })] });
     vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh agents" })).toBeEnabled());
     expect(screen.getByText("· Verify demo.zip")).toBeVisible();
+    expect(screen.getByText(/Publishing the verified ZIP requires your approval/)).toBeVisible();
     agentSection("New");
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));
     expect(screen.getByRole("checkbox", { name: "Verify Python ZIP" })).not.toBeChecked();
@@ -1457,6 +1488,147 @@ describe("AgentsWorkspace", () => {
     expect(create.mock.calls[0][1]).toBe(create.mock.calls[1][1]);
   });
 
+  it("redirects the same waiting agent, keeping the prompt and ordering saved directions", async () => {
+    const saved = waitingTask({ directions: [{ instruction: "Include both regions.", created_at: project.created_at }] });
+    const instruction = "Use the latest quarter.";
+    const updated = task({ revision: 7, status: "queued", directions: [
+      ...saved.directions!, { instruction, created_at: "2026-12-22T15:00:00Z" },
+    ] });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask").mockResolvedValue(updated);
+    const answer = vi.spyOn(api, "answerAgentInput");
+    render(<AgentsWorkspace />);
+    fireEvent.click(await screen.findByText("Change direction"));
+    expect(screen.getByRole("button", { name: "Answer and continue" })).toBeVisible();
+    const input = screen.getByLabelText("New instructions");
+    const save = screen.getByRole("button", { name: "Save and resume" });
+    expect(save).toBeDisabled();
+    fireEvent.change(input, { target: { value: "é".repeat(2001) } });
+    expect(save).toBeDisabled();
+    fireEvent.submit(screen.getByRole("form", { name: "Change direction" }));
+    expect(action).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: `  ${instruction}  ` } });
+    fireEvent.click(save);
+    expect(await screen.findByText(/Direction saved/)).toBeVisible();
+    expect(action).toHaveBeenCalledExactlyOnceWith(saved.id, { action: "redirect", instruction }, saved.revision);
+    expect(answer).not.toHaveBeenCalled();
+    expect(screen.queryByText("Change direction")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Answer and continue" })).toBeNull();
+    fireEvent.click(screen.getByText("Original prompt"));
+    expect(screen.getByText(saved.objective, { selector: "p" })).toBeVisible();
+    const history = screen.getByText("Directions (2)");
+    fireEvent.click(history);
+    expect(within(history.parentElement!).getAllByRole("listitem").map((item) => item.querySelector("p")?.textContent))
+      .toEqual(["Include both regions.", instruction]);
+  });
+
+  it("preserves the direction draft after a conflict but requires an explicit retry on the new revision", async () => {
+    const paused = task({ status: "paused" });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [paused] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(paused);
+    const action = vi.spyOn(api, "actOnAgentTask").mockRejectedValueOnce(new api.ApiError(409, "Stale"))
+      .mockResolvedValueOnce(task({ revision: 5 }));
+    render(<AgentsWorkspace />);
+    fireEvent.click(await screen.findByText("Change direction"));
+    const input = screen.getByLabelText("New instructions");
+    const save = screen.getByRole("button", { name: "Save and resume" });
+    fireEvent.change(input, { target: { value: "Use the new figures" } });
+    vi.mocked(api.getAgentTask).mockResolvedValue({ ...paused, revision: 4 });
+    fireEvent.click(save);
+    const latest = await screen.findByRole("button", { name: "Use with latest revision" });
+    expect(input).toHaveValue("Use the new figures");
+    expect(save).toBeDisabled();
+    fireEvent.click(latest);
+    expect(action).toHaveBeenCalledOnce();
+    fireEvent.click(save);
+    await waitFor(() => expect(action).toHaveBeenLastCalledWith(paused.id, { action: "redirect", instruction: "Use the new figures" }, 4));
+  });
+
+  it("marks approval in list summaries before details load and hides Resume", async () => {
+    const summary = task({ status: "paused", revision: 20, approval_pending: true, summary: true });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [summary] });
+    vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
+    render(<AgentsWorkspace />);
+    expect(await screen.findByText("Loading ZIP approval…")).toBeVisible();
+    expect(screen.getAllByText("Needs approval")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve and save" })).toBeNull();
+  });
+
+  it.each(["approve", "decline"] as const)("scopes the ZIP inspection and %s decision to this exact request", async (decision) => {
+    const saved = approvalTask();
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask").mockResolvedValue(approvalTask({
+      revision: 21, status: decision === "approve" ? "queued" : "cancelled", approval_pending: undefined,
+      release_approval: { ...pendingApproval, status: decision === "approve" ? "approved" : "declined" },
+    }));
+    const download = vi.spyOn(downloads, "downloadAgentWorkspace").mockResolvedValue(undefined);
+    render(<AgentsWorkspace />);
+    const panel = within(await screen.findByRole("region", { name: "Publish tested ZIP?" }));
+    expect(panel.getByText("app.zip")).toBeVisible();
+    expect(panel.getByText(/Revision 7/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.getByText("Change direction")).toBeVisible();
+    fireEvent.click(panel.getByRole("button", { name: "Inspect ZIP" }));
+    expect(download).toHaveBeenCalledExactlyOnceWith(saved.id, saved.revision, expect.any(AbortSignal), pendingApproval);
+    const button = panel.getByRole("button", { name: decision === "approve" ? "Approve and save" : "Decline" });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(action).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    const history = await screen.findByText(decision === "approve" ? /^ZIP approved/ : /^ZIP declined/, { selector: "p" });
+    expect(history).toHaveTextContent("app.zip · Revision 7");
+    expect(action).toHaveBeenCalledExactlyOnceWith(saved.id, { action: decision, approval_id: pendingApproval.id }, saved.revision);
+    expect(screen.queryByRole("button", { name: "Approve and save" })).toBeNull();
+  });
+
+  it("blocks publication when the inspected workspace changed even without a new task revision", async () => {
+    const saved = approvalTask();
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask");
+    vi.spyOn(downloads, "downloadAgentWorkspace").mockRejectedValue(new api.ApiError(409, "Changed"));
+    render(<AgentsWorkspace />);
+    const inspect = await screen.findByRole("button", { name: "Inspect ZIP" });
+    const approve = screen.getByRole("button", { name: "Approve and save" });
+    fireEvent.click(inspect);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/out of date/);
+    expect(inspect).toBeDisabled();
+    expect(approve).toBeDisabled();
+    expect(action).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+  });
+
+  it("does not enable stale approval when reopening an agent", async () => {
+    const saved = approvalTask({ release_approval: { ...pendingApproval, current: false } });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    expect(await screen.findByRole("button", { name: "Approve and save" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Inspect ZIP" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+  });
+
+  it("refreshes on an approval conflict without approving a new release automatically", async () => {
+    const saved = approvalTask();
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask").mockRejectedValueOnce(new api.ApiError(409, "Changed"))
+      .mockResolvedValueOnce(task({ revision: 24, status: "queued" }));
+    render(<AgentsWorkspace />);
+    const approve = await screen.findByRole("button", { name: "Approve and save" });
+    vi.mocked(api.getAgentTask).mockResolvedValue(approvalTask({
+      revision: 23, release_approval: { ...pendingApproval, id: "approval-4", revision: 8 },
+    }));
+    fireEvent.click(approve);
+    expect(await screen.findByText(/This agent changed while you were acting/)).toBeVisible();
+    expect(action).toHaveBeenCalledExactlyOnceWith(saved.id, { action: "approve", approval_id: pendingApproval.id }, 20);
+    expect(screen.getByText(/Revision 8/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Approve and save" }));
+    await waitFor(() => expect(action).toHaveBeenLastCalledWith(saved.id, { action: "approve", approval_id: "approval-4" }, 23));
+  });
+
   it("shows status and actions in the title bar and uses saved revisions to control the agent", async () => {
     let current = task();
     vi.mocked(api.listAgentTasks).mockImplementation(async () => ({ items: [current] }));
@@ -1476,10 +1648,13 @@ describe("AgentsWorkspace", () => {
     expect(sidebar.queryByRole("group", { name: "Agent controls" })).not.toBeInTheDocument();
     fireEvent.click(toolbar.getByRole("button", { name: "Pause" }));
     expect(await within(title.parentElement!).findByText("Paused", { exact: true })).toBeVisible();
+    expect(toolbar.getByRole("status")).toHaveTextContent("Completed steps are saved.");
     fireEvent.click(toolbar.getByRole("button", { name: "Resume" }));
     expect(await toolbar.findByText("Queued", { exact: true })).toBeVisible();
+    expect(toolbar.getByRole("status")).toHaveTextContent("Agent resumed.");
     fireEvent.click(toolbar.getByRole("button", { name: "Cancel" }));
     expect(await toolbar.findByRole("button", { name: "Run again" })).toBeEnabled();
+    expect(toolbar.getByRole("status")).toHaveTextContent("Cancelled.");
     expect(toolbar.getByRole("button", { name: "Delete task" })).toBeVisible();
     expect(action.mock.calls).toEqual([
       ["agt_first", "pause", 2], ["agt_first", "resume", 3], ["agt_first", "cancel", 4],

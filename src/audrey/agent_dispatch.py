@@ -103,6 +103,14 @@ class AgentWorkCheckpoint:
 
 
 @dataclass(frozen=True, slots=True)
+class AgentReleaseApproval:
+    """The coordinator has checked a specific revision and needs a publication decision."""
+
+    revision: int
+    report: str
+
+
+@dataclass(frozen=True, slots=True)
 class AgentReviewRepair:
     """Continue after a saved edit or give a read-only finding one fresh pass."""
 

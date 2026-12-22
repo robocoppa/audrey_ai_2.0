@@ -492,7 +492,29 @@ unittest cases. The requested first implementation was deliberately wrong.
 The laptop WASI worker observed two failures on revision 1. Qwen changed
 the implementation, then Work and Review each ran both tests successfully
 on revision 2. This demonstrates one short repair cycle with real test
-feedback. Longer projects and independent acceptance remain unverified.
+feedback.
+
+### Qwen 4 Coding Agent on Tower, December 22
+
+The local `qwen4:latest` Agent built Echo Loop, a six-file terminal puzzle,
+in one attempt with one saved Work checkpoint. Audrey recorded six errors
+on revision 1. Revision 7 passed seven unit tests and two acceptance tests
+in 648 ms. A separate interpreter replayed the two acceptance tests in
+657 ms. Neither run skipped a test. These timings cover testing only.
+
+The downloaded archive passed integrity checks. Static inspection confirmed
+that both cases use a fresh game and the same **11 commands** (the report
+said ten). With the previous loop's stationary echo holding the plate,
+the player escaped at (1, 7). With echoes disabled the player stopped at
+(1, 3). The agent attributed all six errors to missing echoes and claimed
+a fix at revision 2. The available receipts cannot establish either claim
+or whether earlier tests changed.
+
+The replay covers the engine. The terminal renderer leaves the original
+player marker onscreen after movement. Reaching the exit on turn six also
+resets the player before marking the game won. Neither issue affects the
+recorded five-move second loop. This single successful repair and delivery
+run provides no head-to-head comparison with Qwen 3.8.
 
 ### Q4, Q8, and multi-token prediction
 

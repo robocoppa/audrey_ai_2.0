@@ -134,6 +134,7 @@
   padding: var(--space-1) var(--space-2);
   font-size: inherit;
 }
+.agents-release-options { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .agents-release-name { flex: 1 1 13rem; }
 .agents-release-name input {
   flex: 1 1 7.5rem;
@@ -417,6 +418,16 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-input-history h3, .agents-input-history h4 { margin: 0 0 var(--space-1); color: var(--muted); font-size: 0.71rem; }
 .agents-input-history h4 { margin-top: 0.55rem; }
 .agents-input-history p { margin: 0; }
+.agents-direction .agents-input-panel { margin: var(--space-2) 0 0; border-color: var(--border); background: var(--surface-overlay); }
+.agents-direction textarea[aria-invalid="true"] { border-color: var(--danger); }
+.agents-approval, .agents-approval-history { overflow-wrap: anywhere; }
+.agents-approval { display: grid; gap: var(--space-2); font-size: var(--font-size-body-sm); }
+.agents-approval :is(h3, p) { margin: 0; }
+.agents-approval summary { width: fit-content; color: var(--accent); font-size: var(--font-size-label); cursor: pointer; }
+.agents-approval code { font-size: var(--font-size-label); color: var(--text-soft); }
+.agents-approval [role="alert"] { color: var(--warning); }
+.agents-approval-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.agents-approval-actions > :first-child { margin-inline-end: auto; }
 .agents-welcome { max-width: 32rem; margin: 4rem auto; text-align: center; }
 .agents-welcome-mark { color: var(--accent); font-size: 2.5rem; }
 .agents-welcome h2 { margin: var(--space-4) 0; font-size: var(--font-size-title); }

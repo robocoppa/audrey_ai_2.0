@@ -25,6 +25,13 @@ it("lists only this Project's saved agents and offers explicit prefill without c
   expect(listing).toHaveBeenCalledWith(expect.any(AbortSignal), project.id);
 });
 
+it("marks pending approval in Project agent summaries", async () => {
+  vi.spyOn(api, "listAgentTasks").mockResolvedValue({ items: [{ ...task, summary: true, status: "paused", approval_pending: true }] });
+  render(<ProjectHome {...props()} onOpenProjectAgent={vi.fn()} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
+  expect(await screen.findByRole("button", { name: /Release comparison.*Needs approval/ })).toBeEnabled();
+});
+
 it("offers Private Project agents through the same explicit create and owned open flow", async () => {
   const privateProject = { ...project, private_required: true };
   const privateTask = { ...task, private_required: true };

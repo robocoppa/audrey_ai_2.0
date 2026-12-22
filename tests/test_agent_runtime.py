@@ -861,24 +861,29 @@ async def test_explicit_rerun_renews_only_retry_allowance_across_restart(state):
     assert usage["active_seconds"] > before["active_seconds"]
 
 
-async def test_pausing_and_resuming_cannot_reset_the_attempt_allowance(state):
+async def test_pausing_and_resuming_neither_spends_nor_resets_automatic_retries(state):
     task = await _create(state)
     calls = 0
 
     async def execute(_task, _step):
         nonlocal calls
         calls += 1
+        if calls in {1, 4}:
+            raise RuntimeError("Transient transport failure")
         await _control(state, task, "pause")
         return "Revoked result"
 
     runtime = _runtime(state, execute, max_attempts=2)
+    assert await runtime.run_once() is True
     for _ in range(2):
         assert await runtime.run_once() is True
         assert (await _get(state, task))["status"] == "paused"
         await _control(state, task, "resume")
+    assert await runtime.run_once() is True
     assert await runtime.run_once() is False
     saved = await _get(state, task)
-    assert calls == 2 and saved["attempts"] == 2 and saved["status"] == "failed"
+    assert calls == 4 and saved["attempts"] == 4 and saved["status"] == "failed"
+    assert all(step["result"] == "" for step in saved["steps"])
 
 
 async def test_dispatch_policy_stops_are_terminal_without_retrying(state):

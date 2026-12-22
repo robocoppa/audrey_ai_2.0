@@ -1,14 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ActionButton } from "./ActionButton";
-import { listAgentTasks, type AgentTask, type AgentTaskStatus, type AudreyProject } from "./api";
+import { listAgentTasks, type AgentTask, type AudreyProject } from "./api";
+import { agentStatusLabel } from "./agentStatus";
 import { SidebarItemButton } from "./SidebarItemButton";
 import "./ProjectAgents.css";
-
-const STATUS_LABELS: Record<AgentTaskStatus, string> = {
-  queued: "Queued", running: "Running", paused: "Paused", completed: "Completed",
-  failed: "Failed", cancelled: "Cancelled", waiting_for_input: "Waiting for input",
-};
 
 export function ProjectAgents({ project, visible, onNew, onOpen }: {
   project: AudreyProject;
@@ -63,7 +59,7 @@ export function ProjectAgents({ project, visible, onNew, onOpen }: {
     {loading ? <p className="project-empty" role="status">Loading Project agents…</p> : items.length ? <ul className="project-home-conversations">{items.map((task) => <li key={task.id} className="conversation-row">
       <SidebarItemButton className="project-agent-card" disabled={opening || !onOpen} onClick={() => void follow(task)}>
         <span className="sidebar-item-title">{task.title || task.objective}</span>
-        <small className="sidebar-item-meta project-agent-status">{task.private_required ? "Private · " : ""}{STATUS_LABELS[task.status]}</small>
+        <small className="sidebar-item-meta project-agent-status">{task.private_required ? "Private · " : ""}{agentStatusLabel(task)}</small>
       </SidebarItemButton>
     </li>)}</ul> : <p className="project-empty">No agents in this Project yet. Start one with its instructions and knowledge.</p>}
   </section>;

@@ -53,6 +53,33 @@ def verified_digest(record: dict, revision: int) -> str | None:
     return check["sha256"]
 
 
+def release_approval(record: dict) -> dict | None:
+    """Project one saved decision onto the current tested tree without exposing a draft report."""
+    if not record.get("require_release_approval"):
+        return None
+    review = next(step for step in record["steps"] if step["id"] == "review")
+    approval = review.get("release_approval")
+    if not approval:
+        return None
+    current = (
+        approval["status"] != "invalidated"
+        and approval["filename"] == record["python_release"]
+        and approval["sha256"] == verified_digest(record, approval["revision"])
+        and review.get("approval_direction") == len(record.get("directions", ()))
+    )
+    return {**approval, "current": current}
+
+
+def publishable_digest(record: dict, revision: int) -> str | None:
+    """Only the owner can authorize publication of this particular tested artifact."""
+    if record.get("require_release_approval"):
+        approval = release_approval(record)
+        if not (approval and approval["current"] and approval["status"] == "approved"
+                and approval["revision"] == revision):
+            return None
+    return verified_digest(record, revision)
+
+
 def repair_advice(suite: dict, acceptance: dict | None) -> str:
     """Trusted checkpoint text, with no guest messages or generated instructions."""
     is_suite = not passed(suite)

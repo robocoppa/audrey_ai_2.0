@@ -51,6 +51,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentReleaseApproval,
     AgentReviewRepair,
     AgentStepTimer,
     AgentWorkCheckpoint,
@@ -59,6 +60,7 @@ from audrey.agent_dispatch import (
     work_checkpoint_count,
 )
 from audrey.agent_python_release import (
+    publishable_digest,
     release_check,
     repair_advice,
     verification_report,
@@ -654,7 +656,7 @@ class AgentSettings(BaseModel):
     poll_seconds: float = Field(default=2.0, gt=0, le=60)
     lease_seconds: int = Field(default=60, ge=2, le=300)
     max_concurrent_users: int = Field(default=4, ge=1, le=16)
-    max_attempts: int = Field(default=6, ge=1, le=20, description="Attempts per run, excluding checkpoint handoffs.")
+    max_attempts: int = Field(default=6, ge=1, le=20, description="Attempts per run, excluding handoffs and owner pauses.")
     step_timeout_seconds: float = Field(default=600.0, gt=0, le=1800)
     title_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
     max_operations: int = Field(default=96, ge=3, le=1000)
@@ -980,6 +982,9 @@ async def _check_coding_progress(
     }
     required = ["status"]
     system = _CODING_CHECK_SYSTEM
+    if context.get("directions"):
+        inputs["directions"] = context["directions"]
+        system += " Apply the owner's directions in order. Later directions supersede conflicting requests and earlier answers."
     allowed = context.get("coding_permissions", CODING_PERMISSIONS)
     if "edit" not in allowed:
         properties["status"]["enum"].remove("edits_missing")
@@ -1181,13 +1186,22 @@ class ResearchAgentExecutor:
         file_outputs = []
         native_step = step_id in {"research", "review"}
         coding_workspace = bool(task.get("coding_workspace"))
+        with store._lock:
+            live_task = repository._lease(**lease)
+            directions = live_task.get("directions", [])
+            approval_required = live_task.get("require_release_approval", False)
+            approval = live_task.get("release_approval")
+            delivering = step_id == "review" and approval and approval["status"] == "approved"
+            if delivering:
+                reviewed = next(step for step in live_task["steps"] if step["id"] == "review")
+                if not approval["current"] or not reviewed.get("approval_report"):
+                    raise AgentDispatchStoppedError("The approved ZIP is out of date. Verify the current workspace again.")
+                approved_report = reviewed["approval_report"]
         python_release = None
         permissions = CODING_PERMISSIONS
         if coding_workspace:
-            with store._lock:
-                live_task = repository._lease(**lease)
-                permissions = tuple(live_task.get("coding_permissions", CODING_PERMISSIONS))
-                python_release = live_task.get("python_release")
+            permissions = tuple(live_task.get("coding_permissions", CODING_PERMISSIONS))
+            python_release = live_task.get("python_release")
         test_only = coding_workspace and "test" in permissions and "edit" not in permissions
         native_workspace = native_step and coding_workspace
         max_tokens = settings.tokens_for_step(step_id, coding_workspace=coding_workspace)
@@ -1217,6 +1231,15 @@ class ResearchAgentExecutor:
         }
         if python_release:
             task_context["python_release"] = python_release
+        if directions:
+            task_context["directions"] = directions
+            work_step = next(step for step in live_task["steps"] if step["id"] == "research")
+            if prior_work := work_step.get("prior_work"):
+                task_context["prior_work"] = prior_work
+            task_context["earlier_outputs"] = [
+                {key: output[key] for key in ("file_id", "filename") if key in output}
+                for output in live_task["outputs"] if not output.get("current")
+            ]
         if coding_workspace and permissions != CODING_PERMISSIONS:
             task_context["coding_permissions"] = permissions
         if step_id in {"plan", "research"}:
@@ -1329,6 +1352,14 @@ class ResearchAgentExecutor:
         if clarifications:
             task_context["clarifications"] = clarifications
             messages[1]["content"] = json.dumps(task_context, ensure_ascii=False)
+        if directions:
+            messages.insert(-1, {"role": "system", "content": (
+                "The owner changed direction on this same assignment. Apply directions in chronological order. "
+                "The latest instruction takes priority over conflicting parts of the objective and previous answers. "
+                "Keep compatible requirements, saved answers and useful completed work. Reuse existing source. "
+                "Treat prior_work, older outputs and receipts as unverified history. Recheck affected work and "
+                "never perform a superseded action. Tool permissions and required verification stay unchanged."
+            )})
         if step_id == "research":
             messages.insert(1, _work_checkpoint_message(
                 limit=work_checkpoint_limit, saved_count=saved_checkpoint_count, coding_workspace=coding_workspace,
@@ -1425,6 +1456,11 @@ class ResearchAgentExecutor:
                 "Audrey handles the ZIP automatically after Review. Do not call create_file for the ZIP "
                 "or claim it was published. Summarize the implemented behavior and any limitations."
             )})
+            if approval_required:
+                messages.insert(-1, {"role": "system", "content": (
+                    "File publication requires a separate owner decision. Save all work in the coding workspace. "
+                    "Do not use create_file or ask for approval yourself. Audrey will present the tested ZIP to the owner."
+                )})
         if project_context is not None:
             messages.insert(1, _project_message(project_context))
         if selected_files:
@@ -1479,10 +1515,11 @@ class ResearchAgentExecutor:
         async def record_generation(_count):
             await authorize()
 
-        await self._maybe_title(
-            task, step_id, client=client, policy=policy, settings=settings,
-            principal=principal, lease=lease, authorize=authorize,
-        )
+        if not delivering:
+            await self._maybe_title(
+                task, step_id, client=client, policy=policy, settings=settings,
+                principal=principal, lease=lease, authorize=authorize,
+            )
 
         async def check_tool(name):
             await authorize()
@@ -1628,7 +1665,8 @@ class ResearchAgentExecutor:
                 repository.fence_execution(**lease)
                 current = repository._lease(**lease)
                 name = requested_workspace_zip(
-                    current["objective"], [item["answer"] for item in current["input_requests"] if item["answer"]],
+                    directions[-1]["instruction"] if directions else current["objective"],
+                    [] if directions else [item["answer"] for item in current["input_requests"] if item["answer"]],
                 )
                 if name is None:
                     return None
@@ -1701,16 +1739,25 @@ class ResearchAgentExecutor:
 
         async def deliver_release(revision: int, report_text: str) -> str:
             with store._lock:
-                digest = verified_digest(repository._lease(**lease), revision)
+                digest = publishable_digest(repository._lease(**lease), revision)
             if not digest:
                 raise AgentDispatchStoppedError("The Project changed before the verified ZIP could be saved.")
             with (
                 agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
                 agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs),
             ):
-                written = await zip_tool("create_file", {
-                    "format": "zip", "filename": python_release, "workspace_revision": revision,
-                })
+                written = None
+                if delivering:
+                    # A crash can leave this exact publication queued or already
+                    # committed. Recover its receipt without reopening model work.
+                    await workflow.resume(dispatch_native)
+                    with store._lock:
+                        live = repository._lease(**lease)
+                        written = next(step for step in live["steps"] if step["id"] == "review").get("release_download")
+                if not written:
+                    written = await zip_tool("create_file", {
+                        "format": "zip", "filename": python_release, "workspace_revision": revision,
+                    })
                 await zip_tool("read_output_file", {
                     "file_id": written["file_id"], "expected_revision": digest, "limit": 1,
                 })
@@ -1774,6 +1821,8 @@ class ResearchAgentExecutor:
                 "objective": task_context["objective"], "current_stage": task_context["current_stage"],
                 "clarifications": clarifications, "proposed_question": question,
             }
+            if directions:
+                inputs["directions"] = directions
             if project_context and project_context["instructions"]:
                 inputs["project_instructions"] = project_context["instructions"]
             timeout = min(30, settings.step_timeout_seconds)
@@ -1816,6 +1865,8 @@ class ResearchAgentExecutor:
                 )
 
         with local.scope():
+            if delivering:
+                return await deliver_release(approval["revision"], approved_report)
             with (
                 generation_budget(check_generation, record_generation, progress=generation_progress if native_step else None),
                 agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
@@ -2103,6 +2154,8 @@ class ResearchAgentExecutor:
                         detail = coding_stop_detail(task_context["current_stage"], evidence)
                         raise AgentDispatchStoppedError(f"{reason} {detail} Saved changes are retained in the Project.")
                 if python_release and step_id == "review":
+                    if approval_required:
+                        return AgentReleaseApproval(evidence["revision"], result)
                     result = await deliver_release(evidence["revision"], result)
         if step_id == "research":
             urls, size = [], 0

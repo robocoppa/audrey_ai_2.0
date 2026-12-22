@@ -39,7 +39,7 @@ class WatchActivityTarget(BaseModel):
 class ActivityResponse(BaseModel):
     id: str
     origin: Literal["agent", "watch"]
-    kind: Literal["completed", "failure", "change", "input_required"]
+    kind: Literal["completed", "failure", "change", "input_required", "approval_required"]
     title: str
     body: str
     created_at: str

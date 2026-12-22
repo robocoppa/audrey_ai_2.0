@@ -6,8 +6,15 @@ import {
 import "./ActivityWorkspace.css";
 
 function label(item: ActivityNotice) {
+  if (item.kind === "approval_required") return "ZIP needs approval";
   if (item.origin === "agent") return item.kind === "input_required" ? "Agent needs input" : item.kind === "completed" ? "Agent completed" : "Agent failed";
   return item.kind === "change" ? "Relevant change" : "Watch failed";
+}
+
+function openLabel(item: ActivityNotice) {
+  if (item.kind === "approval_required") return "Review ZIP →";
+  if (item.kind === "input_required") return "Open agent question →";
+  return item.origin === "agent" ? "Open agent result →" : "Open saved check →";
 }
 
 export function ActivityWorkspace({ visible, timezone, onUnreadChange, onOpenAgent, onOpenWatch, isAgentResultCurrent, compact = false }: {
@@ -77,8 +84,10 @@ export function ActivityWorkspace({ visible, timezone, onUnreadChange, onOpenAge
       if (item.origin === "agent" && item.target.kind === "agent") {
         const task = await getActivityAgentTask(item.id, controller.signal);
         if (!isCurrent()) return;
-        const expectedStatus = item.kind === "input_required" ? "waiting_for_input" : item.kind === "completed" ? "completed" : "failed";
-        if (task.id !== item.target.task_id || task.revision !== item.target.revision || task.status !== expectedStatus) {
+        const expectedStatus = item.kind === "approval_required" ? "paused"
+          : item.kind === "input_required" ? "waiting_for_input" : item.kind === "completed" ? "completed" : "failed";
+        if (task.id !== item.target.task_id || task.revision !== item.target.revision || task.status !== expectedStatus
+          || (item.kind === "approval_required" && (!task.approval_pending || task.release_approval?.id !== item.id))) {
           throw new ApiError(409, "Agent has been run again; refresh Activity.");
         }
         if (isAgentResultCurrent && !isAgentResultCurrent(task)) throw new ApiError(409, "Agent has been run again; refresh Activity.");
@@ -108,7 +117,10 @@ export function ActivityWorkspace({ visible, timezone, onUnreadChange, onOpenAge
       if (!isCurrent()) return;
       if (reason instanceof ApiError && (reason.status === 404 || reason.status === 409)) {
         const refreshLabel = compact ? "updates" : "Activity";
-        setError(item.origin === "agent" ? item.kind === "input_required" ? `This agent question is no longer current. It may have been answered or cancelled; refresh ${refreshLabel}.` : `This agent result is no longer current. It may have been run again or deleted; refresh ${refreshLabel}.` : `This watch or saved check is no longer available. Refresh ${refreshLabel}.`);
+        if (item.kind === "approval_required") setError(`This ZIP approval is no longer pending. Refresh ${refreshLabel}.`);
+        else if (item.kind === "input_required") setError(`This agent question is no longer current. It may have been answered or cancelled; refresh ${refreshLabel}.`);
+        else if (item.origin === "agent") setError(`This agent result is no longer current. It may have been run again or deleted; refresh ${refreshLabel}.`);
+        else setError(`This watch or saved check is no longer available. Refresh ${refreshLabel}.`);
       } else setError(reason instanceof Error ? reason.message : "Could not open this saved activity.");
     } finally { if (targetRequest.current === controller) { targetRequest.current = null; setOpening(null); } }
   }
@@ -127,7 +139,7 @@ export function ActivityWorkspace({ visible, timezone, onUnreadChange, onOpenAge
       const key = `${item.origin}:${item.id}`;
       const date = new Date(item.created_at);
       return <li key={key}><button type="button" className="activity-notice" data-unread={!item.read_at} disabled={opening === key} onClick={() => void open(item)}>
-        <span>{item.read_at ? "Read" : "Unread"} · {label(item)}</span><strong>{item.title}</strong>{!compact ? <p>{item.body}</p> : null}<time dateTime={item.created_at}>{Number.isNaN(date.getTime()) ? "Time unavailable" : formatter.format(date)}</time><span>{opening === key ? "Opening saved work…" : item.kind === "input_required" ? "Open agent question →" : item.origin === "agent" ? "Open agent result →" : "Open saved check →"}</span>
+        <span>{item.read_at ? "Read" : "Unread"} · {label(item)}</span><strong>{item.title}</strong>{!compact ? <p>{item.body}</p> : null}<time dateTime={item.created_at}>{Number.isNaN(date.getTime()) ? "Time unavailable" : formatter.format(date)}</time><span>{opening === key ? "Opening saved work…" : openLabel(item)}</span>
       </button></li>;
     })}</ul>}
   </section>;

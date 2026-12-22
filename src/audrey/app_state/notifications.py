@@ -30,7 +30,7 @@ WITH valid_notices AS (
          n.task_id AS target_id,NULL AS run_id,n.task_revision AS task_revision
   FROM app_agent_notices n JOIN app_agent_tasks t
     ON t.task_id=n.task_id AND t.user_id=n.user_id AND t.revision=n.task_revision
-  WHERE n.user_id=? AND ((n.kind='completed' AND t.status='completed')
+  WHERE n.user_id=:user_id AND ((n.kind='completed' AND t.status='completed')
                      OR (n.kind='failure' AND t.status='failed'))
   UNION ALL
   SELECT n.notice_id,'watch' AS origin,n.kind,n.title,n.body,n.created_at,n.read_at,
@@ -39,23 +39,32 @@ WITH valid_notices AS (
   JOIN app_watches w ON w.watch_id=n.watch_id AND w.user_id=n.user_id
   JOIN app_watch_runs r ON r.run_id=n.run_id AND r.watch_id=n.watch_id
                        AND r.user_id=n.user_id
-  WHERE n.user_id=?
+  WHERE n.user_id=:user_id
   UNION ALL
   SELECT q.request_id,'agent' AS origin,'input_required' AS kind,q.notice_title AS title,
          'The agent needs your answer before it can continue.' AS body,q.created_at,q.read_at,
          q.task_id AS target_id,NULL AS run_id,q.task_revision AS task_revision
   FROM app_agent_input_requests q JOIN app_agent_tasks t
     ON t.task_id=q.task_id AND t.user_id=q.user_id AND t.revision=q.task_revision
-  WHERE q.user_id=? AND q.answer IS NULL AND q.dismissed_at IS NULL AND t.status='paused'
+  WHERE q.user_id=:user_id AND q.answer IS NULL AND q.dismissed_at IS NULL AND t.status='paused'
+  UNION ALL
+  SELECT json_extract(t.steps_json,'$[2].release_approval.id'),'agent','approval_required',
+         json_extract(t.steps_json,'$[2].approval_notice.title'),
+         'A verified ZIP is waiting for your approval before it is saved to My Files.',
+         json_extract(t.steps_json,'$[2].release_approval.requested_at'),
+         json_extract(t.steps_json,'$[2].approval_notice.read_at'),t.task_id,NULL,t.revision
+  FROM app_agent_tasks t
+  WHERE t.user_id=:user_id AND t.status='paused' AND t.coding_workspace=1
+    AND json_extract(t.steps_json,'$[2].release_approval.status')='pending'
 )
 """
 _GET_SQL = "\n".join((_VALID_NOTICES,
-    "SELECT * FROM valid_notices WHERE origin=? AND notice_id=?"))
+    "SELECT * FROM valid_notices WHERE origin=:origin AND notice_id=:notice_id"))
 _FEED_SQL = "\n".join((_VALID_NOTICES, """
 SELECT n.*,(SELECT COUNT(*) FROM valid_notices WHERE read_at IS NULL) AS unread_count
 FROM (SELECT 1) LEFT JOIN (
   SELECT * FROM valid_notices
-  ORDER BY (read_at IS NOT NULL),created_at DESC,notice_id DESC,origin DESC LIMIT ?
+  ORDER BY (read_at IS NOT NULL),created_at DESC,notice_id DESC,origin DESC LIMIT :limit
 ) n ON 1=1
 ORDER BY (n.read_at IS NOT NULL),n.created_at DESC,n.notice_id DESC,n.origin DESC
 """))
@@ -66,6 +75,16 @@ _ACKNOWLEDGE_SQL = {
     "watch": "UPDATE app_watch_notices SET read_at=COALESCE(read_at,?) WHERE notice_id=? AND user_id=?",
     "input_required": "UPDATE app_agent_input_requests SET read_at=COALESCE(read_at,?) WHERE request_id=? AND user_id=?",
 }
+# Reading an update never makes a decision or changes the revision displayed
+# on the approval form. The pending request owns this acknowledgement.
+_ACKNOWLEDGE_APPROVAL_SQL = """
+UPDATE app_agent_tasks
+SET steps_json=json_set(steps_json,'$[2].approval_notice.read_at',?)
+WHERE task_id=? AND user_id=? AND revision=? AND status='paused' AND coding_workspace=1
+  AND json_extract(steps_json,'$[2].release_approval.status')='pending'
+  AND json_extract(steps_json,'$[2].release_approval.id')=?
+  AND json_extract(steps_json,'$[2].approval_notice.read_at') IS NULL
+"""
 
 
 class NotificationError(ValueError):
@@ -149,7 +168,7 @@ class NotificationsRepository:
     def _get(self, user_id: str, origin: str, notice_id: str) -> dict:
         row = self._conn.execute(
             _GET_SQL,
-            (user_id, user_id, user_id, origin, notice_id),
+            {"user_id": user_id, "origin": origin, "notice_id": notice_id},
         ).fetchone()
         if row is None:
             raise NotificationAccessError("Activity is unavailable.")
@@ -164,7 +183,7 @@ class NotificationsRepository:
                 self._owner(user_id)
                 rows = self._conn.execute(
                     _FEED_SQL,
-                    (user_id, user_id, user_id, limit),
+                    {"user_id": user_id, "limit": limit},
                 ).fetchall()
                 return {
                     "items": [self._public(row) for row in rows if row["notice_id"] is not None],
@@ -179,7 +198,7 @@ class NotificationsRepository:
                 self._owner(user_id)
                 return int(self._conn.execute(
                     _COUNT_SQL,
-                    (user_id, user_id, user_id),
+                    {"user_id": user_id},
                 ).fetchone()[0])
 
         return await asyncio.to_thread(work)
@@ -202,10 +221,17 @@ class NotificationsRepository:
         def work() -> dict:
             self._owner(user_id)
             notice = self._get(user_id, origin, notice_id)
-            self._conn.execute(
-                _ACKNOWLEDGE_SQL["input_required" if notice["kind"] == "input_required" else origin],
-                (self._clock().astimezone(dt.UTC).isoformat(), notice_id, user_id),
-            )
+            now = self._clock().astimezone(dt.UTC).isoformat()
+            if notice["kind"] == "approval_required":
+                target = notice["target"]
+                self._conn.execute(
+                    _ACKNOWLEDGE_APPROVAL_SQL, (now, target["task_id"], user_id, target["revision"], notice_id),
+                )
+            else:
+                self._conn.execute(
+                    _ACKNOWLEDGE_SQL["input_required" if notice["kind"] == "input_required" else origin],
+                    (now, notice_id, user_id),
+                )
             return self._get(user_id, origin, notice_id)
 
         return await asyncio.to_thread(self._transaction, work)

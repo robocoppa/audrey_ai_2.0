@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from audrey.agent_code_snapshots import CodeSnapshotRequest, render_code_snapshot
 from audrey.agent_dispatch import AgentDispatchStoppedError
-from audrey.agent_python_release import verified_digest
+from audrey.agent_python_release import publishable_digest
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import AgentOutputLimitError, AgentTaskError, _stamp
 from audrey.app_state.projects import PROJECT_MAX_FILES
@@ -247,6 +247,10 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
 
     record = guard()
     private_required = bool(record["private_required"])
+    if record.get("require_release_approval") and (
+        not isinstance(arguments, dict) or arguments.get("format") != "zip"
+    ):
+        return {"error": "release_pending", "detail": "Only the requested ZIP may be saved after owner approval."}
     workspace_revision = None
     archive_digest = None
     try:
@@ -261,7 +265,7 @@ async def create_agent_file(app, principal, task, arguments, *, scope_guard=None
                 with store._lock:
                     files = _workspace_files_locked(store, _authority(app, principal, task, scope_guard), workspace_revision)
                 if filename := record.get("python_release"):
-                    archive_digest = verified_digest(record, workspace_revision)
+                    archive_digest = publishable_digest(record, workspace_revision)
                     if task["current_step"] != "review" or arguments["filename"] != filename or not archive_digest:
                         raise GeneratedFileError(
                             "release_pending",

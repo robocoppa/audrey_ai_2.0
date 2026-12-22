@@ -186,6 +186,7 @@ describe("Project agent requests", () => {
     vi.stubGlobal("fetch", fetchMock);
     const send = (options: Parameters<typeof createAgentTask>[5]) => createAgentTask("Ship", "id", "project", undefined, undefined, options);
     await expect(send({ pythonRelease: "demo.zip" })).rejects.toThrow("Python ZIP");
+    await expect(send({ codingWorkspace: true, requireReleaseApproval: true })).rejects.toThrow("approval");
     await expect(send({ codingWorkspace: true, codingPermissions: ["test", "export"], pythonRelease: "demo.zip" })).rejects.toThrow("Python ZIP");
     for (const pythonRelease of ["", "tests.py", ".zip", "CON.zip", "../demo.zip", "file?.zip", "a".repeat(177) + ".zip"]) {
       await expect(send({ codingWorkspace: true, pythonRelease })).rejects.toThrow("Python ZIP");
@@ -195,9 +196,59 @@ describe("Project agent requests", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       objective: "Ship", request_id: "id", project_id: "project", ...saved,
     });
+    await send({ codingWorkspace: true, pythonRelease: saved.python_release, requireReleaseApproval: true });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      objective: "Ship", request_id: "id", project_id: "project", ...saved, require_release_approval: true,
+    });
     for (const invalid of [{ python_release: "demo.zip" }, { ...saved, python_release: null }, { ...saved, coding_permissions: [] }]) {
       fetchMock.mockResolvedValueOnce(jsonResponse(invalid));
       await expect(getAgentTask("owned")).rejects.toThrow("Python ZIP");
+    }
+  });
+
+  it("binds new directions and publication decisions to the saved task revision", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    for (const instruction of [" ", "é".repeat(2001)]) {
+      await expect(actOnAgentTask("a", { action: "redirect", instruction }, 5)).rejects.toThrow("4,000");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await actOnAgentTask("a", { action: "redirect", instruction: "  Use fewer examples.  " }, 5);
+    await actOnAgentTask("a", { action: "approve", approval_id: "a1" }, 9);
+    await actOnAgentTask("a", { action: "decline", approval_id: "a2" }, 11);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { action: "redirect", instruction: "Use fewer examples.", expected_revision: 5 },
+      { action: "approve", approval_id: "a1", expected_revision: 9 },
+      { action: "decline", approval_id: "a2", expected_revision: 11 },
+    ]);
+  });
+
+  it("validates saved directions and ZIP approvals separately from the list's pending flag", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const summary = { status: "paused", summary: true, coding_workspace: true, approval_pending: true };
+    const created_at = "2026-12-22T11:20:00Z";
+    const approval = { status: "pending", id: "release-1", revision: 3, filename: "release.zip",
+      sha256: "a".repeat(64), requested_at: created_at, current: true };
+    const detail = { ...summary, summary: false, directions: [{ instruction: "Make a ZIP.", created_at }],
+      require_release_approval: true, python_release: "release.zip", release_approval: approval };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [summary] }));
+    expect((await listAgentTasks()).items).toEqual([summary]);
+    fetchMock.mockResolvedValueOnce(jsonResponse(detail));
+    expect(await getAgentTask("a")).toEqual(detail);
+    for (const invalid of [
+      { status: "completed" }, { approval_pending: undefined }, { require_release_approval: undefined },
+      { release_approval: undefined }, { release_approval: { ...approval, filename: "other.zip" } },
+      { release_approval: { ...approval, revision: -1 } }, { release_approval: { ...approval, sha256: "123" } },
+      { release_approval: { ...approval, current: "false" } }, { release_approval: { ...approval, status: "approved" } },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...detail, ...invalid }));
+      await expect(getAgentTask("a")).rejects.toThrow("ZIP approval");
+    }
+    for (const directions of [null, ["new"], [{ instruction: "  ", created_at }], [{ instruction: "x", created_at: "now" }],
+      [{ instruction: "é".repeat(2001), created_at }]]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...detail, directions }));
+      await expect(getAgentTask("a")).rejects.toThrow("directions");
     }
   });
 

@@ -21,6 +21,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentReleaseApproval,
     AgentReviewRepair,
     AgentStepTimer,
     AgentWorkCheckpoint,
@@ -30,7 +31,9 @@ from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, Agent
 
 logger = logging.getLogger(__name__)
 
-AgentExecutor = Callable[[dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint | AgentReviewRepair]]
+AgentExecutor = Callable[
+    [dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint | AgentReviewRepair | AgentReleaseApproval],
+]
 _STEP_IDS = ("plan", "research", "review")
 
 
@@ -273,6 +276,11 @@ class AgentRuntime:
                 raise _RejectedStepError(
                     f"A request timed out during {label}. Use Run again to continue from saved work."
                 ) from None
+            if isinstance(result, AgentReleaseApproval):
+                if step_id != "review" or not task.get("require_release_approval"):
+                    raise _RejectedStepError("This agent cannot request publication approval.")
+                await self.repository.request_release_approval(**lease, revision=result.revision, report=result.report)
+                return None
             if isinstance(result, AgentReviewRepair):
                 if step_id != "review" or not task.get("coding_workspace"):
                     raise _RejectedStepError("Coding Review could not finish the requested changes.")

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, isAgentOutput, type AgentOutput, type AgentTask } from "./api";
+import { ActionButton } from "./ActionButton";
+import { ApiError, isAgentOutput, type AgentOutput, type AgentReleaseApproval, type AgentTask } from "./api";
 import { downloadAgentWorkspace, downloadOwnedFile } from "./fileDownloads";
 
 export function AgentOutputs({ outputs }: { outputs?: AgentOutput[] }) {
@@ -57,6 +58,48 @@ function useAgentDownload(fetchFile: (signal: AbortSignal) => Promise<void>, err
     }
   }
   return { download, downloading, error };
+}
+
+export function AgentReleaseDecision({ task, approval, busy, blocked, onDecide, onRefresh }: {
+  task: AgentTask;
+  approval: AgentReleaseApproval;
+  busy: boolean;
+  blocked: boolean;
+  onDecide: (action: "approve" | "decline", id: string) => void;
+  onRefresh: () => void;
+}) {
+  const [changed, setChanged] = useState(false);
+  const { download, downloading, error } = useAgentDownload(
+    (signal) => downloadAgentWorkspace(task.id, task.revision, signal, approval),
+    (status) => {
+      if (status === 404 || status === 409) {
+        setChanged(true);
+        onRefresh();
+        return "The requested ZIP is no longer available for inspection.";
+      }
+      return "Could not download the tested ZIP. Try again.";
+    },
+  );
+  const file = <><strong>{approval.filename}</strong> · Revision {approval.revision}</>;
+  if (approval.status !== "pending") {
+    const status = { approved: "ZIP approved", declined: "ZIP declined", invalidated: "Approval invalidated" }[approval.status];
+    return <p className="agents-input-help agents-approval-history">{status} · {file}</p>;
+  }
+  const stale = changed || !approval.current || blocked;
+  const disabled = busy || downloading || task.summary || !task.approval_pending;
+  return <section className="agents-input-panel agents-approval" aria-labelledby="agent-approval-title">
+    <h3 id="agent-approval-title">Publish tested ZIP?</h3>
+    <p className="agents-input-question">{file}</p>
+    <p className="agents-input-help">Approval saves only this tested ZIP to My Files. Declining stops the agent and keeps the source in this Project.</p>
+    <details><summary>ZIP fingerprint</summary><code>SHA-256 {approval.sha256}</code></details>
+    {stale ? <p role="alert">This approval is out of date. Change direction to replan and test the latest source.</p>
+      : error ? <p role="alert">{error}</p> : null}
+    <div className="agents-approval-actions">
+      <ActionButton disabled={disabled || stale} onClick={() => void download()}>{downloading ? "Downloading…" : "Inspect ZIP"}</ActionButton>
+      <ActionButton variant="danger" disabled={disabled} onClick={() => onDecide("decline", approval.id)}>Decline</ActionButton>
+      <ActionButton variant="primary" disabled={disabled || stale} onClick={() => onDecide("approve", approval.id)}>Approve and save</ActionButton>
+    </div>
+  </section>;
 }
 
 export function AgentWorkspaceDownload({ task }: { task: AgentTask }) {

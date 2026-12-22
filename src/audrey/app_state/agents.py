@@ -29,9 +29,15 @@ from audrey.agent_dispatch import (
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
     WORK_CHECKPOINT_SUMMARY_BYTES,
+    checkpoint_text,
     work_checkpoint_count,
 )
-from audrey.agent_python_release import passed, verified_digest
+from audrey.agent_python_release import (
+    passed,
+    publishable_digest,
+    release_approval,
+    verified_digest,
+)
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
@@ -344,6 +350,9 @@ class AgentsRepository:
         record["private_required"] = bool(record["private_required"])
         record["coding_workspace"] = bool(record.get("coding_workspace", False))
         record["steps"] = json.loads(record.pop("steps_json"))
+        plan = next(step for step in record["steps"] if step["id"] == "plan")
+        if directions := plan.get("directions"):
+            record["directions"] = directions
         # Stage identities/checkpoints survive presentation-label changes.
         labels = dict(_STEP_LABELS)
         for step in record["steps"]:
@@ -360,6 +369,8 @@ class AgentsRepository:
                 record["coding_permissions"] = work["coding_permissions"]
             if "python_release" in work:
                 record["python_release"] = work["python_release"]
+                if work.get("require_release_approval"):
+                    record["require_release_approval"] = True
             if receipt := work.get("test_result"):
                 record["test_result"] = {
                     **receipt, "current": self._test_current(record["user_id"], record["project_context"], receipt),
@@ -370,6 +381,8 @@ class AgentsRepository:
                     record["acceptance_result"] = {
                         **acceptance, "tested_at": receipt["tested_at"], "current": record["test_result"]["current"],
                     }
+            if approval := release_approval(record):
+                record["release_approval"] = approval
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
         record["file_inputs"] = self._file_inputs_public(record["task_id"], record["user_id"])
         return record
@@ -427,6 +440,7 @@ class AgentsRepository:
 
     @staticmethod
     def _public(record: dict) -> dict:
+        approval = release_approval(record)
         return {
             "id": record["task_id"],
             **{key: record[key] for key in _PUBLIC_FIELDS},
@@ -436,7 +450,9 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
-                                      "python_release", "release_check", "release_download",
+                                      "python_release", "release_check", "release_download", "directions",
+                                      "require_release_approval", "release_approval", "approval_report", "approval_direction",
+                                      "delivery_ready", "prior_work", "approval_notice",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
                                       "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
@@ -448,6 +464,10 @@ class AgentsRepository:
             **({"coding_workspace": True} if record["coding_workspace"] else {}),
             **({"coding_permissions": list(record["coding_permissions"])} if "coding_permissions" in record else {}),
             **({"python_release": record["python_release"]} if "python_release" in record else {}),
+            **({"directions": record["directions"]} if record.get("directions") else {}),
+            **({"require_release_approval": True} if record.get("require_release_approval") else {}),
+            **({"release_approval": approval} if approval else {}),
+            **({"approval_pending": True} if approval and approval["status"] == "pending" else {}),
             **({"test_result": dict(record["test_result"])} if record.get("test_result") else {}),
             **({"acceptance_result": dict(record["acceptance_result"])} if record.get("acceptance_result") else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
@@ -512,12 +532,22 @@ class AgentsRepository:
     def _clear_lease(self, record: dict) -> None:
         if record["status"] in {"failed", "cancelled", "completed"}:
             self.actions.discard_pending_locked(record["task_id"])
+            if record.get("require_release_approval") and record["status"] != "completed":
+                self._invalidate_release(record)
         self._interrupt_events(record)
         record.update(lease_token="", lease_expires_at=None, accounted_at=None)
         for step in record["steps"]:
             step.pop("yield_order", None)
             if step["status"] == "running":
                 step["status"] = "pending"
+
+    @staticmethod
+    def _invalidate_release(record: dict) -> None:
+        review = _review_step(record["steps"])
+        review.pop("approval_report", None)
+        review.pop("delivery_ready", None)
+        if (approval := review.get("release_approval")) and approval["status"] in {"pending", "approved"}:
+            approval["status"] = "invalidated"
 
     def _lease(self, task_id: str, lease_token: str, fence: int) -> dict:
         record = self._load(task_id)
@@ -744,6 +774,11 @@ class AgentsRepository:
             self._budget(record)
             if self._internal(record)["current_step"] != stage:
                 raise AgentTaskConflictError("The file publication stage changed.")
+            if record.get("require_release_approval"):
+                approval = record.get("release_approval")
+                if not (stage == "review" and approval and approval["filename"] == filename
+                        and publishable_digest(record, approval["revision"])):
+                    raise AgentTaskConflictError("Only the approved Python ZIP can be published.")
             row = self._conn.execute("SELECT * FROM app_agent_outputs WHERE file_id=?", (file_id,)).fetchone()
             if row is not None:
                 if (row["task_id"], row["user_id"], row["filename"], row["identity_sha256"]) != (
@@ -913,6 +948,11 @@ class AgentsRepository:
         ).fetchone()
         if row is None:
             raise AgentTaskConflictError("The published output is unavailable.")
+        if record.get("require_release_approval") and (
+            not workspace_revision or row["filename"] != record.get("python_release")
+            or not archive_sha256 or archive_sha256 != publishable_digest(record, workspace_revision)
+        ):
+            raise AgentTaskConflictError("The file is outside this approval.")
         step = next(item for item in record["steps"] if item["id"] == stage)
         if "output_ids" not in step:
             # A pre-upgrade unfinished step may already have unclassified files.
@@ -932,7 +972,7 @@ class AgentsRepository:
             review = _review_step(record["steps"])
             if filename := record.get("python_release"):
                 if (stage != "review" or filename != row["filename"] or not archive_sha256
-                        or verified_digest(record, workspace_revision) != archive_sha256):
+                        or publishable_digest(record, workspace_revision) != archive_sha256):
                     raise AgentTaskConflictError("The ZIP does not match the verified Python release.")
                 review["release_download"] = {"file_id": file_id, "sha256": archive_sha256}
             review.setdefault("zip_revisions", {})[file_id] = workspace_revision
@@ -959,7 +999,7 @@ class AgentsRepository:
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
         file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
         coding_permissions: list[CodingPermission] | None = None,
-        python_release: str | None = None,
+        python_release: str | None = None, require_release_approval: bool = False,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -977,6 +1017,8 @@ class AgentsRepository:
         # Older clients and saved tasks used the full set. An empty list
         # explicitly grants inspection only and must survive a rerun.
         permissions = [item for item in CODING_PERMISSIONS if coding_permissions is None or item in coding_permissions]
+        if type(require_release_approval) is not bool or (require_release_approval and python_release is None):
+            raise AgentTaskError("Publication approval requires a verified Python ZIP.")
         if python_release is not None:
             validate_python_release(python_release, coding_workspace=coding_workspace, coding_permissions=permissions)
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
@@ -1015,6 +1057,7 @@ class AgentsRepository:
                 record = self._record(existing)
                 if (record["coding_workspace"] != coding_workspace
                         or record.get("python_release") != python_release
+                        or record.get("require_release_approval", False) != require_release_approval
                         or list(record.get("coding_permissions", CODING_PERMISSIONS)) != permissions):
                     raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
@@ -1052,6 +1095,8 @@ class AgentsRepository:
                     work_step["coding_permissions"] = permissions
                 if python_release is not None:
                     work_step["python_release"] = python_release
+                    if require_release_approval:
+                        work_step["require_release_approval"] = True
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"
                        "updated_at,private_required")
             values = "?,?,?,?,'queued',?,?,?,?,?"
@@ -1108,6 +1153,7 @@ class AgentsRepository:
                         "json_extract(steps_json,'$[0].status') AS plan_status,"
                         "json_extract(steps_json,'$[1].status') AS research_status,"
                         "json_extract(steps_json,'$[2].status') AS review_status,"
+                        "json_extract(steps_json,'$[2].release_approval.status') AS approval_status,"
                         "EXISTS(SELECT 1 FROM app_agent_input_requests q WHERE q.task_id=app_agent_tasks.task_id "
                         "AND q.answer IS NULL AND q.dismissed_at IS NULL) AS has_pending_input "
                         "FROM app_agent_tasks WHERE user_id=? AND (? IS NULL OR EXISTS "
@@ -1131,6 +1177,7 @@ class AgentsRepository:
             "title": row["title"] or fallback_conversation_title(row["objective"]),
             "status": "waiting_for_input" if row["status"] == "paused" and row["has_pending_input"] else row["status"],
             "summary": True,
+            **({"approval_pending": True} if row["approval_status"] == "pending" else {}),
             "input_requests": [],
             "project_context": self._project_contexts.public(task_id=row["task_id"], user_id=user_id),
             **({"coding_workspace": True} if row["coding_workspace"] else {}),
@@ -1172,6 +1219,7 @@ class AgentsRepository:
                             "json_extract(steps_json,'$[0].status') AS plan_status,"
                             "json_extract(steps_json,'$[1].status') AS research_status,"
                             "json_extract(steps_json,'$[2].status') AS review_status,"
+                            "json_extract(steps_json,'$[2].release_approval.status') AS approval_status,"
                             "EXISTS(SELECT 1 FROM app_agent_input_requests q WHERE q.task_id=t.task_id "
                             "AND q.answer IS NULL AND q.dismissed_at IS NULL) AS has_pending_input "
                             "FROM app_agent_tasks t WHERE user_id=? AND task_id=?",
@@ -1301,6 +1349,10 @@ class AgentsRepository:
                 record = self._load(row["task_id"])
                 work_step = next(step for step in record["steps"] if step["id"] == "research")
                 continuing = record["status"] == "queued" and work_step.pop("yield_order", None) is not None
+                # An owner decision continues the reviewed delivery without
+                # spending another attempt or reopening the model's work.
+                if record["status"] == "queued" and _review_step(record["steps"]).pop("delivery_ready", False):
+                    continuing = True
                 self._account(record)
                 try:
                     self._context(record)
@@ -1453,7 +1505,7 @@ class AgentsRepository:
             revision = item.get("workspace_revision")
             if (revision and item["current"] is True and item["filename"] == filename
                     and item["file_id"] == download.get("file_id") and download.get("sha256")
-                    and verified_digest(record, revision) == download["sha256"]):
+                    and publishable_digest(record, revision) == download["sha256"]):
                 return
         raise AgentTaskLimitError("The current revision needs a verified Python ZIP. Saved edits are retained.")
 
@@ -1485,6 +1537,8 @@ class AgentsRepository:
             ).fetchone() is None:
                 raise AgentTaskConflictError("Reserve the agent operation before committing its result.")
             step.update(status="completed", result=saved_result)
+            if step_id == "review":
+                step.pop("approval_report", None)
             next_step = next((item for item in record["steps"] if item["status"] != "completed"), None)
             if next_step is not None:
                 next_step["status"] = "running"
@@ -1642,6 +1696,52 @@ class AgentsRepository:
             return record["title"]
         return await asyncio.to_thread(self._transaction, work)
 
+    async def request_release_approval(
+        self, *, task_id: str, lease_token: str, fence: int, revision: int, report: str,
+    ) -> dict:
+        """Park a reviewed archive without holding a lease or publishing a file."""
+        _integer(revision, 1, 2**63 - 1)
+        report = _text(report, name="review report", maximum=64000)
+
+        def work() -> dict:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            self.actions.require_drained_locked(task_id)
+            review = _review_step(record["steps"])
+            digest = verified_digest(record, revision)
+            if (not record.get("require_release_approval") or not digest
+                    or self._internal(record)["current_step"] != "review" or review["status"] != "running"
+                    or review.get("release_approval", {}).get("status") in {"pending", "approved"}):
+                raise AgentTaskConflictError("The current ZIP is not ready for approval.")
+            now = _stamp(self._clock())
+            reserved = self._conn.execute(
+                "UPDATE app_agent_operations SET status='committed',committed_at=? "
+                "WHERE task_id=? AND fence=? AND step_id='review' AND status='reserved'",
+                (now, task_id, fence),
+            )
+            if not reserved.rowcount:
+                raise AgentTaskConflictError("The review has no active operation.")
+            review["release_approval"] = {
+                "id": str(uuid.uuid4()), "filename": record["python_release"], "revision": revision,
+                "sha256": digest, "requested_at": now, "status": "pending",
+            }
+            review["approval_report"] = report
+            review["approval_notice"] = {"title": _agent_notice_title(record), "read_at": None}
+            review["approval_direction"] = len(record.get("directions", ()))
+            self._conn.execute(
+                "UPDATE app_agent_events SET state='completed',finished_at=? "
+                "WHERE task_id=? AND fence=? AND stage='review' AND kind='stage' AND state='started'",
+                (now, task_id, fence),
+            )
+            record.update(status="paused", error="", fence=fence + 1)
+            self._clear_lease(record)
+            self._save(record)
+            return self._public(record)
+
+        return await asyncio.to_thread(self._transaction, work)
+
     async def request_input(
         self, *, task_id: str, lease_token: str, fence: int, question: str, step_id: str = "plan",
     ) -> dict:
@@ -1770,6 +1870,35 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
+    def _redirect(self, record: dict, instruction: str) -> None:
+        """Replace outstanding decisions on the same assignment, retaining committed effects."""
+        task_id = record["task_id"]
+        now = _stamp(self._clock())
+        self.actions.discard_pending_locked(task_id)
+        self._invalidate_release(record)
+        self._conn.execute(
+            "UPDATE app_agent_input_requests SET dismissed_at=? "
+            "WHERE task_id=? AND answer IS NULL AND dismissed_at IS NULL", (now, task_id),
+        )
+        plan, work, review = record["steps"]
+        plan.setdefault("directions", []).append({"instruction": instruction, "created_at": now})
+        # Keep enough context for follow-up changes to ordinary text assignments
+        # without replaying a superseded checkpoint as an action.
+        last = work["result"] or next((item["summary"] for item in reversed(work.get("work_checkpoints", ()))), "")
+        if last:
+            work["prior_work"] = checkpoint_text(last, WORK_CHECKPOINT_SUMMARY_BYTES)
+        for step in (plan, work, review):
+            step.update(status="pending", result="")
+            if step is not plan:
+                step["output_ids"] = []
+            for key in ("work_checkpoints", "checkpoint_count", "result_digests", "pending_zip",
+                        "coding_checkpoint_count", "coding_edit_revision", "baseline_revision",
+                        "test_result", "release_check", "release_download"):
+                step.pop(key, None)
+        record.update(attempt_base=record["attempts"], input_request_base=record["input_request_count"],
+                      result="", error="")
+        self._renew_operations(record)
+
     async def control(
         self,
         *,
@@ -1777,14 +1906,24 @@ class AgentsRepository:
         task_id: str,
         expected_revision: int,
         action: str,
+        instruction: str | None = None,
+        approval_id: str | None = None,
         max_attempts: int = 6,
         admission_limits: dict | None = None,
     ) -> dict:
         _integer(expected_revision, 1, 2**63 - 1)
         _integer(max_attempts, 1, 100)
         queue_limits = _limits(admission_limits) if admission_limits is not None else None
-        if action not in {"pause", "resume", "cancel", "rerun"}:
+        if action not in {"pause", "resume", "cancel", "rerun", "redirect", "approve", "decline"}:
             raise AgentTaskError("Invalid agent action.")
+        if action == "redirect":
+            instruction = _text(instruction, maximum=4000, name="new instruction")
+        elif instruction is not None:
+            raise AgentTaskError("Only Change direction accepts a new instruction.")
+        if action in {"approve", "decline"}:
+            approval_id = _text(approval_id, maximum=100, name="approval identity")
+        elif approval_id is not None:
+            raise AgentTaskError("Choose a publication decision to use this approval.")
 
         def work() -> dict:
             record = self._load(task_id, user_id)
@@ -1795,14 +1934,47 @@ class AgentsRepository:
                 "resume": {"paused"},
                 "cancel": {"queued", "running", "paused"},
                 "rerun": {"completed", "cancelled", "failed"},
+                "redirect": {"paused"},
+                "approve": {"paused"},
+                "decline": {"paused"},
             }
             if record["status"] not in allowed[action]:
                 raise AgentTaskConflictError("Agent task cannot perform that action.")
             if action == "resume" and any(item["answer"] is None for item in record["input_requests"]):
                 raise AgentTaskConflictError("Answer the agent's pending question before continuing.")
-            if action in {"resume", "rerun"}:
+            approval = record.get("release_approval")
+            if action == "resume" and approval and approval["status"] == "pending":
+                raise AgentTaskConflictError("Approve or decline this ZIP before continuing.")
+            if action in {"resume", "rerun", "redirect", "approve"}:
                 self._context(record)
             self._account(record)
+            if action == "pause":
+                # Keep an auditable new attempt number on resume, but don't
+                # charge the owner for interrupting a healthy attempt. A queued
+                # retry or an expired lease still counts against the limit.
+                active = record["status"] == "running" and dt.datetime.fromisoformat(
+                    record["lease_expires_at"]
+                ) > self._clock()
+                yielded = record["steps"][1].get("yield_order") is not None
+                if (active or yielded) and record["attempt_base"] < record["attempts"]:
+                    record["attempt_base"] += 1
+            if action in {"redirect", "approve"}:
+                self._queue_capacity(user_id, queue_limits or record["limits"], exclude_task_id=task_id)
+                self._budget(record)
+            if action == "redirect":
+                self._redirect(record, instruction)
+            if action in {"approve", "decline"}:
+                if not approval or approval["status"] != "pending" or approval["id"] != approval_id:
+                    raise AgentTaskConflictError("This ZIP approval is no longer pending.")
+                if action == "approve" and not approval["current"]:
+                    raise AgentTaskConflictError("The tested workspace changed. Change direction to verify it again.")
+                review = _review_step(record["steps"])
+                review["release_approval"].update(
+                    status="approved" if action == "approve" else "declined", decided_at=_stamp(self._clock()),
+                )
+                if action == "approve":
+                    review["delivery_ready"] = True
+                    self._renew_operations(record)
             if action == "rerun":
                 self._queue_capacity(user_id, queue_limits or record["limits"])
                 # A deliberate rerun picks up the server's wall-clock policy,
@@ -1833,6 +2005,7 @@ class AgentsRepository:
                 # Keep the lifetime attempt numbers and question history.
                 record["attempt_base"] = record["attempts"]
                 record["input_request_base"] = record["input_request_count"]
+                self._invalidate_release(record)
                 # Continue unfinished work; a fully finished report gets fresh
                 # Work/Review while its committed Plan remains reusable.
                 if all(step["status"] == "completed" for step in record["steps"]):
@@ -1876,11 +2049,14 @@ class AgentsRepository:
                 "resume": "queued",
                 "cancel": "cancelled",
                 "rerun": "queued",
+                "redirect": "queued",
+                "approve": "queued",
+                "decline": "cancelled",
             }[action]
             record["fence"] += 1
             self._clear_lease(record)
             self._save(record)
-            if action == "rerun" and record.get("python_release"):
+            if action == "redirect" or (action == "rerun" and record.get("python_release")):
                 # Refresh derived test freshness and current file flags after
                 # clearing a completed release. Unfinished work keeps its receipts.
                 return self._public(self._load(task_id, user_id))
