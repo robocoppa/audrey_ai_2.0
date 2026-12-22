@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestones 1–3 complete · Step 4 passed redirection and approval on Tower · Step 5 ready for live testing**
+**December 22, 2026 · Milestones 1–3 complete · Step 4 passed redirection and approval on Tower · Step 5 live testing underway**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -348,8 +348,10 @@ Each milestone ends with an observable result.
   - [x] Exercise restart, a lost response before and after the alert commit,
     expiration and history retention with SQLite, simulated pages and a
     controlled clock. Confirm one Updates alert after recovery.
-  - [ ] Verify a qualifying price and a repeat check on Tower. Check the
-    scheduled run, coverage summary and expiry in the deployed UI.
+  - [x] Verify a qualifying offer on Tower. The first manual check on a
+    sample page reported $99 plus $5 shipping and a $104 price alert.
+  - [ ] Verify that the totals refresh at completion, a repeat check leaves
+    one alert in Updates, and the saved schedule runs and expires on Tower.
 - [ ] **6. Tune using measured behavior.** Track time to a verified milestone,
   interactive wait, model reloads, discarded work, repeated actions and
   unnecessary questions. Add specialized reviewers, parallel workers or

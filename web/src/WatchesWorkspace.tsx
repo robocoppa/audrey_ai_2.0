@@ -65,9 +65,16 @@ function latestCheck(watch: PublicWatch) {
   if (watch.latest_run) return runLabel(watch.latest_run, price);
   return price ? "No checks yet" : "Awaiting baseline";
 }
+function checkFinished(run: WatchRunSummary) {
+  return run.status !== "queued" && run.status !== "running";
+}
 function mergeWatch(current: PublicWatch[], watch: PublicWatch) {
   const saved = current.find((item) => item.id === watch.id);
   if (saved && saved.revision > watch.revision) return current;
+  // Check completion does not change the definition revision. A delayed
+  // response from before the commit must not reopen the same check.
+  if (saved?.latest_run && saved.revision === watch.revision
+    && saved.latest_run.id === watch.active_run_id && checkFinished(saved.latest_run)) return current;
   return [watch, ...current.filter((item) => item.id !== watch.id)].sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 function scheduleLabel(watch: Pick<PublicWatch, "schedule">) {
@@ -111,7 +118,10 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<string | { runId: string; text: string }>("");
+  // History and detail can both finish ahead of the slower catalog poll.
+  // Use the check ID to request one fresh server summary for that completion.
+  const [finishedCheckId, setFinishedCheckId] = useState<string | null>(null);
   const [token, setToken] = useState(0);
   const [drawerOpen, setInternalDrawerOpen] = useState(false);
   const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width: 760px)").matches ?? false);
@@ -209,7 +219,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [visible, hasScheduled, token, serial, reconcile]);
+  }, [visible, hasScheduled, token, serial, reconcile, finishedCheckId]);
 
   const activeRunId = selected?.active_run_id;
   const latestRunId = selected?.latest_run?.id;
@@ -233,6 +243,9 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         if (!controller.signal.aborted) {
           setRuns(result.items);
           setRunId((current) => current ?? result.items[0]?.id ?? null);
+          if (activeRunId && result.items.some((item) => item.watch_id === detailId && item.id === activeRunId && checkFinished(item))) {
+            setFinishedCheckId(activeRunId);
+          }
         }
       } catch (reason) { if (!controller.signal.aborted) setError(messageOf(reason)); }
       finally { inFlight = false; }
@@ -256,6 +269,9 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         if (!controller.signal.aborted) {
           setRun(saved);
           setRunError(null);
+          if (saved.watch_id === watchId && saved.id === activeRunId && checkFinished(saved)) {
+            setFinishedCheckId(activeRunId);
+          }
         }
       } catch (reason) {
         if (!controller.signal.aborted) setRunError({ watchId, runId: checkId, message: messageOf(reason) });
@@ -459,12 +475,13 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
         if (!mounted.current) return;
         setWatches((current) => mergeWatch(current, updated));
         if (started !== generation.current) return;
-        if (action === "rebaseline") {
-          setRunId(updated.active_run_id ?? updated.latest_run?.id ?? null);
+        if (startsCheck) {
+          const checkId = updated.active_run_id ?? updated.latest_run?.id ?? null;
+          setRunId(checkId);
           setRun(null);
-          setNotice("Baseline reset check requested.");
-        } else if (action === "run") { setRunId(updated.active_run_id); setRun(null); setNotice("Check queued. The saved schedule is unchanged."); }
-        else setNotice(action === "pause" ? "Watch paused. Queued or running checks cannot publish a result after this change." : "Watch resumed. Its next scheduled check is shown below.");
+          if (checkId) setNotice({ runId: checkId, text: action === "rebaseline"
+            ? "Baseline reset check requested." : "Check queued. The saved schedule is unchanged." });
+        } else setNotice(action === "pause" ? "Watch paused. Queued or running checks cannot publish a result after this change." : "Watch resumed. Its next scheduled check is shown below.");
       }
     } catch (reason) {
       if (!mounted.current || started !== generation.current) return;
@@ -475,9 +492,11 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
 
   const refreshWatches = <button className="agents-refresh" type="button" aria-label="Refresh watches" onClick={() => setToken((value) => value + 1)}>Refresh</button>;
   const visibleError = error || (!formActive && unavailable ? "This watch is unavailable." : "");
-  const messages = visibleError || notice ? <div className="watch-detail-messages">
+  const visibleNotice = typeof notice === "string" ? notice
+    : notice.runId === activeRunId && notice.runId !== finishedCheckId ? notice.text : "";
+  const messages = visibleError || visibleNotice ? <div className="watch-detail-messages">
     {visibleError ? <p className="agents-error" role="alert">{visibleError}</p> : null}
-    {notice ? <p className="agents-notice" role="status">{notice}</p> : null}
+    {visibleNotice ? <p className="agents-notice" role="status">{visibleNotice}</p> : null}
   </div> : null;
   return <section className={`watches-workspace${sidebarTabs ? " watches-workspace-integrated" : ""}`} data-sidebar-open={sidebarOpen} aria-labelledby="watches-title">
     {compact ? <div className="agents-mobile-toolbar" inert={sidebarOpen ? true : undefined}><button className="agents-secondary" type="button" ref={sidebarButton} aria-controls="watches-navigation" aria-expanded={sidebarOpen} onClick={() => setDrawerOpen(true)}>Watch controls</button><span>Monitoring</span></div> : null}

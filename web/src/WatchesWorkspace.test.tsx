@@ -165,6 +165,53 @@ describe("price targets", () => {
     expect(screen.queryByText(/baseline|normalized|Saved page text|Page changes|Local model assessment/i)).toBeNull();
   });
 
+  it.each(["history", "detail", "both"] as const)("refreshes totals when %s finishes before the catalog, including a repeat check", async (first) => {
+    vi.useFakeTimers();
+    let current: PublicWatch = { ...saved, additional_urls: [], price_summary: {
+      ...summary, checks: 0, alerts: 0, missed_checks: 0,
+      stores: [{ url: urls[0], product: "", last_success_at: null, last_price_cents: null, gaps: 0, reason: "" }],
+    } };
+    let latest: WatchRun | undefined;
+    const catalog = vi.mocked(api.listWatches).mockImplementation(async () => ({ items: [current] }));
+    vi.mocked(api.listWatchRuns).mockImplementation(async () => ({ items: latest ? [latest] : [] }));
+    vi.mocked(api.getWatchRun).mockImplementation(async () => latest!);
+    vi.spyOn(api, "actOnWatch").mockImplementation(async () => {
+      latest = savedRun({ id: `manual-${current.price_summary!.checks}`, definition: saved, status: "queued", outcome: null, completed_at: null });
+      current = { ...current, active_run_id: latest.id, latest_run: latest };
+      return current;
+    });
+    await act(async () => { workspace(); });
+    for (const count of [1, 2]) {
+      await act(async () => click("Run now"));
+      expect(screen.getByText(/Check queued/)).toBeVisible();
+      const pending = current;
+      const queued = latest!;
+      const alert = count === 1;
+      latest = savedRun({ id: queued.id, definition: saved, significant: alert, outcome: alert ? "changed" : "unchanged" });
+      current = { ...current, active_run_id: null, latest_run: latest, price_summary: {
+        ...summary, checks: count, missed_checks: 0,
+        stores: [{ ...summary.stores[0], last_price_cents: 10400, best_offer_cents: 10400 }],
+      } };
+      if (first === "history") vi.mocked(api.getWatchRun).mockResolvedValueOnce(queued);
+      if (first === "detail") vi.mocked(api.listWatchRuns).mockResolvedValueOnce({ items: [queued] });
+      catalog.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(screen.getByText(count === 1 ? "1 check · 0 missed · 1 alert" : "2 checks · 0 missed · 1 alert")).toBeVisible();
+      expect(screen.getByText("$104.00")).toBeVisible();
+      expect(screen.queryByText(/Check queued|Unconfirmed/)).toBeNull();
+      expect(screen.getByRole("heading", { name: alert ? "Price alert" : "No price alert" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
+      expect(catalog).toHaveBeenCalledTimes(1);
+      if (first === "both") {
+        catalog.mockResolvedValueOnce({ items: [pending] });
+        await act(async () => click("Refresh watches"));
+        expect(screen.getByText("$104.00")).toBeVisible();
+        expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
+        expect(screen.queryByText(/Check queued/)).toBeNull();
+      }
+    }
+  });
+
   it("explains a target ending before the next scheduled slot and keeps Run now available", async () => {
     vi.mocked(api.listWatches).mockResolvedValue({ items: [{ ...saved, enabled: true, next_run_at: null }] });
     vi.mocked(api.listWatchRuns).mockResolvedValue({ items: [] });
