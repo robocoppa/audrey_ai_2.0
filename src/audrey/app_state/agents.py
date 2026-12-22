@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from audrey.agent_code_snapshots import _check_path
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
@@ -52,6 +53,8 @@ _LIMIT_BOUNDS = {
     "max_queued_global": (1, 1000),
 }
 _STEP_LABELS = (("plan", "Plan"), ("research", "Work"), ("review", "Review"))
+CodingPermission = Literal["edit", "test", "export"]
+CODING_PERMISSIONS: tuple[CodingPermission, ...] = ("edit", "test", "export")
 _EVENT_LIMIT = 200
 _EVENT_FIELDS = (
     "seq", "attempt", "stage", "kind", "state", "tool", "created_at", "finished_at",
@@ -96,6 +99,35 @@ class AgentOutputLimitError(AgentTaskError):
 
 _TEST_OUTPUT_BYTES = 4096
 _TEST_CONTROLS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_TEST_ISSUE_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+_TEST_ISSUES_BYTES = 16 * 1024
+
+
+class WorkspaceTestIssue(BaseModel):
+    """One untrusted failure or error from the guest, with an optional source location."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    test_id: str = Field(min_length=1, max_length=300)
+    kind: Literal["failure", "error"]
+    exception: str = Field(min_length=1, max_length=96)
+    message: str = Field(max_length=240)
+    path: str | None = Field(min_length=1, max_length=200)
+    line: int | None = Field(ge=1, le=65536)
+
+    @model_validator(mode="after")
+    def validate_issue(self):
+        if not self.test_id.strip() or not self.exception.strip() or any(
+            _TEST_ISSUE_CONTROLS.search(text) for text in (self.test_id, self.exception, self.message)
+        ):
+            raise ValueError("Invalid test diagnostic.")
+        if (self.path is None) != (self.line is None):
+            raise ValueError("A source location needs both a path and a line.")
+        if self.path is not None:
+            _check_path(self.path)
+            if not self.path.endswith(".py"):
+                raise ValueError("Expected a Python file.")
+        return self
 
 
 class WorkspaceTestReceipt(BaseModel):
@@ -114,6 +146,8 @@ class WorkspaceTestReceipt(BaseModel):
     duration_ms: int = Field(ge=0, le=2**31 - 1)
     output: str
     truncated: bool
+    issues: list[WorkspaceTestIssue] | None = Field(default=None, max_length=32, exclude_if=lambda value: value is None)
+    omitted_issues: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_outcome(self):
@@ -123,6 +157,18 @@ class WorkspaceTestReceipt(BaseModel):
             raise ValueError("A passing test run needs successful, executed tests.")
         if self.status == "no_tests" and (self.failures or self.errors or self.tests_run > self.skipped):
             raise ValueError("Test results contradict the empty run.")
+        # Older workers and saved receipts only have a console tail and counts.
+        if self.model_fields_set & {"issues", "omitted_issues"}:
+            if (self.status != "failed" or self.exit_code != 1 or not (self.failures or self.errors)
+                    or self.issues is None or self.omitted_issues is None):
+                raise ValueError("Expected diagnostics for a failed run.")
+            failures = sum(issue.kind == "failure" for issue in self.issues)
+            if (failures > self.failures or len(self.issues) - failures > self.errors
+                    or len(self.issues) + self.omitted_issues != self.failures + self.errors):
+                raise ValueError("Diagnostics do not match the test counts.")
+            data = json.dumps([issue.model_dump() for issue in self.issues], ensure_ascii=False, separators=(",", ":"))
+            if len(data.encode()) > _TEST_ISSUES_BYTES:
+                raise ValueError("Test diagnostics exceed the storage budget.")
         text = self.output.replace("\r\n", "\n").replace("\r", "\n")
         data = _TEST_CONTROLS.sub("", text).encode("utf-8")
         self.truncated = self.truncated or len(data) > _TEST_OUTPUT_BYTES
@@ -286,6 +332,8 @@ class AgentsRepository:
         record["project_context"] = self._project_contexts.public(task_id=record["task_id"], user_id=record["user_id"])
         if record["coding_workspace"]:
             work = next(step for step in record["steps"] if step["id"] == "research")
+            if "coding_permissions" in work:
+                record["coding_permissions"] = work["coding_permissions"]
             if receipt := work.get("test_result"):
                 record["test_result"] = {
                     **receipt, "current": self._test_current(record["user_id"], record["project_context"], receipt),
@@ -356,7 +404,7 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
-                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result",
+                                      "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
                                       "checkpoint_count", "result_digests", "yield_order"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
@@ -365,6 +413,7 @@ class AgentsRepository:
             "input_requests": [dict(item) for item in record["input_requests"]],
             "project_context": record["project_context"],
             **({"coding_workspace": True} if record["coding_workspace"] else {}),
+            **({"coding_permissions": list(record["coding_permissions"])} if "coding_permissions" in record else {}),
             **({"test_result": dict(record["test_result"])} if record.get("test_result") else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
             **({"file_inputs": record["file_inputs"]} if record["file_inputs"] is not None else {}),
@@ -825,6 +874,7 @@ class AgentsRepository:
         project_id: str | None = None,
         knowledge_entry_id: str | None = None, knowledge_entry_revision: int | None = None,
         file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
+        coding_permissions: list[CodingPermission] | None = None,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -833,6 +883,15 @@ class AgentsRepository:
             raise AgentTaskError("Invalid coding workspace selection.")
         if coding_workspace and project_id is None:
             raise AgentTaskError("Coding Agents require a Project.")
+        if coding_permissions is not None and (
+            not coding_workspace or not isinstance(coding_permissions, list)
+            or any(item not in CODING_PERMISSIONS for item in coding_permissions)
+            or len(set(coding_permissions)) != len(coding_permissions)
+        ):
+            raise AgentTaskError("Invalid coding permissions.")
+        # Older clients and saved tasks used the full set. An empty list
+        # explicitly grants inspection only and must survive a rerun.
+        permissions = [item for item in CODING_PERMISSIONS if coding_permissions is None or item in coding_permissions]
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
 
         if file_inputs is not None and (
@@ -867,7 +926,8 @@ class AgentsRepository:
             ).fetchone()
             if existing is not None:
                 record = self._record(existing)
-                if record["coding_workspace"] != coding_workspace:
+                if (record["coding_workspace"] != coding_workspace
+                        or list(record.get("coding_permissions", CODING_PERMISSIONS)) != permissions):
                     raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
                 saved_origin = record["project_context"].get("origin_entry") if record["project_context"] else None
@@ -898,6 +958,8 @@ class AgentsRepository:
             steps = [{"id": key, "label": label, "status": "pending", "result": "",
                       **({"output_ids": []} if key in {"research", "review"} else {})}
                      for key, label in _STEP_LABELS]
+            if coding_workspace and permissions != list(CODING_PERMISSIONS):
+                next(step for step in steps if step["id"] == "research")["coding_permissions"] = permissions
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"
                        "updated_at,private_required")
             values = "?,?,?,?,'queued',?,?,?,?,?"

@@ -104,6 +104,29 @@
 .agents-coding-workspace input { margin: 0; accent-color: var(--accent); }
 .agents-coding-workspace input:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .agents-coding-workspace p { padding-inline-start: calc(1rem + var(--space-2)); }
+.agents-coding-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-block: var(--space-2) var(--space-1);
+  padding-inline-start: calc(1rem + var(--space-2));
+}
+.agents-coding-options label {
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: var(--font-size-body-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-soft);
+}
+.agents-coding-options label select {
+  width: auto;
+  max-width: 100%;
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-2);
+  font-size: inherit;
+}
+.agents-detail-meta .agents-coding-badge { max-width: 100%; }
 .agents-composer textarea { width: 100%; resize: vertical; min-height: 7rem; padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.86rem; line-height: 1.5; }
 .agents-composer textarea:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
 .agents-composer select { width: 100%; min-width: 0; min-height: var(--control-height-lg); padding: 0.65rem; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--surface-deep); color: var(--text); font: inherit; font-size: 0.83rem; }
@@ -267,6 +290,17 @@ button.agents-context-project:focus-visible { outline: var(--focus-ring); outlin
 .agents-tests > summary strong { color: var(--text-soft); font-size: var(--font-size-body); }
 .agents-tests .agents-step-save-action { margin-inline-start: auto; font-size: var(--font-size-sm); }
 .agents-test-info { margin: var(--space-1) var(--space-3) var(--space-2); }
+.agents-test-issues { max-height: 18rem; margin: 0 var(--space-3) var(--space-2); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-wrap: anywhere; }
+.agents-test-issues details { border-top: 1px solid var(--border); }
+.agents-test-issues summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-2); padding-block: var(--space-2); }
+.agents-test-issues code { color: var(--text-soft); font: var(--font-size-sm)/var(--line-height-ui) var(--font-mono); }
+.agents-test-issues summary bdi { color: var(--warning); }
+.agents-test-issues ul { display: grid; gap: var(--space-2); padding: 0 var(--space-2) var(--space-2); margin: 0; list-style: none; }
+.agents-test-issues li { min-width: 0; }
+.agents-test-issues li span { margin-inline-end: var(--space-1); }
+.agents-test-issues li bdi { display: block; }
+.agents-test-console > summary { width: fit-content; padding: var(--space-1) var(--space-3) var(--space-2); color: var(--accent); cursor: pointer; }
+.agents-test-issues:focus-visible, .agents-test-console > summary:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .agents-tests pre { min-width: 0; max-height: 15rem; overflow: auto; overscroll-behavior: contain; margin: var(--space-2) var(--space-3) var(--space-3); padding: var(--space-3); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-soft); background: var(--surface-deep); border-radius: var(--radius-control); font: var(--font-size-sm)/var(--line-height-reading) var(--font-mono); }
 .agents-tests pre:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .agents-tests + .agents-outputs { margin-top: var(--space-4); padding-top: 0; border-top: 0; }

@@ -28,11 +28,75 @@ async def verify():
     bad = await run_job(files)
     assert (bad["status"], bad["tests_run"], bad["failures"], bad["errors"]) == ("failed", 2, 1, 0), bad
     assert "AssertionError" in bad["output"]
+    assert bad["omitted_issues"] == 0
+    issue, = bad["issues"]
+    assert issue["test_id"] == "pkg/tests.py::WidgetTests.test_value"
+    assert issue["path"] == "pkg/tests.py" and issue["line"] == 6, issue
     files["pkg/widget.py"] = "def twice(n): return n * 2"
     good = await run_job(files)
     assert (good["status"], good["tests_run"]) == ("passed", 2), good
     empty = await run_job({"tests.py": "print('OK')"})
     assert empty["status"] == "no_tests", empty
+    noisy = await run_job({"tests.py": """import unittest
+class Example(unittest.TestCase):
+    def setUp(self):
+        raise ValueError("bad shared data")
+    def test_one(self): pass
+    def test_two(self): pass
+
+class Later(unittest.TestCase):
+    def test_large(self):
+        self.fail("x" * 6000)
+"""})
+    assert noisy["truncated"] and "bad shared data" not in noisy["output"]
+    assert (noisy["errors"], noisy["failures"], noisy["omitted_issues"]) == (2, 1, 0)
+    assert [row["line"] for row in noisy["issues"]] == [4, 4, 10]
+    assert noisy["issues"][0]["message"] == "bad shared data"
+    other = await run_job({
+        "a_test.py": "import missing_dependency",
+        "loader_test.py": "def load_tests(*args): raise ValueError('discovery failed')",
+        "pkg/__init__.py": "",
+        "pkg/helper.py": "def bad():\n    return 1 / 0",
+        "pkg/test_more.py": """import unittest
+from .helper import bad
+class BrokenClass(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): bad()
+    def test_blocked(self): pass
+
+class Methods(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_surprise(self): pass
+    def test_table(self):
+        with self.subTest(row=1): self.fail('invalid row')
+        with self.subTest(row=2): bad()
+""",
+    })
+    assert (other["errors"], other["failures"], other["omitted_issues"]) == (4, 2, 0), other
+    assert [(row["test_id"], row["path"]) for row in other["issues"]] == [
+        ("a_test.py::discovery", "a_test.py"),
+        ("loader_test.py::discovery", "loader_test.py"),
+        ("pkg/test_more.py::BrokenClass.setUpClass", "pkg/helper.py"),
+        ("pkg/test_more.py::Methods.test_surprise", None),
+        ("pkg/test_more.py::Methods.test_table (row=1)", "pkg/test_more.py"),
+        ("pkg/test_more.py::Methods.test_table (row=2)", "pkg/helper.py"),
+    ], other
+    many = await run_job({"test_many.py": """import unittest
+class Many(unittest.TestCase):
+    def test_table(self):
+        for row in range(35):
+            with self.subTest(row=row): self.fail('bad row')
+"""})
+    assert len(many["issues"]) == 32 and many["omitted_issues"] == 3, many
+    wide = await run_job({"test_many.py": r"""import unittest
+class Many(unittest.TestCase):
+    def test_table(self):
+        for row in range(20):
+            with self.subTest(row=row): self.fail('\x1b[31m\u202e\n' + '🌲' * 260)
+"""})
+    assert 0 < wide["omitted_issues"] < 20 and wide["failures"] == 20, wide
+    assert len(wide["issues"]) + wide["omitted_issues"] == 20
+    assert wide["issues"][0]["message"] == "🌲" * 240
     print("Verified isolated Python test preset")
 
 

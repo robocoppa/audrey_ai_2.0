@@ -241,6 +241,17 @@ def test_advice_respects_access_and_matches_what_the_picker_says():
     assert choices[1]["ratings"]["writing"] == [rating.score, rating.samples]
 
 
+def test_mistral_question_retrieves_comparison_without_granting_access():
+    query = "How good is Mistral 5 Nano?"
+    assert model_advice_query(query) == query
+    content = model_advice_message(query, [])["content"]
+    choices, report = content.split("Language model field report excerpts:")
+    assert "Selectable choices (relevant subset): []" in choices
+    assert "mistral-5-nano:latest" in report
+    assert "116/120" in report
+    assert "103.45s" in report
+
+
 def test_large_catalog_preserves_requested_model_and_report_in_advice_budget():
     models = list(configured_models(CFG))
     qwen = next(m for m in models if m.kind == "direct")

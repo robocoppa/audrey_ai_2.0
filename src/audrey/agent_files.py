@@ -155,9 +155,12 @@ def _authority(app, principal, task, scope_guard=None):
     """Synchronous final authority; caller holds the shared application lock."""
     if scope_guard is not None:
         scope_guard()
-    return require_agent_tool_authority(
+    record = require_agent_tool_authority(
         app, principal, task, stages={"research", "review"}, unavailable_message="Agent file creation is unavailable.",
     )
+    if "coding_permissions" in record and "export" not in record["coding_permissions"]:
+        raise AgentDispatchStoppedError("File exports are disabled for this Agent.")
+    return record
 
 
 def _workspace_files_locked(store, record, revision):

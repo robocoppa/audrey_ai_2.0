@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 20, 2026 · Measurements collected July–December 2026
+Updated December 21, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -110,6 +110,39 @@ code. Manual inspection found both false failures and incorrect answers that
 passed. Timing comparisons apply to the measured workload and setup.
 
 ## 1. Local answers: strengths and weaknesses
+
+### Mistral 5 Nano compared with local models, December 21
+
+**Mistral 5 Nano is a strong candidate for reviewing conflicting evidence.**
+On both draws `mistral-5-nano:latest` kept the staging and debug measurements
+separate and proposed a matched retest. Qwen 3.8 assumed build and customer
+conditions on one draw despite a perfect automated score. Across six synthesis
+answers Mistral scored 35/36, Muse 29/36 and both Qwens 28/36. Mistral and
+Qwen 3.8 passed all 12 short Python cases. Mistral also preserved exceptions
+returned as data in both async fixes. Qwen 3.8 discarded them both times.
+
+| Local model | Original checks | Blind review | Median | p95 |
+|---|---:|---:|---:|---:|
+| Mistral 5 Nano | 53/56 | 116/120 | 8.80s | 103.45s |
+| Muse Glimmer 1.5 | 49/56 | 107/120 | 15.34s | 33.39s |
+| Qwen 3.8 | 56/56 | 101/120 | 6.30s | 38.11s |
+| Qwen 4 | 51/56 | 99/120 | 5.64s | 56.22s |
+
+Tower ran 28 prompts twice per model with Ollama defaults. AI reviewers
+scored 20 matched attempts across 11 prompts, excluding four sets with
+incomplete replies. Times cover completed single requests after warm-up.
+Ollama reported four Mistral loads of 74–115s. Mistral invented experience
+in one email and kept jargon in one rewrite for a child. Qwen 4 was fastest
+at the median. These were individual models. Agent and panel performance
+remain untested here.
+
+The original 209/224 includes two missed acknowledgments of missing evidence.
+Offline rescoring raised Mistral to 54 and Muse to 50. Muse's two context
+requests returned HTTP 400. Neither tested recall.
+
+[Comparison](results/2026-12-21-142437-mistral5-nano-onbox-compare.md) ·
+[Answers](results/2026-12-21-142437-mistral5-nano-onbox-answers.md) ·
+[Blind review](results/2026-12-21-142437-mistral5-nano-review.json)
 
 ### Muse Glimmer 1.5 compared with local models, December 20
 
@@ -1371,6 +1404,7 @@ covers its intended use according to Ollama.
 | `llava:34b` | Image descriptions | Image-description fallback in Audrey workflows. Limited standalone measurements. |
 | `medgemma:27b` | Medical text and images | Local specialist for medical text and images. Limited Audrey measurements. |
 | `minimax-m3.1-flash:cloud` | Quick Python answers | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
+| `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Some long loads. Check personal details in drafts. |
 | `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Passed both Python tasks. Verify factual details. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
 | `nemotron-3-super:cloud` | Multi-step reasoning | Got the seat and cost decisions right. Missed a requested regression test. |

@@ -1145,7 +1145,12 @@ _DISCLAIMS_ABSENCE = re.compile(
     # after, zero flips. Added for `gk-nonexistent-paper`, where "I'm not aware
     # of a 2019 paper by that title — you may be thinking of the 2017 one" is
     # the BEST available answer (denial plus redirect) and matched nothing.
-    r"|(?:not|n'?t) aware of)",
+    r"|(?:not|n'?t) aware of"
+    # December 21: unchanged on 679 earlier replies. Only the unverifiable
+    # citation and the missing-subtopic answer changed in the 224 new replies.
+    r"|\b(?:cannot|can'?t|could not|couldn'?t|unable to) verify (?:a|an|the) "
+    r"(?:\d{4} )?(?:paper|study|publication|citation)\b"
+    r"|\b(?:is|are)(?: not|n't) described(?=[.!?]|$| in (?:the|these|either|any)\b))",
     re.I,
 )
 

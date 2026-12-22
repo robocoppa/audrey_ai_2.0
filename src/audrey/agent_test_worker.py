@@ -55,6 +55,21 @@ async def run_workspace_tests(snapshot: dict, check_current: Callable[[], None])
         receipt = validate_test_receipt(json.loads(raw))
         if receipt["revision"] != snapshot["revision"]:
             raise ValueError
+        # A guest can forge traceback locations. Only accept lines that exist
+        # in the exact submitted tree, using Python's universal newline rules.
+        line_counts = {}
+        for issue in receipt.get("issues", ()):
+            path = issue["path"]
+            if path is None:
+                continue
+            if path not in line_counts:
+                text = snapshot["files"].get(path)
+                if not text:
+                    raise ValueError
+                text = text.replace("\r\n", "\n").replace("\r", "\n")
+                line_counts[path] = text.count("\n") + int(not text.endswith("\n"))
+            if issue["line"] > line_counts[path]:
+                raise ValueError
         return receipt
     except (ValueError, TypeError, RecursionError):
         raise TestWorkerUnavailableError from None

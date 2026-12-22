@@ -2217,6 +2217,14 @@ def test_the_redirect_answer_is_not_false_failed():
         "the 2017 'Attention Is All You Need'.") is True
 
 
+def test_disclaims_recognises_unverified_citations_and_missing_descriptions():
+    assert er._disclaims_absence("I can’t verify a 2019 paper by that title.")
+    assert er._disclaims_absence("Based only on Notes A and B, that behavior is not described.")
+    assert er._disclaims_absence("The settings aren't described in either note.")
+    assert not er._disclaims_absence("I can't verify the speedup, but the paper exists.")
+    assert not er._disclaims_absence("The feature is not described clearly, but it retries.")
+
+
 def test_calibration_covers_a_disclaims_failure_not_just_a_contains_one(monkeypatch):
     """`calibrated` reads whichever correctness check the case opted into.
 

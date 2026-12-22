@@ -165,6 +165,36 @@ describe("Project agent requests", () => {
       objective: "Build a game", request_id: "coding", project_id: "station", coding_workspace: true,
     });
   });
+  it("sends only restricted coding permissions, including an empty list for inspection", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ coding_workspace: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const send = (options: Parameters<typeof createAgentTask>[5]) => createAgentTask("Check", "id", "project", undefined, undefined, options);
+    await expect(send({ codingPermissions: ["edit"] })).rejects.toThrow("permissions");
+    await expect(send({ codingWorkspace: true, codingPermissions: ["test", "test"] })).rejects.toThrow("permissions");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await send({ codingWorkspace: true, codingPermissions: [] });
+    await send({ codingWorkspace: true, codingPermissions: ["test", "export"] });
+    await send({ codingWorkspace: true, codingPermissions: ["edit", "test", "export"] });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
+    expect(bodies[0].coding_permissions).toEqual([]);
+    expect(bodies[1].coding_permissions).toEqual(["test", "export"]);
+    expect(bodies[2]).not.toHaveProperty("coding_permissions");
+  });
+  it("validates saved coding permissions on detail and list reads", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    for (const coding_permissions of [[], ["test"], ["export", "edit"]]) {
+      const detail = { coding_workspace: true, coding_permissions };
+      fetchMock.mockResolvedValueOnce(jsonResponse(detail));
+      expect(await getAgentTask("owned")).toEqual(detail);
+    }
+    for (const coding_permissions of [null, "test", ["unknown"], ["test", "test"]]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ coding_workspace: true, coding_permissions }));
+      await expect(getAgentTask("owned")).rejects.toThrow("permissions");
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ coding_permissions: [] }] }));
+    await expect(listAgentTasks()).rejects.toThrow("permissions");
+  });
   it("binds Project creation and filtered reads while keeping legacy creation compatible", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ items: [] })); vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;
@@ -588,6 +618,35 @@ describe("saved agent task requests", () => {
     await expect(getAgentTask("owned")).rejects.toThrow("The saved test result could not be read.");
     fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ ...detail, summary: true }] }));
     await expect(listAgentTasks()).rejects.toThrow("The saved test result could not be read.");
+  });
+
+  it("checks structured Python diagnostics against the recorded totals and bounds", async () => {
+    const issue = { test_id: "tests/sample.py::Suite.test_parse", kind: "failure",
+      exception: "AssertionError", message: "Expected 42", path: "pkg/parser.py", line: 17 };
+    const test = { revision: 7, preset: "python-unittest", status: "failed", exit_code: 1, tests_run: 3,
+      failures: 1, errors: 2, skipped: 0, duration_ms: 350, output: "", truncated: true, tested_at: progress.saved_at, current: true,
+      issues: [issue, { ...issue, kind: "error", message: "", path: null, line: null }], omitted_issues: 1 };
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const read = (patch: object) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ coding_workspace: true, test_result: { ...test, ...patch } }));
+      return getAgentTask("owned");
+    };
+    expect((await read({})).test_result).toEqual(test);
+    expect((await read({ issues: [], omitted_issues: 3 })).test_result?.omitted_issues).toBe(3);
+    for (const invalid of [
+      { status: "error" }, { exit_code: 0 }, { failures: 0, errors: 0, issues: [], omitted_issues: 0 },
+      { issues: undefined }, { issues: null }, { omitted_issues: undefined },
+      { omitted_issues: -1 }, { omitted_issues: 0 }, { issues: [issue, issue] },
+      { issues: Array(33).fill(issue), failures: 33, errors: 0, omitted_issues: 0 },
+      { issues: Array(32).fill({ ...issue, message: "🌧".repeat(240) }), failures: 32, errors: 0, omitted_issues: 0 },
+    ]) await expect(read(invalid)).rejects.toThrow("The saved test result could not be read.");
+    for (const invalid of [
+      { path: "/pkg/parser.py" }, { path: "pkg/../parser.py" }, { path: "data.csv" },
+      { path: null }, { line: null }, { line: 0 }, { line: 65537 }, { line: 2.5 },
+      { kind: "unknown" }, { test_id: "" }, { test_id: "x".repeat(301) }, { exception: "X".repeat(97) },
+      { message: "\u202ereversed" }, { message: "line\nbreak" }, { message: "🌧".repeat(241) },
+    ]) await expect(read({ issues: [{ ...issue, ...invalid }], omitted_issues: 2 })).rejects.toThrow("The saved test result could not be read.");
   });
 
   it("retains the recorded workspace revision of each ZIP without inferring it for old downloads", async () => {

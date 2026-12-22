@@ -17,6 +17,7 @@ PYTHON = ROOT / "cpython"
 MODULE = PYTHON / "python.cwasm"
 DIGEST = PYTHON / "module.sha256"
 MAX_OUTPUT = 4096
+MAX_SUMMARY = 17 * 1024  # 16 KiB of structured failures plus counts and framing
 FUEL = 25_000_000_000
 
 
@@ -62,7 +63,7 @@ def execute(files: dict[str, str]) -> dict:
             raise ValueError("Unverified runtime")
     vm = engine()
     module = wasm.Module.deserialize_file(vm, str(MODULE))
-    output, counts = bytearray(), bytearray()
+    output, report = bytearray(), bytearray()
     truncated = False
 
     def diagnostic(chunk):
@@ -73,7 +74,7 @@ def execute(files: dict[str, str]) -> dict:
         del output[:-MAX_OUTPUT]
 
     def summary(chunk):
-        counts.extend(chunk[:max(0, 256 - len(counts))])
+        report.extend(chunk[:max(0, MAX_SUMMARY - len(report))])
 
     wasi = wasm.WasiConfig()
     wasi.argv = ["python", "-I", "-S", "-B", "-u", "-c", (ROOT / "preset.py").read_text(), *tests]
@@ -99,17 +100,20 @@ def execute(files: dict[str, str]) -> dict:
 
     status = "timeout" if timed_out else "error"
     total = failed = errors = skipped = 0
-    if code in (0, 1, 5) and len(counts) < 256:
+    diagnostics = {}
+    if code in (0, 1, 5) and len(report) < MAX_SUMMARY:
         try:
-            result = json.loads(counts)
+            result = json.loads(report)
         except (ValueError, RecursionError):
             result = None
-        if (isinstance(result, list) and len(result) == 4
-                and all(type(n) is int and 0 <= n <= 2**31 - 1 for n in result)):
-            total, failed, errors, skipped = result
+        if (isinstance(result, list) and len(result) == 5 and isinstance(result[4], list)
+                and all(type(n) is int and 0 <= n <= 2**31 - 1 for n in result[:4])):
+            total, failed, errors, skipped, issues = result
             expected = 1 if failed or errors else (5 if total <= skipped else 0)
-            if code == expected:
+            if code == expected and (code == 1 or not issues):
                 status = {0: "passed", 1: "failed", 5: "no_tests"}[code]
+                if code == 1:
+                    diagnostics = {"issues": issues, "omitted_issues": failed + errors - len(issues)}
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", output.decode("utf-8", "replace"))
     if status == "timeout":
         text = "The Python execution budget was reached."
@@ -120,6 +124,7 @@ def execute(files: dict[str, str]) -> dict:
         "tests_run": total, "failures": failed, "errors": errors, "skipped": skipped,
         "output": text.encode()[-MAX_OUTPUT:].decode("utf-8", "ignore"),
         "truncated": truncated or len(text.encode()) > MAX_OUTPUT,
+        **diagnostics,
     }
 
 
@@ -127,6 +132,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--compile"]:
         compile_runtime()
     elif len(sys.argv) == 1 and os.geteuid() != 0:
-        print(json.dumps(execute(json.load(sys.stdin.buffer)), ensure_ascii=False))
+        print(json.dumps(execute(json.load(sys.stdin.buffer)), ensure_ascii=False, separators=(",", ":")))
     else:
         raise SystemExit(2)

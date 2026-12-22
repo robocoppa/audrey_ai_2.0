@@ -817,6 +817,34 @@ test.describe("workspace URLs", () => {
     await expectWorkspace(page, `/chat/${linked.id}`, linked.title);
   });
 
+  test("keeps coding permissions accessible on laptop and phone while navigating the draft", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/agents/new");
+    await expectWorkspace(page, "/agents/new", "New agent");
+    await page.getByRole("combobox", { name: "Project" }).selectOption(project.id);
+    await page.getByRole("checkbox", { name: "Coding workspace" }).check();
+    const mode = page.getByRole("combobox", { name: "Workspace mode" });
+    const exports = page.getByRole("checkbox", { name: "Allow file exports" });
+    await expect(exports).toBeChecked();
+    await mode.selectOption({ label: "Test only" });
+    await expect(exports).not.toBeChecked();
+    await mode.focus();
+    await page.keyboard.press("Tab");
+    await expect(exports).toBeFocused();
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 720 });
+      await expect(mode).toHaveValue("Test only");
+      await expect(exports).not.toBeChecked();
+      await mode.scrollIntoViewIfNeeded();
+      await expect(mode).toBeInViewport({ ratio: 1 });
+      await expect(exports).toBeInViewport({ ratio: 1 });
+      expect(await page.locator(".agents-draft-scroll").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+    await mode.selectOption({ label: "Inspect only" });
+    await exports.check();
+    await expect(exports).toBeChecked();
+  });
+
   test("keeps unsent chat and agent drafts across browser history without putting them in history state", async ({ page }) => {
     await page.goto(`/chat/${linked.id}`);
     await expectWorkspace(page, `/chat/${linked.id}`, linked.title);

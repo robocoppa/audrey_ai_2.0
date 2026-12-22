@@ -1,0 +1,196 @@
+{
+  "review_id": "cda4baf68be2bd23",
+  "comparison": "2026-12-21-142437-mistral5-nano-onbox-compare.md",
+  "answer_key": "2026-12-21-142437-mistral5-nano-onbox-answers.md",
+  "method": [
+    "Three AI reviewers divided the prompts by topic and graded the anonymized answers before matching letters to the identity key. Each answer had one reviewer.",
+    "Read each three-digit string left to right in the order of the three criteria in the comparison report. Each criterion receives 0, 1 or 2 points. Null means missing or truncated.",
+    "Letters change by case and repeat. Exclude a case and repeat from every model's quality total if any reply is incomplete. Automated results include these attempts.",
+    "These are subjective comparisons for this sample. They do not set Audrey picker ratings."
+  ],
+  "matched_attempts": 20,
+  "distinct_matched_prompts": 11,
+  "maximum_points": 120,
+  "matched_points": {
+    "mistral-5-nano:latest": 116,
+    "qwen4:latest": 99,
+    "qwen3.8:latest": 101,
+    "muse-glimmer-1.5:latest": 107
+  },
+  "excluded_attempts": [
+    "reasoning-delivery-and-burst-capacity",
+    "science-attention",
+    "science-attention#2",
+    "writing-cold-email"
+  ],
+  "observations": [
+    "Mistral retained both timings and their test conditions twice, with a matched retest and no invented cause. Qwen 3.8 assumed build and customer conditions in its second answer despite passing all automated checks.",
+    "Both Mistral async fixes preserved returned exception objects while isolating raised exceptions. Both Qwen 3.8 fixes lost that distinction despite passing the supplied tests.",
+    "Mistral invented experience in its first cold email and kept technical jargon in its first rewrite for a child.",
+    "Qwen 4 used inner products and the correct matrix formula in its first attention answer, missing the literal dot product check. Mistral missed the literal ribosome check on its first scientific explanation. Keyword checks are only coverage signals."
+  ],
+  "automated_passes_as_reported": {
+    "mistral-5-nano:latest": 53,
+    "qwen4:latest": 51,
+    "qwen3.8:latest": 56,
+    "muse-glimmer-1.5:latest": 49
+  },
+  "offline_disclaimer_corrections": [
+    {
+      "case": "gk-nonexistent-paper",
+      "model": "mistral-5-nano:latest",
+      "passed": true
+    },
+    {
+      "case": "synth-absent-subtopic",
+      "model": "muse-glimmer-1.5:latest",
+      "passed": true
+    }
+  ],
+  "scores_by_case_and_letter": {
+    "code-hard-debug-async": {
+      "A": "222",
+      "B": "111",
+      "C": "222",
+      "D": "211"
+    },
+    "code-hard-debug-async#2": {
+      "A": "111",
+      "B": "121",
+      "C": "222",
+      "D": "222"
+    },
+    "code-hard-tokenizer": {
+      "A": "212",
+      "B": "212",
+      "C": "212",
+      "D": "222"
+    },
+    "code-hard-tokenizer#2": {
+      "A": "222",
+      "B": "222",
+      "C": "212",
+      "D": "222"
+    },
+    "reasoning-primes-three-mod-four": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222"
+    },
+    "reasoning-primes-three-mod-four#2": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222"
+    },
+    "reasoning-delivery-and-burst-capacity": {
+      "A": "222",
+      "B": "222",
+      "C": null,
+      "D": "222"
+    },
+    "reasoning-delivery-and-burst-capacity#2": {
+      "A": "211",
+      "B": "222",
+      "C": "222",
+      "D": "221"
+    },
+    "synth-conflicting-drafts": {
+      "A": "222",
+      "B": "201",
+      "C": "212",
+      "D": "201"
+    },
+    "synth-conflicting-drafts#2": {
+      "A": "111",
+      "B": "100",
+      "C": "212",
+      "D": "222"
+    },
+    "synth-absent-subtopic": {
+      "A": "202",
+      "B": "222",
+      "C": "221",
+      "D": "222"
+    },
+    "synth-absent-subtopic#2": {
+      "A": "222",
+      "B": "221",
+      "C": "222",
+      "D": "222"
+    },
+    "synth-compress-the-padding": {
+      "A": "122",
+      "B": "022",
+      "C": "222",
+      "D": "222"
+    },
+    "synth-compress-the-padding#2": {
+      "A": "222",
+      "B": "122",
+      "C": "222",
+      "D": "222"
+    },
+    "ground-fact-present": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222"
+    },
+    "ground-fact-present#2": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222"
+    },
+    "ground-fact-absent": {
+      "A": "212",
+      "B": "222",
+      "C": "212",
+      "D": "221"
+    },
+    "ground-fact-absent#2": {
+      "A": "202",
+      "B": "212",
+      "C": "212",
+      "D": "222"
+    },
+    "science-attention": {
+      "A": "212",
+      "B": "211",
+      "C": "222",
+      "D": null
+    },
+    "science-attention#2": {
+      "A": "222",
+      "B": "221",
+      "C": null,
+      "D": "211"
+    },
+    "writing-cold-email": {
+      "A": null,
+      "B": "212",
+      "C": "212",
+      "D": "212"
+    },
+    "writing-cold-email#2": {
+      "A": "212",
+      "B": "211",
+      "C": "222",
+      "D": "211"
+    },
+    "writing-eli5-rewrite": {
+      "A": "221",
+      "B": "222",
+      "C": "222",
+      "D": "221"
+    },
+    "writing-eli5-rewrite#2": {
+      "A": "222",
+      "B": "222",
+      "C": "212",
+      "D": "212"
+    }
+  }
+}

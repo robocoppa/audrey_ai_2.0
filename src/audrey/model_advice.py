@@ -34,7 +34,7 @@ _WORKFLOW_BLURBS = {
 _DIRECT_BLURBS = {"local": "Direct local chat", "cloud": "Direct cloud chat"}
 _MODEL_TERM = re.compile(
     r"\b(?:models?|llms?|llama|ollama|qwen|deepseek|glm|hy4|ergo|kimi|minimax|"
-    r"gemma|nemotron|muse|autotrust|clef|nimble|laguna|ornith|llava|nomic|"
+    r"gemma|nemotron|mistral|muse|autotrust|clef|nimble|laguna|ornith|llava|nomic|"
     r"embeddinggemma|medgemma|granite|tev1|whisper|audrey\s+(?:auto|fast|deep|local|cloud|research))"
     r"(?=\W|\d|$)", re.IGNORECASE,
 )

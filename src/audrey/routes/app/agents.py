@@ -26,6 +26,7 @@ from audrey.app_state.agents import (
     AgentTaskAccessError,
     AgentTaskConflictError,
     AgentTaskError,
+    CodingPermission,
     WorkspaceTestReceipt,
 )
 from audrey.auth import require_scope
@@ -177,6 +178,7 @@ class AgentTaskResponse(BaseModel):
     attempts: int
     private_required: bool = False
     coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
+    coding_permissions: list[CodingPermission] | None = Field(default=None, exclude_if=lambda value: value is None)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
@@ -224,6 +226,7 @@ class AgentCreateRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=200)
     project_id: str | None = Field(default=None, min_length=1, max_length=300)
     coding_workspace: bool = Field(default=False, strict=True)
+    coding_permissions: list[CodingPermission] | None = Field(default=None, max_length=3)
     knowledge_entry_id: str | None = Field(default=None, min_length=1, max_length=300)
     knowledge_entry_revision: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     file_ids: list[Annotated[str, Field(min_length=1, max_length=200, strict=True)]] = Field(
@@ -240,6 +243,10 @@ class AgentCreateRequest(BaseModel):
             raise ValueError("Selected files require a Project.")
         if self.coding_workspace and self.project_id is None:
             raise ValueError("A Coding workspace requires a Project.")
+        if self.coding_permissions is not None and (
+            not self.coding_workspace or len(set(self.coding_permissions)) != len(self.coding_permissions)
+        ):
+            raise ValueError("Choose distinct permissions for a Coding workspace.")
         if len(set(self.file_ids)) != len(self.file_ids):
             raise ValueError("Choose each file only once.")
         return self
@@ -348,7 +355,8 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        limits=settings.task_limits(coding_workspace=body.coding_workspace),
                                        knowledge_entry_id=body.knowledge_entry_id,
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
-                                       knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace)
+                                       knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace,
+                                       coding_permissions=body.coding_permissions)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:
         raise HTTPException(status_code=503, detail=str(error)) from None

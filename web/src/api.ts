@@ -641,6 +641,15 @@ export interface AgentWorkCheckpoint {
   saved_at: string;
 }
 
+export interface AgentTestIssue {
+  test_id: string;
+  kind: "failure" | "error";
+  exception: string;
+  message: string;
+  path: string | null;
+  line: number | null;
+}
+
 export interface AgentTestResult {
   revision: number;
   preset: "python-unittest";
@@ -649,6 +658,8 @@ export interface AgentTestResult {
   tests_run: number;
   failures: number;
   errors: number;
+  issues?: AgentTestIssue[];
+  omitted_issues?: number;
   skipped: number;
   duration_ms: number;
   output: string;
@@ -657,11 +668,15 @@ export interface AgentTestResult {
   current: boolean;
 }
 
+const CODING_PERMISSIONS = ["edit", "test", "export"] as const;
+export type CodingPermission = typeof CODING_PERMISSIONS[number];
+
 export interface AgentTask {
   title?: string;
   summary?: boolean;
   private_required?: boolean;
   coding_workspace?: boolean;
+  coding_permissions?: CodingPermission[];
   test_result?: AgentTestResult;
   id: string;
   objective: string;
@@ -782,9 +797,48 @@ function checkpointText(value: unknown, bytes: number): value is string {
   return typeof value === "string" && Boolean(value.trim()) && new TextEncoder().encode(value).byteLength <= bytes;
 }
 
+function issueText(value: unknown, limit: number): value is string {
+  return typeof value === "string" && Array.from(value).length <= limit
+    && !/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(value);
+}
+
+function validTestIssues(test: AgentTestResult): boolean {
+  const { issues, omitted_issues: omitted } = test;
+  if (issues === undefined && omitted === undefined) return true; // Earlier test runs only saved the console.
+  if (test.status !== "failed" || test.exit_code !== 1 || test.failures + test.errors === 0
+    || !Array.isArray(issues) || issues.length > 32
+    || omitted === undefined || !Number.isSafeInteger(omitted) || omitted < 0
+    || issues.length + omitted !== test.failures + test.errors) return false;
+  let failures = 0;
+  for (const issue of issues) {
+    if (!issue || typeof issue !== "object" || Object.keys(issue).length !== 6
+      || (issue.kind !== "failure" && issue.kind !== "error")
+      || !issueText(issue.test_id, 300) || !issue.test_id.trim()
+      || !issueText(issue.exception, 96) || !issue.exception.trim()
+      || !issueText(issue.message, 240)) return false;
+    if (issue.path === null) {
+      if (issue.line !== null) return false;
+    } else if (typeof issue.path !== "string" || issue.path.length > 200 || !issue.path.endsWith(".py")
+      || !issue.path.split("/").every((part) => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}$/u.test(part) && !part.endsWith("."))
+      || issue.line === null || !Number.isSafeInteger(issue.line) || issue.line < 1 || issue.line > 65536) return false;
+    if (issue.kind === "failure") failures++;
+  }
+  return failures <= test.failures && issues.length - failures <= test.errors
+    && new TextEncoder().encode(JSON.stringify(issues)).byteLength <= 16384;
+}
+
+function validCodingPermissions(value: unknown): value is CodingPermission[] {
+  return Array.isArray(value) && value.length <= CODING_PERMISSIONS.length
+    && value.every((permission) => CODING_PERMISSIONS.includes(permission))
+    && new Set(value).size === value.length;
+}
+
 function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.private_required !== undefined && typeof task.private_required !== "boolean") {
     throw new ApiError(502, "The saved agent's processing mode could not be read. Refresh this agent.");
+  }
+  if (task?.coding_permissions !== undefined && (task.coding_workspace !== true || !validCodingPermissions(task.coding_permissions))) {
+    throw new ApiError(502, "The saved coding permissions could not be read. Refresh this agent.");
   }
   if (task?.test_result !== undefined) {
     const test = task.test_result;
@@ -795,6 +849,7 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
       || typeof test.output !== "string" || new TextEncoder().encode(test.output).byteLength > 4096
       || (test.exit_code !== null && !Number.isSafeInteger(test.exit_code))
       || [test.tests_run, test.failures, test.errors, test.skipped, test.duration_ms].some((n) => !Number.isSafeInteger(n) || n < 0)
+      || !validTestIssues(test)
       || (test.status === "passed" && (test.exit_code !== 0 || test.tests_run <= test.skipped || test.failures || test.errors))
       || (test.status === "no_tests" && (test.tests_run > test.skipped || test.failures || test.errors))) {
       throw new ApiError(502, "The saved test result could not be read. Refresh this agent.");
@@ -880,10 +935,14 @@ export function getAgentTask(taskId: string, signal?: AbortSignal): Promise<Agen
 
 export function createAgentTask(
   objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number },
-  fileIds?: string[], options?: { codingWorkspace?: boolean },
+  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[] },
 ): Promise<AgentTask> {
   if (options?.codingWorkspace && !projectId) {
     return Promise.reject(new ApiError(422, "Choose a Project for the coding workspace."));
+  }
+  const permissions = options?.codingPermissions;
+  if (permissions !== undefined && (!options?.codingWorkspace || !validCodingPermissions(permissions))) {
+    return Promise.reject(new ApiError(422, "Choose valid coding workspace permissions."));
   }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
@@ -895,7 +954,8 @@ export function createAgentTask(
     body: JSON.stringify({ objective, request_id: requestId, ...(projectId !== undefined ? { project_id: projectId } : {}),
       ...(origin ? { knowledge_entry_id: origin.id, knowledge_entry_revision: origin.revision } : {}),
       ...(fileIds?.length ? { file_ids: fileIds } : {}),
-      ...(options?.codingWorkspace ? { coding_workspace: true } : {}) }),
+      ...(options?.codingWorkspace ? { coding_workspace: true } : {}),
+      ...(permissions && permissions.length < CODING_PERMISSIONS.length ? { coding_permissions: permissions } : {}) }),
   }).then(readAgentTaskFiles);
 }
 

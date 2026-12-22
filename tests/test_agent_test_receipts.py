@@ -28,6 +28,17 @@ def _receipt(**changes):
     }
 
 
+def _issue(**changes):
+    return {
+        "test_id": "tests.py::TestCounter.test_total", "kind": "failure", "exception": "AssertionError",
+        "message": "private assertion", "path": "lib.py", "line": 1, **changes,
+    }
+
+
+def _failed(**changes):
+    return {"status": "failed", "exit_code": 1, "failures": 1, "issues": [_issue()], "omitted_issues": 0, **changes}
+
+
 def _save(store, task, **changes):
     with store._lock, write_transaction(store._conn):
         record = store.agents._lease(**_lease(task))
@@ -56,6 +67,44 @@ def test_nonpassing_receipts_keep_known_diagnostics_and_null_exit_codes(status):
     assert validate_test_receipt(receipt) == receipt
 
 
+@pytest.mark.parametrize("changes", [
+    {"test_id": " "}, {"test_id": "x" * 301}, {"test_id": "name\nnext"}, {"test_id": "\u202eabc"},
+    {"exception": ""}, {"exception": "e" * 97}, {"exception": "\u2066error"}, {"kind": "passed"},
+    {"message": "x" * 241}, {"message": "\ud800"}, {"message": "\x1b[31m"}, {"message": "\u2028"},
+    {"path": "../bad.py"}, {"path": "/lib.py"}, {"path": "lib.js"}, {"path": None}, {"line": None},
+    {"line": True}, {"line": 0}, {"line": 65537}, {"command": "unexpected"},
+])
+def test_unsafe_test_issue_rejected_without_echoing_guest_fields(changes):
+    with pytest.raises(AgentTaskError, match="Invalid coding test result") as exc:
+        validate_test_receipt(_receipt(**_failed(issues=[_issue(**changes)])))
+    assert "private assertion" not in str(exc.value)
+
+
+@pytest.mark.parametrize("changes", [
+    {"issues": None}, {"omitted_issues": None}, {"omitted_issues": False}, {"omitted_issues": -1},
+    {"omitted_issues": 1}, {"issues": [_issue(kind="error")]}, {"failures": 0, "errors": 1},
+    {"failures": 33, "issues": [_issue()] * 33},
+    {"failures": 20, "issues": [_issue(message="🧭" * 240)] * 20},
+    {"exit_code": 0}, {"status": "timeout"}, {"status": "error"},
+    {"status": "passed", "failures": 0, "exit_code": 0, "issues": []},
+])
+def test_inconsistent_or_oversized_test_diagnostics_are_rejected(changes):
+    with pytest.raises(AgentTaskError):
+        validate_test_receipt(_receipt(**_failed(**changes)))
+
+
+def test_diagnostics_require_all_fields_and_allow_omitted_or_unlocated_errors():
+    issue = _issue(path=None, line=None, kind="error", exception="ImportError", message="")
+    receipt = _receipt(**_failed(issues=[_issue(), issue], failures=4, errors=5, omitted_issues=7))
+    assert validate_test_receipt(receipt) == receipt
+    for field in ("issues", "omitted_issues"):
+        with pytest.raises(AgentTaskError):
+            validate_test_receipt({k: v for k, v in receipt.items() if k != field})
+    for field in issue:
+        with pytest.raises(AgentTaskError):
+            validate_test_receipt({**receipt, "issues": [_issue(), {k: v for k, v in issue.items() if k != field}]})
+
+
 async def test_coding_test_result_is_bounded_replaced_and_retained_on_restart_and_rerun(state):
     _, task, owner = await _coding_task(state, "VALUE = 1")
     repo = state.store.agents
@@ -73,8 +122,9 @@ async def test_coding_test_result_is_bounded_replaced_and_retained_on_restart_an
     work = await _step(state, task, "research")
     assert work["test_result"] == first
     state.clock.advance(2)
-    second = _save(state.store, work, status="failed", exit_code=1, failures=1, output="AssertionError")
+    second = _save(state.store, work, **_failed(output="AssertionError"))
     assert second["tested_at"] == state.clock().isoformat() and second["current"]
+    assert second["issues"] == [_issue()] and second["omitted_issues"] == 0
     assert repo.response_snapshot(user_id=owner["user_id"], tasks=[current])[0]["test_result"] == second
     saved = await _step(state, work, "review")
     completed = await repo.complete(**_lease(saved), result="One test failed.")
@@ -159,8 +209,13 @@ async def test_only_owned_detail_returns_saved_result_and_never_accepts_client_s
     assert detail.headers["cache-control"] == "private, no-store"
     assert detail.json()["private_required"] is private
     assert "test_result" not in repr(detail.json()["steps"])
+    receipt = _save(agents.store, task, **_failed(errors=1, omitted_issues=1, output="private diagnostics"))
+    detail = await agents.client.get(path)
+    assert detail.json()["test_result"] == receipt
+    assert "private assertion" not in repr(detail.json()["steps"])
     assert "test_result" not in (await agents.client.get("/api/agents")).text
-    assert "private diagnostics" not in (await agents.client.get(f"{path}/events")).text
+    events = (await agents.client.get(f"{path}/events")).text
+    assert "private diagnostics" not in events and "private assertion" not in events
     agents.current[0] = agents.owners[1]
     assert (await agents.client.get(path)).status_code == 404
     assert (await agents.client.get("/api/agents")).json() == {"items": []}

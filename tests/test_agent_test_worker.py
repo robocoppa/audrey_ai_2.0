@@ -17,7 +17,7 @@ from test_agent_executor import (
 )
 from test_agent_executor import file_state as file_state
 from test_agent_executor import state as state
-from test_agent_test_receipts import _receipt
+from test_agent_test_receipts import _failed, _issue, _receipt
 from test_coding_workspaces import _coding_task, _edit
 
 from audrey import agent_test_worker
@@ -47,6 +47,27 @@ async def _worker(tmp_path, monkeypatch, answer):
     monkeypatch.setattr(agent_test_worker, "SOCKET", str(path))
     async with await asyncio.start_unix_server(handle, path=path, limit=2**21):
         yield received, closed
+
+
+@pytest.mark.parametrize(("path", "line", "valid"), [
+    ("lib.py", 3, True), ("lib.py", 4, False), ("tests.py", 1, True), ("tests.py", 2, False),
+    (None, None, True), ("external.py", 1, False), ("empty.py", 1, False),
+])
+async def test_diagnostic_location_must_exist_in_submitted_tree(tmp_path, monkeypatch, path, line, valid):
+    snapshot = {"revision": 1, "files": {
+        "lib.py": "# comment\r\n# second\rpass\n", "tests.py": "import unittest", "empty.py": "",
+    }}
+    receipt = _receipt(**_failed(issues=[_issue(path=path, line=line)]))
+
+    async def answer(_):
+        return receipt
+
+    async with _worker(tmp_path, monkeypatch, answer):
+        if valid:
+            assert await agent_test_worker.run_workspace_tests(snapshot, lambda: None) == receipt
+        else:
+            with pytest.raises(agent_test_worker.TestWorkerUnavailableError):
+                await agent_test_worker.run_workspace_tests(snapshot, lambda: None)
 
 
 @pytest.mark.parametrize("private", [False, True])

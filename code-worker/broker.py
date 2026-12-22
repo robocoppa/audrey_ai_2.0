@@ -22,6 +22,7 @@ JOB_SECONDS = 10
 MAX_QUEUED = 4
 _PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_UNSAFE_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 _COUNTS = ("tests_run", "failures", "errors", "skipped")
 _CANARY = {"test_canary.py": (
     "import unittest\n"
@@ -65,9 +66,44 @@ def _request(raw: bytes) -> dict:
     return job
 
 
-def _result(raw: bytes) -> dict:
+def _check_issues(result: dict, files: dict[str, str]) -> None:
+    """Guest test names, errors and traceback paths are untrusted."""
+    issues, omitted = result["issues"], result["omitted_issues"]
+    if (result["status"] != "failed" or not isinstance(issues, list) or len(issues) > 32
+            or type(omitted) is not int or omitted < 0
+            or len(issues) + omitted != result["failures"] + result["errors"]
+            or len(json.dumps(issues, ensure_ascii=False, separators=(",", ":")).encode()) > 16384):
+        raise ValueError
+    remaining = {"failure": result["failures"], "error": result["errors"]}
+    for issue in issues:
+        if not isinstance(issue, dict) or issue.keys() != {"test_id", "kind", "exception", "message", "path", "line"}:
+            raise ValueError
+        kind = issue["kind"]
+        if kind not in ("failure", "error") or not remaining[kind]:
+            raise ValueError
+        remaining[kind] -= 1
+        for field, limit in (("test_id", 300), ("exception", 96), ("message", 240)):
+            value = issue[field]
+            if (not isinstance(value, str) or len(value) > limit or _UNSAFE_TEXT.search(value)
+                    or (field != "message" and not value.strip())):
+                raise ValueError
+        path, line = issue["path"], issue["line"]
+        if path is None and line is None:
+            continue
+        if not isinstance(path, str) or type(line) is not int:
+            raise ValueError
+        # Syntax errors at EOF can point past the final physical line. Keep
+        # the diagnostic but never return a location outside the tested tree.
+        source = files.get(path, "").replace("\r\n", "\n").replace("\r", "\n")
+        lines = source.count("\n") + int(bool(source) and not source.endswith("\n"))
+        if not path.endswith(".py") or not 1 <= line <= min(lines, 65536):
+            issue["path"] = issue["line"] = None
+
+
+def _result(raw: bytes, files: dict[str, str]) -> dict:
     result = json.loads(raw.decode(), object_pairs_hook=_unique)
-    if not isinstance(result, dict) or result.keys() != {*_COUNTS, "status", "exit_code", "output", "truncated"}:
+    required = {*_COUNTS, "status", "exit_code", "output", "truncated"}
+    if not isinstance(result, dict) or result.keys() not in (required, required | {"issues", "omitted_issues"}):
         raise ValueError
     status, code, output = result["status"], result["exit_code"], result["output"]
     if (status not in ("passed", "failed", "no_tests", "timeout", "error")
@@ -79,6 +115,10 @@ def _result(raw: bytes) -> dict:
     if status == "passed" and (code != 0 or result["tests_run"] <= result["skipped"]
                                or result["errors"] or result["failures"]):
         raise ValueError
+    if status == "failed" and (code != 1 or not (result["failures"] or result["errors"])):
+        raise ValueError
+    if "issues" in result:
+        _check_issues(result, files)
     return result
 
 
@@ -106,7 +146,7 @@ async def run_job(files: dict[str, str]) -> dict:
                     raise TimeoutError
                 if code != 0:
                     raise ValueError
-                return _result(raw)
+                return _result(raw, files)
         except TimeoutError:
             return {
                 "status": "timeout", "exit_code": None, **dict.fromkeys(_COUNTS, 0),

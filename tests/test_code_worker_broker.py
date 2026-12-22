@@ -91,6 +91,54 @@ def test_broker_rejects_invalid_envelopes(raw):
         broker._request(raw)
 
 
+_ISSUE = {"test_id": "pkg/tests.py::Tests.test_data", "kind": "error", "exception": "ValueError",
+          "message": "bad fixture", "path": "pkg/tests.py", "line": 2}
+_FAILED = {"status": "failed", "exit_code": 1, "failures": 0, "errors": 2, "tests_run": 2,
+           "skipped": 0, "output": "", "truncated": True, "issues": [_ISSUE], "omitted_issues": 1}
+_SOURCES = {"pkg/tests.py": "class Tests:\r\n    pass\r", "notes.txt": "a\nb"}
+
+
+def test_diagnostics_have_their_own_budget_and_allow_legacy_results():
+    assert broker._result(_line(_FAILED), _SOURCES) == _FAILED
+    legacy = {k: v for k, v in _FAILED.items() if k not in ("issues", "omitted_issues")}
+    assert broker._result(_line(legacy), _SOURCES) == legacy
+    for field in ("issues", "omitted_issues"):
+        with pytest.raises(ValueError):
+            broker._result(_line({**legacy, field: _FAILED[field]}), _SOURCES)
+
+
+@pytest.mark.parametrize("edit", [
+    {"status": "passed"}, {"status": "timeout"}, {"exit_code": 0},
+    {"omitted_issues": -1}, {"omitted_issues": True}, {"omitted_issues": 0},
+    {"errors": 0, "failures": 2}, {"issues": [_ISSUE] * 33, "errors": 34},
+    {"issues": [{**_ISSUE, "message": "🌲" * 240}] * 16, "errors": 17},
+    {"issues": "secret"}, {"issues": [None]},
+])
+def test_broker_rejects_inconsistent_or_oversized_diagnostics(edit):
+    with pytest.raises(ValueError):
+        broker._result(_line({**_FAILED, **edit}), _SOURCES)
+
+
+@pytest.mark.parametrize("edit", [
+    {"test_id": ""}, {"test_id": " "}, {"test_id": "x" * 301}, {"exception": "x" * 97},
+    {"message": "x" * 241}, {"message": "\x1b[34m"}, {"message": "first\nsecond"},
+    {"exception": "\ud800"}, {"test_id": "\u202e"}, {"kind": "oops"}, {"kind": []},
+    {"path": None}, {"line": None}, {"line": True}, {"path": []}, {"extra": "invalid"},
+])
+def test_broker_rejects_invalid_issue_fields(edit):
+    with pytest.raises(ValueError):
+        broker._result(_line({**_FAILED, "issues": [{**_ISSUE, **edit}]}), _SOURCES)
+
+
+@pytest.mark.parametrize("edit", [
+    {"line": 0}, {"line": 3}, {"path": "notes.txt"}, {"path": "../outside.py"},
+    {"path": "missing.py"}, {"path": None, "line": None},
+])
+def test_broker_keeps_diagnostic_without_untrusted_location(edit):
+    receipt = broker._result(_line({**_FAILED, "issues": [{**_ISSUE, **edit}]}), _SOURCES)
+    assert receipt["issues"] == [{**_ISSUE, "path": None, "line": None}]
+
+
 async def _connect(path):
     async with asyncio.timeout(3):
         while True:

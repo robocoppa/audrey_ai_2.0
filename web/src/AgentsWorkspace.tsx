@@ -15,6 +15,8 @@ import {
   listProjects,
   type AgentTask,
   type AgentTaskStatus,
+  type CodingPermission,
+  type AgentTestIssue,
   type AgentTestResult,
   type AgentInputRequest,
   type AudreyProject,
@@ -25,6 +27,7 @@ import {
 } from "./api";
 import "./AgentsWorkspace.css";
 import { AgentOutputs, AgentWorkspaceDownload } from "./AgentOutputs";
+import { AgentCodingBadge, AgentCodingOptions } from "./AgentCodingOptions";
 import { AgentRecentActivity } from "./AgentRecentActivity";
 import { AgentFileInputsView, AgentFilePicker } from "./AgentFileInputs";
 import { WatchesWorkspace } from "./WatchesWorkspace";
@@ -82,6 +85,8 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         outputs: task.outputs ?? saved.outputs,
         // Summaries omit tests. Detail reads recheck the workspace even when the task revision stays the same.
         test_result: saved.test_result,
+        coding_workspace: task.coding_workspace ?? saved.coding_workspace,
+        coding_permissions: task.coding_permissions ?? saved.coding_permissions,
         file_inputs: task.file_inputs ?? saved.file_inputs,
         input_requests: sameRevision ? saved.input_requests : task.input_requests,
         steps: task.steps.map((step) => {
@@ -350,7 +355,7 @@ function AgentTasksWorkspace({
   const [projectLimits, setProjectLimits] = useState<ProjectLimits>({ max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 });
   const [creatingProject, setCreatingProject] = useState(false);
   const [composerProject, setComposerProject] = useState<AudreyProject | null>(null);
-  const [composerCodingWorkspace, setComposerCodingWorkspace] = useState(false);
+  const [composerCodingPermissions, setComposerCodingPermissions] = useState<CodingPermission[] | null>(null);
   const [composerFiles, setComposerFiles] = useState<{ projectId: string; files: AudreyProjectFile[] } | null>(null);
   const [composerOrigin, setComposerOrigin] = useState<{ id: string; revision: number } | null>(null);
   const [pendingKnowledgeRequest, setPendingKnowledgeRequest] = useState<KnowledgeAgentRequest | null>(null);
@@ -518,14 +523,14 @@ function AgentTasksWorkspace({
           needsChoice = true;
         } else {
           if (composerProject?.id !== request.project.id) setComposerFiles(null);
-          setComposerCodingWorkspace(false);
+          setComposerCodingPermissions(null);
           setObjective(nextObjective); setComposerProject(request.project); setUnavailableProjectId(null);
           setComposerOrigin({ id: knowledgeRequest.entry.id, revision: knowledgeRequest.entry.revision }); setPendingKnowledgeRequest(null);
         }
       } else {
         if (composerProject?.id !== request.project.id) {
           setComposerFiles(null);
-          setComposerCodingWorkspace(false);
+          setComposerCodingPermissions(null);
         }
         setComposerProject(request.project); setUnavailableProjectId(null); setComposerOrigin(null); setPendingKnowledgeRequest(null);
       }
@@ -689,8 +694,8 @@ function AgentTasksWorkspace({
     const requestedOrigin = composerOrigin;
     const requestedFiles = composerFiles?.projectId === requestedProject?.id ? composerFiles?.files ?? [] : [];
     const requestedFileIds = requestedFiles.map(({ id }) => id);
-    const codingWorkspace = Boolean(requestedProject && composerCodingWorkspace);
-    const key = JSON.stringify([trimmedObjective, requestedProject?.id ?? null, requestedOrigin, requestedFileIds, codingWorkspace]);
+    const permissions = requestedProject ? composerCodingPermissions : null;
+    const key = JSON.stringify([trimmedObjective, requestedProject?.id ?? null, requestedOrigin, requestedFileIds, permissions]);
     const navigation = navigationGeneration.current;
     const draftSerial = openedComposerRequest.current;
     busyRef.current = true;
@@ -715,9 +720,10 @@ function AgentTasksWorkspace({
       let task: AgentTask;
       if (!requestedProject) {
         task = await createAgentTask(trimmedObjective, requestId);
-      } else if (codingWorkspace) {
+      } else if (permissions) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined,
-          requestedFileIds.length ? requestedFileIds : undefined, { codingWorkspace });
+          requestedFileIds.length ? requestedFileIds : undefined,
+          { codingWorkspace: true, ...(permissions.length < 3 ? { codingPermissions: permissions } : {}) });
       } else if (requestedFileIds.length) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFileIds);
       } else if (requestedOrigin) {
@@ -730,7 +736,7 @@ function AgentTasksWorkspace({
       knownIds.current?.add(task.id);
       setTasks((current) => mergeTasks(current, [task], deletedIds.current));
       if (draftSerial === openedComposerRequest.current) {
-        setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingWorkspace(false);
+        setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null);
       }
       if (navigation === navigationGeneration.current) {
         select(task.id);
@@ -962,7 +968,7 @@ function AgentTasksWorkspace({
                     <div className="agents-detail-meta">
                       {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                       {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
-                      {selected.coding_workspace === true ? <span className="agents-status">Coding workspace</span> : null}
+                      {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions} /> : null}
                       {notice?.taskId === selected.id ? <span className="agents-task-notice" role="status">{notice.text}</span>
                         : selected.status === "paused" ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
                     </div>
@@ -1005,7 +1011,7 @@ function AgentTasksWorkspace({
                   </div>
                   <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
                     setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
-                    setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCodingWorkspace(false); setComposerError(""); setComposerNotice("");
+                    setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCodingPermissions(null); setComposerError(""); setComposerNotice("");
                   }}>
                     <option value="">None</option>
                     {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
@@ -1016,14 +1022,9 @@ function AgentTasksWorkspace({
                   {projectsError ? <div className="agents-project-error"><p role="alert">{projectsError}</p><button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</button></div> : null}
                   {projectsCursor ? <button className="agents-secondary" type="button" disabled={projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
                   {composerProject?.id === unavailableProjectId ? <p className="agents-project-unavailable" role="alert">The selected Project is unavailable. Choose another Project or None.</p> : null}
-                  {composerProject && composerProject.id !== unavailableProjectId ? <div className="agents-coding-workspace">
-                    <label>
-                      <input type="checkbox" checked={composerCodingWorkspace} disabled={busy} aria-describedby="agent-coding-workspace-help"
-                        onChange={(event) => setComposerCodingWorkspace(event.target.checked)} />
-                      Coding workspace
-                    </label>
-                    <p id="agent-coding-workspace-help">Save and revise this Project’s code. The agent can run Python unit tests in an isolated environment without internet access or extra packages.</p>
-                  </div> : null}
+                  {composerProject && composerProject.id !== unavailableProjectId ? <AgentCodingOptions
+                    permissions={composerCodingPermissions} disabled={busy} onChange={setComposerCodingPermissions}
+                  /> : null}
                   {composerProject && composerProject.id !== unavailableProjectId ? <AgentFilePicker key={composerProject.id}
                     projectId={composerProject.id} privateRequired={composerProject.private_required === true} selected={composerFiles?.projectId === composerProject.id ? composerFiles.files : []}
                     onChange={(files) => setComposerFiles({ projectId: composerProject.id, files })}
@@ -1033,7 +1034,7 @@ function AgentTasksWorkspace({
                     <blockquote>{pendingKnowledgeRequest.entry.text}</blockquote>
                     <div><button className="agents-secondary" type="button" disabled={busy} onClick={() => {
                       if (composerProject?.id !== pendingKnowledgeRequest.project.id) setComposerFiles(null);
-                      setComposerCodingWorkspace(false);
+                      setComposerCodingPermissions(null);
                       setObjective(knowledgeTaskObjective(pendingKnowledgeRequest.entry)); setComposerProject(pendingKnowledgeRequest.project);
                       setComposerOrigin({ id: pendingKnowledgeRequest.entry.id, revision: pendingKnowledgeRequest.entry.revision });
                       setUnavailableProjectId(null); setPendingKnowledgeRequest(null); setComposerError(""); objectiveRef.current?.focus();
@@ -1045,7 +1046,7 @@ function AgentTasksWorkspace({
                 {composerError ? <p className="agents-error" role="alert">{composerError}</p> : null}
                 {composerNotice ? <p className="agents-notice" role="status">{composerNotice}</p> : null}
                 <div className="agents-draft-actions">
-                  {objective || composerOrigin || composerFiles?.files.length || composerCodingWorkspace ? <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingWorkspace(false); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</button> : null}
+                  {objective || composerOrigin || composerFiles?.files.length || composerCodingPermissions ? <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</button> : null}
                   <button className="agents-primary" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</button>
                 </div>
               </form>
@@ -1118,12 +1119,50 @@ function AgentTasksWorkspace({
           projectsRequest.current?.abort();
           setProjects((current) => [project, ...current.filter((item) => item.id !== project.id)]);
           setProjectsLoading(false); setProjectsError(""); setProjectRefresh((value) => value + 1);
-          setComposerProject(project); setComposerFiles(null); setComposerCodingWorkspace(false); setComposerOrigin(null); setPendingKnowledgeRequest(null); setUnavailableProjectId(null);
+          setComposerProject(project); setComposerFiles(null); setComposerCodingPermissions(null); setComposerOrigin(null); setPendingKnowledgeRequest(null); setUnavailableProjectId(null);
           setCreatingProject(false); setComposerError(""); setComposerNotice("Project created and selected. Your task draft is kept.");
           window.requestAnimationFrame(() => objectiveRef.current?.focus());
         }} /> : null}
     </section>
   );
+}
+
+function testCounts(failures: number, errors: number) {
+  return [
+    failures ? `${failures} failure${failures === 1 ? "" : "s"}` : "",
+    errors ? `${errors} error${errors === 1 ? "" : "s"}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function AgentTestIssues({ issues }: { issues: AgentTestIssue[] }) {
+  const groups = new Map<string, AgentTestIssue[]>();
+  for (const issue of issues) {
+    // Without a workspace frame, two tests with the same exception may be unrelated.
+    const key = JSON.stringify([issue.path ?? issue.test_id, issue.line, issue.exception]);
+    const group = groups.get(key) ?? [];
+    group.push(issue);
+    groups.set(key, group);
+  }
+  return <div className="agents-test-issues" role="region" aria-label="Test failures and errors" tabIndex={0}>
+    {Array.from(groups, ([key, group]) => {
+      const first = group[0];
+      const failures = group.filter((issue) => issue.kind === "failure").length;
+      return <details key={key} className="agents-step-details">
+        <summary>
+          <code>{first.path ? `${first.path}:${first.line}` : first.test_id}</code>
+          <bdi>{first.exception}</bdi>
+          <span className="agents-step-save-action">{testCounts(failures, group.length - failures)}</span>
+        </summary>
+        <ul>
+          {group.map((issue, index) => <li key={index}>
+            {failures > 0 && failures < group.length ? <span>{issue.kind === "failure" ? "Failure" : "Error"}</span> : null}
+            {first.path ? <code>{issue.test_id}</code> : null}
+            <bdi>{issue.message || "No message recorded."}</bdi>
+          </li>)}
+        </ul>
+      </details>;
+    })}
+  </div>;
 }
 
 function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (value: string) => string }) {
@@ -1133,10 +1172,10 @@ function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (va
     `Revision ${test.revision}`,
     test.current ? "" : status,
     test.tests_run ? `${test.tests_run} test${test.tests_run === 1 ? "" : "s"}` : "",
-    test.failures ? `${test.failures} failure${test.failures === 1 ? "" : "s"}` : "",
-    test.errors ? `${test.errors} error${test.errors === 1 ? "" : "s"}` : "",
+    testCounts(test.failures, test.errors),
     test.skipped ? `${test.skipped} skipped` : "",
   ].filter(Boolean).map((item) => item.replaceAll(" ", "\u00a0")).join(" · ");
+  const output = test.output ? <pre aria-label="Test output" tabIndex={0}>{test.output}</pre> : null;
   return <details className="agents-tests agents-detail-summary agents-step-details" aria-label="Python tests">
     <summary>
       <strong>Python tests</strong>
@@ -1150,7 +1189,14 @@ function AgentTests({ test, timestamp }: { test: AgentTestResult; timestamp: (va
       {test.exit_code !== null ? ` · Exit code ${test.exit_code}` : null}
       {test.truncated ? " · Output\u00a0shortened" : null}
     </div>
-    {test.output ? <pre aria-label="Test output" tabIndex={0}>{test.output}</pre> : null}
+    {test.issues?.length ? <AgentTestIssues issues={test.issues} /> : null}
+    {test.omitted_issues ? <p className="agents-test-info">
+      {test.omitted_issues} {test.omitted_issues === 1 ? "issue" : "issues"} omitted from the list.
+    </p> : null}
+    {output && test.issues?.length ? <details className="agents-test-console">
+      <summary>Console output</summary>
+      {output}
+    </details> : output}
   </details>;
 }
 

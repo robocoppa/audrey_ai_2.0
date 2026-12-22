@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from typing import Any
 
 from audrey.agent_code_syntax import python_syntax_issues
@@ -19,6 +20,7 @@ from audrey.app_state.agent_projects import token_count
 _PROMPT_RESERVE = 16_384
 _PROMPT_TARGET = 14_000
 _RETRY_TARGET = 9_000
+AGENT_TOOL_RESULT_CHARS = 6000
 _NOTICE = (
     "Earlier tool inputs or source pages were shortened to fit. Tool results record "
     "which operations succeeded. Read the current workspace for exact text before "
@@ -65,10 +67,18 @@ def failure_locations(snapshot: dict, receipt: dict) -> list[dict]:
     locations = []
     seen = set()
     line_starts = {}
-    for path, number in re.findall(
-        r'^ *File "/workspace/([^"\r\n]{1,197}\.py)", line ([1-9][0-9]{0,5})\b',
-        receipt["output"], re.MULTILINE,
-    ):
+    if "issues" in receipt:
+        # Prioritize repeated locations (such as shared setup). The diagnostic
+        # is a lead, not proof of a shared cause. Do not parse guest prints
+        # when we have the actual failure records.
+        counts = Counter((issue["path"], issue["line"]) for issue in receipt["issues"] if issue["path"])
+        frames = [frame for frame, _ in counts.most_common()]
+    else:
+        frames = re.findall(
+            r'^ *File "/workspace/([^"\r\n]{1,197}\.py)", line ([1-9][0-9]{0,5})\b',
+            receipt["output"], re.MULTILINE,
+        )
+    for path, number in frames:
         source = snapshot["files"].get(path)
         line = int(number)
         if not source or (path, line) in seen:
@@ -83,6 +93,37 @@ def failure_locations(snapshot: dict, receipt: dict) -> list[dict]:
             if len(locations) == 6:
                 break
     return locations
+
+
+def test_result_context(snapshot: dict, receipt: dict) -> dict:
+    """Fit a transport copy without losing the stored diagnostics or cutting JSON."""
+    result = dict(receipt)
+    if not receipt["current"] or receipt["revision"] != snapshot["revision"]:
+        # A concurrent edit can invalidate both the failure and its offsets.
+        return {key: value for key, value in result.items() if key not in ("issues", "output", "omitted_issues")}
+    if locations := failure_locations(snapshot, receipt):
+        result["failure_locations"] = locations
+    if "issues" in receipt:
+        # Show one example per distinct failure before filling remaining
+        # space with repetitions. Prefer issues that affect several tests.
+        groups = {}
+        for issue in receipt["issues"]:
+            key = (issue["path"], issue["line"], issue["exception"], issue["kind"])
+            groups.setdefault(key, []).append(issue)
+        ordered = sorted(groups.values(), key=len, reverse=True)
+        result["issues"] = [group[0] for group in ordered] + [issue for group in ordered for issue in group[1:]]
+    # The fixed envelope plus six validated locations fits even with maximum
+    # path lengths. Drop noisy console text first and report hidden issues.
+    while len(json.dumps(result, ensure_ascii=False)) > AGENT_TOOL_RESULT_CHARS:
+        if result["output"]:
+            result["truncated"] = True
+            result["output"] = result["output"][512:]
+        elif result.get("issues"):
+            result["issues"].pop()
+            result["omitted_issues"] += 1
+        else:
+            raise ValueError("Python test metadata exceeds the tool response budget.")
+    return result
 
 
 def coding_stop_detail(stage: str, evidence: dict) -> str:
@@ -194,6 +235,10 @@ def _short_result(message: dict) -> dict:
     if isinstance(result, dict) and result.get("error"):
         return message
     if message.get("name") == "coding_workspace":
+        if isinstance(result, dict) and result.get("preset") == "python-unittest":
+            content = json.dumps({k: v for k, v in result.items()
+                                  if k not in {"issues", "output", "failure_locations", "omitted_issues"}})
+            return {**message, "content": content}
         # Retain list and edit receipts. A shortened read still identifies
         # precisely which path and revision were inspected.
         if not isinstance(result, dict) or "text" not in result:
