@@ -59,6 +59,7 @@ from audrey.agent_dispatch import (
     work_checkpoint_count,
 )
 from audrey.agent_stream import agent_reply
+from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agents import CODING_PERMISSIONS
 from audrey.app_state.titles import normalize_agent_title
 from audrey.background_admission import BackgroundGenerationGate
@@ -1213,9 +1214,6 @@ class ResearchAgentExecutor:
                 repository.fence_execution(**lease)
                 current = repository._lease(**lease)
                 work = next(step for step in current["steps"] if step["id"] == "research")
-                progress = work.get("progress")
-                if progress is not None:
-                    task_context["saved_progress"] = {key: progress[key] for key in ("note", "saved_at")}
                 checkpoints = work.get("work_checkpoints", [])
                 saved_checkpoint_count = work_checkpoint_count(work)
                 if checkpoints:
@@ -1228,14 +1226,26 @@ class ResearchAgentExecutor:
                         task_context["next_work_step"] = previous_action
                 task_context["work_checkpoint_limit"] = work_checkpoint_limit
                 task_context["remaining_work_checkpoints"] = max(0, work_checkpoint_limit - saved_checkpoint_count)
+
         starting_revision = 0
-        if native_step:
+        snapshot = last_work_edit = evidence = None
+
+        async def load_native_context():
+            """Read authoritative outputs and versions after recovering unfinished actions."""
+            nonlocal snapshot, starting_revision, last_work_edit, evidence
             # Work can restart after a question/pause with files already saved.
             # Take canonical metadata under the live lease rather than trusting
             # an incoming task snapshot or a model's claimed file identifiers.
             with self.app.state.application_store._lock:
                 repository.fence_execution(**lease)
                 current = repository._lease(**lease)
+                receipts = repository.actions.receipts_locked(current)
+                if receipts:
+                    task_context["recent_action_receipts"] = receipts
+                if step_id == "research":
+                    work = next(step for step in current["steps"] if step["id"] == "research")
+                    if progress := work.get("progress"):
+                        task_context["saved_progress"] = {key: progress[key] for key in ("note", "saved_at")}
                 task_context["current_output_files"] = [
                     {key: output[key] for key in ("file_id", "filename", "download_url", "created_at", "workspace_revision")
                      if key in output}
@@ -1271,6 +1281,9 @@ class ResearchAgentExecutor:
                     task_context["next_work_step"] = focus
                 if step_id == "review" and task.get("review_repair"):
                     task_context["previous_review_finding"] = task["review_repair"]
+                return test_only and step_id == "research" and work.get("baseline_revision") != starting_revision
+            return False
+
         messages = [
             {"role": "system", "content": prompts[step_id]},
             {
@@ -1455,7 +1468,9 @@ class ResearchAgentExecutor:
             local._require_active()
             await authorize()
             local._require_active()
-            return await repository.start_event(**lease, stage=step_id, kind="tool", tool=name)
+            seq = await repository.start_event(**lease, stage=step_id, kind="tool", tool=name)
+            repository.actions.bind_event(seq)
+            return seq
 
         async def finish_tool(seq, failed, duration_ms):
             local._require_active()
@@ -1469,7 +1484,9 @@ class ResearchAgentExecutor:
 
         refreshed_zip = None
 
-        async def native_call(name: str, arguments: dict):
+        workflow = AgentWorkflow(repository.actions, lease=lease, stage=step_id, tools=tools.names(), coding=coding_workspace)
+
+        async def dispatch_native(call: dict):
             """Use the same scoped dispatch, metering and storage fences as explicit calls."""
             import httpx
 
@@ -1477,9 +1494,13 @@ class ResearchAgentExecutor:
 
             async with httpx.AsyncClient(trust_env=False) as http:
                 return await dispatch_one(
-                    http, tools, {"function": {"name": name, "arguments": arguments}},
-                    max_result_chars=AGENT_TOOL_RESULT_CHARS, timeout_s=30, user_id=principal.storage_namespace,
+                    http, tools, call, max_result_chars=AGENT_TOOL_RESULT_CHARS,
+                    timeout_s=30, user_id=principal.storage_namespace,
                 )
+
+        async def native_call(name: str, arguments: dict):
+            call = {"function": {"name": name, "arguments": arguments}}
+            return (await workflow.dispatch_batch([call], dispatch_native))[0]
 
         async def repair_syntax(snapshot: dict, issue: dict) -> int | None:
             """Save at most one local edit, with both workspace calls bound to the checked revision."""
@@ -1712,7 +1733,17 @@ class ResearchAgentExecutor:
                 (coding_workspace_scope(app=self.app, principal=principal, task=task)
                  if native_workspace else nullcontext()) as workspace,
             ):
-                if test_only and step_id == "research" and not saved_checkpoint_count:
+                if native_step:
+                    await workflow.resume(dispatch_native)
+                    needs_baseline = await load_native_context()
+                    if "recent_action_receipts" in task_context:
+                        messages.insert(-1, {"role": "system", "content": (
+                            "recent_action_receipts records local actions in order. Resume from committed work. "
+                            "Check current versions before relying on earlier results. A committed test run "
+                            "can have failures. A rejected action made no confirmed change."
+                        )})
+                    messages[-1]["content"] = json.dumps(task_context, ensure_ascii=False)
+                if native_step and needs_baseline:
                     if not snapshot["files"]:
                         raise AgentDispatchStoppedError("This Project has no saved source to test.")
                     # Use the same lease, tool accounting and revision checks as
@@ -1752,6 +1783,7 @@ class ResearchAgentExecutor:
                             max_rounds=tool_rounds,
                             final_answer_prompt=round_prompt,
                             yield_at_limit=yield_after_tools if coding_work else None,
+                            dispatch_batch=workflow.dispatch_batch,
                             compress_after_round=tool_rounds + 1,
                             compress_keep_last=20,
                             max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,

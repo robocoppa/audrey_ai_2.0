@@ -11,6 +11,7 @@ Use the shared system when adding or changing a screen.
 | --- | --- |
 | [theme.css](../../web/src/theme.css) | Shared colors, typography, spacing, radii, control sizes, shadows, motion and layers |
 | [styles.css](../../web/src/styles.css) | Global defaults, app shell and established Chat/account/file layouts |
+| [ActionButton.tsx](../../web/src/ActionButton.tsx) and [ActionButton.css](../../web/src/ActionButton.css) | Shared actions, plus icon, interaction states and sizes |
 | [SidebarCreateButton.tsx](../../web/src/SidebarCreateButton.tsx) | Shared sidebar creation action for conversations, Agents, Watches and Projects |
 | [SidebarHeader.tsx](../../web/src/SidebarHeader.tsx) | Fixed creation row, segmented navigation and compact sidebar heading |
 | [SidebarItemButton.tsx](../../web/src/SidebarItemButton.tsx) | Shared selectable history/directory card and text roles |
@@ -132,7 +133,7 @@ new shadow recipes to make an ordinary panel look more prominent.
 | Sidebar text | `--sidebar-heading-size` 1rem; `--sidebar-item-title-size` 0.82rem; `--sidebar-item-meta-size` 0.72rem |
 | Sidebar cards | `--sidebar-item-radius` 0.6rem; `--sidebar-item-padding` 0.72rem 0.75rem; `--sidebar-item-list-gap` 0.2rem |
 | Main title | `--workspace-title-size` 1.3rem; `--workspace-title-line-height` 1.4; `--workspace-content-inset` sets the common content inset |
-| Elevation | `--shadow-sm`, `--shadow-md`, `--shadow-create-hover` |
+| Elevation | `--shadow-sm`, `--shadow-md`, `--shadow-action-hover`, `--shadow-create-hover` |
 
 ## Buttons and controls
 
@@ -145,11 +146,20 @@ new shadow recipes to make an ordinary panel look more prominent.
 | Destructive action | Danger text/border/fill; preserve the existing two-click checkmark confirmation flow where present |
 | Text action | Quiet text treatment for Refresh, disclosure links and low-emphasis navigation |
 
-Use the shared creation component for New conversation, New agent, New watch and
-the Projects workspace's New project action.
-Pass the action, disabled state and accessible name through normal button props.
-Do not layer another primary-button paint class over it: one component owns the
-normal, hover, focus and disabled appearance.
+Use `SidebarCreateButton` for New conversation, New agent, New watch and New
+project in the sidebar. It sets the width and height for `ActionButton`.
+
+Use `ActionButton` elsewhere. The default is a secondary button with
+`type="button"`. Choose `variant="create"` for a new item or workflow. It
+includes the shared plus icon and gradient. A supporting action such as New
+project beside an agent’s project picker can use `plus` on a secondary button.
+Use `primary` for Save or Search, `danger` for Delete and `confirm` for the
+second click. The caller handles confirmation and supplies the accessible name.
+
+The default size is compact. Use `size="md"` alongside form fields. Workspace
+header actions use `--control-height-lg` to keep a 44px target. Set
+`type="submit"` explicitly for form submission. The fill, border and hover
+colors for primary and destructive actions live in the `--action-*` tokens.
 
 Hover should feel like a gentle filled glow, following My Files and the existing
 header buttons. Avoid a bright rim around an otherwise unchanged control.

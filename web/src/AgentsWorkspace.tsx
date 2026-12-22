@@ -2,6 +2,7 @@ import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useM
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { ActionButton } from "./ActionButton";
 import {
   actOnAgentTask,
   answerAgentInput,
@@ -891,7 +892,7 @@ function AgentTasksWorkspace({
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16" /></svg>
           Agent controls
         </button>
-        {composing ? null : <span>Workflow</span>}
+        {composing ? <h2 className="workspace-page-title">New agent</h2> : <span>Workflow</span>}
       </div> : null}
       {sidebarOpen ? <button type="button" className="agents-sidebar-backdrop" tabIndex={-1} aria-label="Dismiss agent controls" onClick={closeSidebar} /> : null}
       <div className="agents-columns" inert={creatingProject ? true : undefined}>
@@ -950,13 +951,13 @@ function AgentTasksWorkspace({
         </aside>
 
         <section className="agents-workflow chat-column" aria-label={composing ? "New agent" : "Selected agent"} ref={detailRef} tabIndex={-1} inert={sidebarOpen ? true : undefined}>
-          {composing ? (
+          {composing ? (!compactNavigation && (
             <div className="thread-header-shell">
               <header className="thread-header agents-detail-header">
                 <h2 className="workspace-page-title">New agent</h2>
               </header>
             </div>
-          ) : selected ? (
+          )) : selected ? (
             <div className="thread-header-shell">
               <header className="thread-header agents-detail-header">
                 <div className="thread-title agents-detail-title">
@@ -988,7 +989,10 @@ function AgentTasksWorkspace({
             <div className="agents-detail-scroll agents-draft-scroll" ref={detailScrollRef}>
               <form className="agents-composer agents-draft-form" onSubmit={submit}>
                 <div className="agents-draft-objective">
-                  <label htmlFor="agent-objective">Task objective</label>
+                  <div className="agents-objective-heading">
+                    <label htmlFor="agent-objective">Task objective</label>
+                    <p id="agent-objective-help">Uses local models. Progress is saved while you’re away.</p>
+                  </div>
                   <textarea
                     id="agent-objective"
                     ref={objectiveRef}
@@ -1001,21 +1005,20 @@ function AgentTasksWorkspace({
                     required
                     disabled={busy}
                   />
-                  <p id="agent-objective-help">Uses local models. Progress is saved while you’re away.</p>
                   {objectiveTooLong(objective) ? <p role="alert" className="agents-error">Shorten the task objective to 6,000 characters and 8,000 UTF-8 bytes before starting. {composerOrigin ? "Your full entry remains saved in Project Knowledge." : "Your draft is kept."}</p> : null}
                 </div>
                 <div className="agents-draft-context">
-                  <div className="agents-project-heading">
-                    <label htmlFor="agent-project">Project <span className="agents-optional">Optional</span></label>
-                    <button ref={newProjectRef} className="agents-refresh agents-create-project" type="button" disabled={busy} onClick={() => setCreatingProject(true)}>New project</button>
+                  <label htmlFor="agent-project">Project <span className="agents-optional">Optional</span></label>
+                  <div className="agents-project-picker">
+                    <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
+                      setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
+                      setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCodingPermissions(null); setComposerError(""); setComposerNotice("");
+                    }}>
+                      <option value="">None</option>
+                      {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
+                    </select>
+                    <ActionButton ref={newProjectRef} size="md" plus disabled={busy} onClick={() => setCreatingProject(true)}>New project</ActionButton>
                   </div>
-                  <select id="agent-project" aria-label="Project" value={composerProject?.id ?? ""} disabled={busy} onChange={(event) => {
-                    setComposerProject(composerProjects.find((project) => project.id === event.target.value) ?? null); setUnavailableProjectId(null);
-                    setComposerOrigin(null); setPendingKnowledgeRequest(null); setComposerFiles(null); setComposerCodingPermissions(null); setComposerError(""); setComposerNotice("");
-                  }}>
-                    <option value="">None</option>
-                    {composerProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}{project.id === unavailableProjectId ? " (unavailable)" : ""}</option>)}
-                  </select>
                   {composerProject?.private_required ? <p className="agents-private-help"><span className="agents-status agents-private-badge">Private</span> Local models and tools. Web access is unavailable.</p> : null}
                   {composerProject ? <p>{PROJECT_CONTEXT_HELP}</p> : null}
                   {projectsLoading ? <p role="status">Loading Projects…</p> : null}
@@ -1046,8 +1049,8 @@ function AgentTasksWorkspace({
                 {composerError ? <p className="agents-error" role="alert">{composerError}</p> : null}
                 {composerNotice ? <p className="agents-notice" role="status">{composerNotice}</p> : null}
                 <div className="agents-draft-actions">
-                  {objective || composerOrigin || composerFiles?.files.length || composerCodingPermissions ? <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</button> : null}
-                  <button className="agents-primary" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</button>
+                  {objective || composerOrigin || composerFiles?.files.length || composerCodingPermissions ? <ActionButton size="md" disabled={busy} onClick={() => { setObjective(""); setComposerOrigin(null); setComposerFiles(null); setComposerCodingPermissions(null); setPendingKnowledgeRequest(null); setComposerError(""); setComposerNotice(""); createRequest.current = null; objectiveRef.current?.focus(); }}>Clear draft</ActionButton> : null}
+                  <ActionButton variant="create" size="md" type="submit" disabled={busy || !objective.trim() || objectiveTooLong(objective) || Boolean(pendingKnowledgeRequest) || composerProject?.id === unavailableProjectId}>{busy ? "Saving…" : "Start agent"}</ActionButton>
                 </div>
               </form>
             </div>
@@ -1309,12 +1312,13 @@ function AgentTaskControls({ task, busy, onAction, onDelete }: {
 
   return (
     <div className="conversation-actions agents-detail-actions" role="group" aria-label="Agent controls">
-      {isMoving(task) ? <button type="button" disabled={busy} onClick={() => onAction("pause")}>Pause</button> : null}
-      {task.status === "paused" ? <button type="button" disabled={busy || agentContextBlocked(task)} onClick={() => onAction("resume")}>Resume</button> : null}
-      {!isFinished(task) ? <button type="button" disabled={busy} onClick={() => onAction("cancel")}>Cancel</button> : null}
+      {isMoving(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("pause")}>Pause</ActionButton> : null}
+      {task.status === "paused" ? <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => onAction("resume")}>Resume</ActionButton> : null}
+      {!isFinished(task) ? <ActionButton type="button" disabled={busy} onClick={() => onAction("cancel")}>Cancel</ActionButton> : null}
       {isFinished(task) ? <>
-        <button type="button" disabled={busy || agentContextBlocked(task)} onClick={() => { setConfirmingDelete(false); onAction("rerun"); }}>Run again</button>
-        <button
+        <ActionButton type="button" disabled={busy || agentContextBlocked(task)} onClick={() => { setConfirmingDelete(false); onAction("rerun"); }}>Run again</ActionButton>
+        <ActionButton
+          variant={confirmingDelete ? "confirm" : "danger"}
           type="button"
           className={`danger-button${confirmingDelete ? " confirming-delete" : ""}`}
           aria-label={confirmingDelete ? "Confirm delete task" : "Delete task"}
@@ -1331,7 +1335,7 @@ function AgentTaskControls({ task, busy, onAction, onDelete }: {
           onKeyDown={(event) => {
             if (event.key === "Escape") setConfirmingDelete(false);
           }}
-        >{confirmingDelete ? "✓" : "Delete task"}</button>
+        >{confirmingDelete ? "✓" : "Delete task"}</ActionButton>
       </> : null}
     </div>
   );

@@ -6,7 +6,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-4);
-  padding-right: clamp(1.25rem, 4vw, 4rem);
+  padding-right: var(--workspace-content-inset);
 }
 
 .app-workspace-navigation button[aria-expanded="true"] {
@@ -19,11 +19,8 @@
 .app-primary-workspaces { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
 .app-primary-workspaces > .app-workspace-view { min-width: 0; }
 .app-search-backdrop { position: absolute; z-index: 39; inset: 0; padding: 0; border: 0; background: color-mix(in srgb, var(--surface-inset) 60%, transparent); cursor: default; }
-.app-project-link-error { position: absolute; z-index: 45; top: 0.6rem; left: 1rem; right: 1rem; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: 0.7rem var(--space-4); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); border-radius: var(--radius-control); color: var(--danger); background: var(--surface-raised); font-size: var(--font-size-body); overflow-wrap: anywhere; }
-.app-project-link-error p { margin: 0; }
-.app-project-link-error button { flex: none; }
 .app-project-link-error { position: absolute; z-index: 38; top: 0.75rem; right: 1rem; left: 1rem; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--danger); border-radius: var(--radius-control); background: var(--surface); color: var(--danger); font-size: 0.82rem; }
-.app-project-link-error p { margin: 0; }
+.app-project-link-error p { margin: 0; overflow-wrap: anywhere; }
 .app-project-link-error button { flex: none; min-width: 2.75rem; min-height: var(--control-height-lg); border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text); cursor: pointer; }
 
 .topbar :is(.app-workspace-navigation :is(a, button), .workspace-header-button, .my-files-button, .session-name, .admin-button, .logout-button, .session-retry-button) {
@@ -35,7 +32,7 @@
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   background: color-mix(in srgb, var(--accent-soft) 22%, transparent);
   color: var(--text);
-  box-shadow: var(--focus-glow);
+  box-shadow: var(--shadow-action-hover);
 }
 
 .topbar :is(.app-workspace-navigation :is(a, button), .workspace-header-button, .my-files-button, .session-name, .admin-button, .logout-button, .session-retry-button):focus-visible {
@@ -45,9 +42,58 @@
   box-shadow: var(--focus-glow);
 }
 
-@media (1100px < width <= 1600px) {
-  .app-header-tools { flex-wrap: wrap; gap: 0.35rem var(--space-3); }
-  .app-header-tools > .session-controls { flex: none; }
+/* Keep the center links reachable even with an admin account and a health alert. */
+.topbar .session-controls {
+  min-width: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap-reverse;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* If the status message needs another line, keep the controls together. */
+.topbar .capability-badge { order: 1; }
+
+.topbar .account-actions {
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.topbar .topbar-files-action {
+  margin: 0;
+  padding-right: var(--space-3);
+}
+
+.topbar :is(.my-files-button, .session-name, .admin-button, .logout-button) {
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.topbar .session-name {
+  min-width: 0;
+  max-width: clamp(5rem, 8vw, 12rem);
+}
+
+@media (min-width: 1101px) {
+  .app-shell-ready > .topbar {
+    padding-block: var(--space-3);
+    column-gap: var(--space-3);
+  }
+}
+
+@media (1100px < width <= 1440px) {
+  .topbar .brand {
+    width: 100%;
+    grid-template-columns: minmax(0, var(--workspace-sidebar-width)) max-content;
+  }
+  .topbar .brand-product { padding-left: clamp(1rem, 25vw - 16.25rem, 3.25rem); }
+  .topbar .app-header-tools { padding-right: var(--space-3); }
+  .topbar .session-controls, .topbar .account-actions { gap: var(--space-1); }
+  .topbar :is(.my-files-button, .session-name, .admin-button, .logout-button) { padding-inline: var(--space-2); }
+  .topbar .session-name { max-width: 5rem; }
 }
 
 @media (max-width: 1100px) {
@@ -58,8 +104,8 @@
 
 @media (max-width: 600px) {
   .app-shell-ready > .topbar > .app-workspace-navigation { grid-column: 1 / -1; grid-row: 2; justify-self: center; max-width: 100%; }
-  .app-workspace-navigation { gap: 0.15rem; }
-  .app-workspace-navigation :is(a, button) { padding-inline: 0.55rem; gap: 0.3rem; font-size: 0.76rem; }
+  .app-workspace-navigation { width: 100%; gap: 0.15rem; }
+  .app-workspace-navigation :is(a, button) { padding-inline: 0.2rem; gap: 0.2rem; font-size: var(--font-size-sm); }
 }
 
 @media (prefers-reduced-motion: reduce) {

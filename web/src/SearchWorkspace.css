@@ -13,12 +13,9 @@
 .search-form > .search-mode { display: flex; align-items: center; gap: var(--space-2); width: fit-content; color: var(--text-soft); font-size: var(--font-size-body-sm); cursor: pointer; }
 .search-mode input { flex: none; margin: 0; accent-color: var(--accent); }
 .search-mode input:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
-.search-workspace button { cursor: pointer; font: inherit; }
+.search-workspace button:where(:not(.action-button)) { cursor: pointer; font: inherit; }
 .search-workspace button:disabled { cursor: default; opacity: 0.55; }
 .search-workspace button:focus-visible, .search-workspace select:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-wide); }
-.search-primary, .search-secondary { min-height: 2.55rem; padding: 0.55rem var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text); background: color-mix(in srgb, var(--surface-raised) 60%, transparent); font-size: var(--font-size-body-sm) !important; font-weight: var(--font-weight-semibold) !important; }
-.search-primary { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent-text); background: color-mix(in srgb, var(--accent-soft) 18%, transparent); }
-.search-primary:hover:not(:disabled), .search-secondary:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 22%, transparent); }
 .search-filter-bar { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); padding-top: 1.2rem; padding-bottom: 1.2rem; }
 .search-kind-filters { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .search-kind-filters button { min-height: 2.35rem; padding: 0.45rem 0.8rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: transparent; color: var(--muted); font-size: var(--font-size-body-sm); }

@@ -823,6 +823,9 @@ test.describe("workspace URLs", () => {
     await expectWorkspace(page, "/agents/new", "New agent");
     await page.getByRole("combobox", { name: "Project" }).selectOption(project.id);
     await page.getByRole("checkbox", { name: "Coding workspace" }).check();
+    const start = page.getByRole("button", { name: "Start agent" });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(start.locator('svg[aria-hidden="true"]')).toBeVisible();
     const mode = page.getByRole("combobox", { name: "Workspace mode" });
     const exports = page.getByRole("checkbox", { name: "Allow file exports" });
     await expect(exports).toBeChecked();
@@ -831,8 +834,14 @@ test.describe("workspace URLs", () => {
     await mode.focus();
     await page.keyboard.press("Tab");
     await expect(exports).toBeFocused();
-    for (const width of [1280, 360]) {
+    for (const width of [1280, 1024, 360]) {
       await page.setViewportSize({ width, height: 720 });
+      if (width > 760) {
+        const controls = await page.getByRole("button", { name: "New agent", exact: true }).boundingBox();
+        const objective = await page.getByRole("textbox", { name: "Task objective" }).boundingBox();
+        expect(controls!.x + controls!.width).toBeLessThan(objective!.x);
+        await expect(start).toBeInViewport({ ratio: 1 });
+      }
       await expect(mode).toHaveValue("Test only");
       await expect(exports).not.toBeChecked();
       await mode.scrollIntoViewIfNeeded();
@@ -871,6 +880,29 @@ test.describe("workspace URLs", () => {
     expect(await page.evaluate(() => JSON.stringify(history.state))).not.toContain("Unsent");
     await page.goForward();
     await expect(chat).toHaveValue("Unsent chat draft");
+  });
+
+  test("fits watch details and schedule side by side on a laptop and stacks them on a phone", async ({ page }) => {
+    await page.route("**/api/watches/preview", (route) => json(route, {
+      occurrences: ["2026-12-18T09:00:00Z", "2026-12-19T09:00:00Z", "2026-12-20T09:00:00Z"],
+    }));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/watches/new");
+    const pane = page.getByRole("region", { name: "Selected watch" });
+    const form = page.getByRole("form", { name: "Create watch" });
+    const details = form.getByRole("group", { name: "Watch details" });
+    const schedule = form.getByRole("group", { name: "Schedule" });
+    await expect(schedule.getByText("Next three checks (UTC)")).toBeVisible();
+    expect((await schedule.boundingBox())!.y).toBeCloseTo((await details.boundingBox())!.y, 0);
+    await expect(form.getByRole("button", { name: "Create watch" })).toBeInViewport({ ratio: 1 });
+    expect(await pane.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+
+    await page.setViewportSize({ width: 360, height: 720 });
+    await details.getByRole("button", { name: "Add another page" }).click();
+    await expect(details.getByRole("textbox", { name: "Additional page URL 2" })).toBeVisible();
+    const box = (await details.boundingBox())!;
+    expect((await schedule.boundingBox())!.y).toBeGreaterThanOrEqual(box.y + box.height);
+    expect(await pane.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   });
 
   test("restores exact agents and watches across tab changes, reload and browser history", async ({ page }) => {
@@ -1439,6 +1471,7 @@ test("opens mobile history on demand and keeps chat and project navigation reach
     if (url.pathname.endsWith("/conversations") || url.pathname.endsWith("/files")) {
       return json(route, { items: [], next_cursor: null, limits });
     }
+    if (url.pathname.endsWith("/knowledge/text")) return json(route, { text: "", revision: "0".repeat(64), max_text_chars: 8000 });
     return json(route, project);
   });
 
@@ -1499,6 +1532,7 @@ test("opens mobile history on demand and keeps chat and project navigation reach
     await expectInViewport(page, button);
   }
 
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("link", { name: "Chat" }).click();
   await historyToggle.click();
   await drawer.getByRole("button", { name: "New project" }).click();
   await expect(page.locator(".sidebar")).toBeHidden();
@@ -2524,6 +2558,9 @@ test("loads older conversation pages without replacing the current page", async 
       await json(route, { items: [], next_cursor: null });
       return;
     }
+    if (url.pathname === "/api/skills") {
+      return json(route, { enabled: true, status: "ready", items: browserSkills() });
+    }
     if (url.pathname === "/api/models") {
       await json(route, { items: browserModels() });
       return;
@@ -2960,6 +2997,9 @@ test("manages personal tokens through the production browser bundle", async ({ p
       await json(route, { items: [], next_cursor: null });
       return;
     }
+    if (url.pathname === "/api/skills") {
+      return json(route, { enabled: true, status: "ready", items: browserSkills() });
+    }
     if (url.pathname === "/api/models") {
       await json(route, { items: browserModels() });
       return;
@@ -3387,7 +3427,7 @@ test("explains and dismisses the mutually exclusive file and tools pickers", asy
   await page.route("**/api/files**", (route) => json(route, browserFileListing([])));
   await page.goto("./");
 
-  const attachButton = page.getByRole("button", { name: "Add files" });
+  const attachButton = page.getByRole("button", { name: "Add files", exact: true });
   const toolsButton = page.getByRole("button", { name: "Tools and skills: Automatic" });
   const picker = page.getByRole("region", { name: "Choose attachments" });
   const skillPicker = page.getByRole("dialog", { name: "Choose how Audrey uses tools" });
@@ -3509,11 +3549,11 @@ test("uploads an image and a document in chat, then sends both with the question
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "Add files" }).click();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
   const input = page.getByLabel("Choose a file from your device");
   await input.setInputFiles({ name: "diagram.png", mimeType: "image/png", buffer: Buffer.from("image") });
   await expect(page.getByRole("button", { name: "Remove attachment diagram.png" })).toBeVisible();
-  await page.getByRole("button", { name: "Add files" }).click();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
   await input.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
   await expect(page.getByRole("button", { name: "Remove attachment notes.txt" })).toBeVisible();
 
@@ -3570,7 +3610,7 @@ test("keeps a video question drafted until the chat upload is ready", async ({ p
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "Add files" }).click();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
   await page.getByLabel("Choose a file from your device")
     .setInputFiles({ name: "clip.mp4", mimeType: "video/mp4", buffer: Buffer.from("video") });
   await expect(page.getByText(/clip.mp4 is processing/)).toBeVisible();
@@ -3686,7 +3726,7 @@ test("attaches an owner file through the minimized AG-UI request", async ({ page
   const savedQuestion = page.locator(".message-user").first();
   await expect(savedQuestion.getByLabel("Attached file field-notes.txt")).toBeVisible();
   await expect(savedQuestion.getByRole("img", { name: "saved-diagram.png" })).toBeVisible();
-  await page.getByRole("button", { name: "Add files" }).click();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
   const picker = page.getByRole("region", { name: "Choose attachments" });
   await picker.getByRole("button", { name: /field-notes\.txt/ }).click();
   await picker.getByRole("button", { name: /portrait-one\.png/ }).click();
@@ -4515,7 +4555,7 @@ test("retries a failed attached question as a fresh owner-bound turn", async ({ 
   });
 
   await page.goto("./");
-  await page.getByRole("button", { name: "Add files" }).click();
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
   await page.getByRole("region", { name: "Choose attachments" })
     .getByRole("button", { name: /retry-notes\.txt/ }).click();
   const composer = page.getByRole("textbox", { name: "Ask Audrey" });
@@ -4674,6 +4714,27 @@ test("recovers a reloaded active attached run and retries after stopping it", as
   expect(posts).toBe(1);
   expect(attachmentIds).toEqual(["file_reload"]);
   await expect(page.getByText(/HTTP 409/)).toHaveCount(0);
+});
+
+test("keeps the workspace tabs centered and clickable beside the admin controls", async ({ page }) => {
+  await mockAudreyApi(page, undefined, [], undefined, {
+    ...browserTester(), display_name: "Alexandrietta Example", role: "admin", groups: ["users", "admins"],
+  });
+  await page.goto("./");
+  const nav = page.getByRole("navigation", { name: "Workspaces" });
+  const projects = nav.getByRole("link", { name: "Projects" });
+  const tools = page.getByRole("group", { name: "Session controls" });
+  for (const width of [1101, 1280, 1441]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(tools.getByRole("button", { name: "Admin Panel" })).toBeVisible();
+    const bounds = (await nav.boundingBox())!;
+    expect(Math.abs(bounds.x + bounds.width / 2 - width / 2)).toBeLessThan(1);
+    expect((await tools.boundingBox())!.x).toBeGreaterThanOrEqual(bounds.x + bounds.width);
+    await projects.click({ trial: true });
+    await nav.getByRole("button", { name: "Open Search" }).click({ trial: true });
+  }
+  await projects.click();
+  await expect(page.getByRole("button", { name: "New project", exact: true })).toBeVisible();
 });
 
 test("matches the Project conversation action to New agent on desktop and mobile", async ({ page }) => {
@@ -4895,9 +4956,14 @@ test("creates and manages a personal project without losing conversations or fil
   await expect(page.getByRole("textbox", { name: "Ask Audrey" })).toBeFocused();
   await page.getByRole("navigation", { name: "Project breadcrumb" }).getByRole("button", { name: "Renamed launch" }).click();
   await page.getByRole("region", { name: "Project conversations" }).getByRole("button", { name: "New conversation in project" }).click();
+  // The previous thread stays mounted with the same breadcrumb until the new draft opens.
+  await expect(page).toHaveURL(/\/chat\/con_project_2$/u);
+  await expect(page.getByRole("textbox", { name: "Ask Audrey" })).toBeFocused();
   await page.getByRole("navigation", { name: "Project breadcrumb" }).getByRole("button", { name: "Renamed launch" }).click();
-  await expect(page.getByRole("region", { name: "Project conversations" }).getByText("New conversation")).toHaveCount(2);
+  await expect(page.getByRole("region", { name: "Project conversations" })
+    .getByRole("listitem").filter({ hasText: "New conversation" })).toHaveCount(2);
 
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("link", { name: "Chat" }).click();
   const ordinaryHistory = page.getByRole("navigation", { name: "Conversation history" });
   await ordinaryHistory.getByRole("button", { name: /^Ordinary conversation/u }).click();
   await expect(page.getByRole("textbox", { name: "Ask Audrey" })).not.toBeFocused();
@@ -4910,7 +4976,7 @@ test("creates and manages a personal project without losing conversations or fil
   await projectSidebar.getByRole("button", { name: "Renamed launch", exact: true }).click();
   const projectActions = page.locator(".project-home-header .project-management-actions");
   const deleteProject = projectActions.getByRole("button", { name: "Delete project", exact: true });
-  await expect(deleteProject).toHaveAccessibleDescription(/Conversations and files will be kept/u);
+  await expect(deleteProject).toHaveAccessibleDescription(/conversations and files will be kept/iu);
   await deleteProject.click();
   const confirmDelete = projectActions.getByRole("button", { name: "Confirm delete project", exact: true });
   await expect(confirmDelete).toHaveText("✓");
@@ -4920,6 +4986,8 @@ test("creates and manages a personal project without losing conversations or fil
   await expect(projectActions.getByRole("button", { name: "Edit project", exact: true })).toBeDisabled();
   await expect(projectActions.getByRole("button").filter({ hasText: "Deleting…" })).toBeDisabled();
   releaseDelete();
+  await expect(page.getByRole("heading", { name: "Your projects" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("link", { name: "Chat" }).click();
   await expect(projectSidebar.getByRole("button", { name: "Renamed launch", exact: true })).toHaveCount(0);
   expect(conversations.every(({ project_id }) => project_id === null)).toBe(true);
   expect(readyFiles).toHaveLength(2);

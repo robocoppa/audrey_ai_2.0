@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 
+import { ActionButton } from "./ActionButton";
 import { ApiError, getProjectKnowledgeText, saveProjectKnowledgeText, type AudreyProject, type ProjectKnowledgeText } from "./api";
 import "./ProjectKnowledgeSection.css";
 
@@ -95,19 +96,19 @@ function ProjectKnowledge({ project, visible = true, onChanged }: Props) {
         onChange={(event) => { draft.current = event.target.value; setText(event.target.value); }} />
       {tooLong ? <p className="knowledge-error" role="alert">Shorten this text to {limit.toLocaleString()} characters before saving. No text has been removed.</p> : null}
       {error ? <div className="knowledge-error" role="alert">{error}
-        {!conflict ? <button type="button" disabled={loading || saving} onClick={() => setRefresh((value) => value + 1)}>Reload saved text</button> : null}
+        {!conflict ? <ActionButton disabled={loading || saving} onClick={() => setRefresh((value) => value + 1)}>Reload saved text</ActionButton> : null}
       </div> : null}
       {conflict ? <div className="knowledge-conflict">
         <p>Latest saved text</p><blockquote>{conflict.text || "No saved knowledge."}</blockquote>
         <div>
-          <button type="button" onClick={() => accept(conflict)}>Use saved text</button>
-          <button type="button" onClick={() => { baseline.current = conflict; setSaved(conflict); setConflict(null); setError(""); }}>Keep my edits</button>
+          <ActionButton onClick={() => accept(conflict)}>Use saved text</ActionButton>
+          <ActionButton onClick={() => { baseline.current = conflict; setSaved(conflict); setConflict(null); setError(""); }}>Keep my edits</ActionButton>
         </div>
       </div> : null}
       <footer>
         <span role="status">{loading ? "Loading…" : saving ? "Saving…" : dirty ? "Unsaved changes" : saved ? "Saved" : "Not loaded"}</span>
         <small>{count.toLocaleString()} / {limit.toLocaleString()}</small>
-        <button type="submit" disabled={!dirty || saving || loading || !!conflict || tooLong}>Save</button>
+        <ActionButton variant="primary" type="submit" disabled={!dirty || saving || loading || !!conflict || tooLong}>Save</ActionButton>
       </footer>
     </form>
   </section>;

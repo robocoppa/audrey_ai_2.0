@@ -2142,6 +2142,33 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         )),
     ),
     (53, f"ALTER TABLE app_agent_events ADD COLUMN model {AGENT_EVENT_MODEL_DEFINITION};"),
+    (
+        54,
+        """
+        CREATE TABLE IF NOT EXISTS app_agent_actions (
+          action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          task_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          stage TEXT NOT NULL CHECK (stage IN ('research','review')),
+          kind TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending','committed','rejected')),
+          base_revision INTEGER CHECK (base_revision IS NULL OR
+            (typeof(base_revision)='integer' AND base_revision>=0)),
+          arguments_json TEXT CHECK (arguments_json IS NULL OR
+            (typeof(arguments_json)='text' AND json_valid(arguments_json) AND json_type(arguments_json)='object')),
+          receipt_json TEXT CHECK (receipt_json IS NULL OR
+            (typeof(receipt_json)='text' AND json_valid(receipt_json) AND json_type(receipt_json)='object')),
+          created_at TEXT NOT NULL,
+          finished_at TEXT,
+          FOREIGN KEY (task_id,user_id) REFERENCES app_agent_tasks(task_id,user_id) ON DELETE CASCADE,
+          CHECK ((state='pending' AND arguments_json IS NOT NULL AND receipt_json IS NULL AND finished_at IS NULL)
+            OR (state IN ('committed','rejected') AND arguments_json IS NULL
+              AND receipt_json IS NOT NULL AND finished_at IS NOT NULL))
+        );
+        CREATE INDEX IF NOT EXISTS idx_app_agent_actions_task
+          ON app_agent_actions(task_id,action_id);
+        """,
+    ),
 )
 
 __all__ = [

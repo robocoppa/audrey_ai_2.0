@@ -205,7 +205,7 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
         head = store.coding_workspaces.snapshot_locked(
             user_id=binding.principal.user_id, project_id=record["project_context"]["project_id"],
         )
-        if head["revision"] != revision:
+        if head["revision"] != revision or not store.agents.actions.matches_base_locked(revision):
             raise CodingWorkspaceConflictError(head["revision"])
         return record, head
 
@@ -260,6 +260,9 @@ def coding_workspace_handler(*, user_id: str | None):
                     if "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
                         return {"error": "workspace_read_only", "detail": "Edits are disabled for this Agent."}
                     with write_transaction(store._conn):
+                        if not store.agents.actions.matches_base_locked(request.expected_revision):
+                            head = store.coding_workspaces.snapshot_locked(**owner)
+                            raise CodingWorkspaceConflictError(head["revision"])
                         if request.action == "apply":
                             changes = {entry.path: entry.content for entry in request.changes}
                         else:
@@ -271,6 +274,10 @@ def coding_workspace_handler(*, user_id: str | None):
                         record = _workspace_task(binding, user_id)
                         if snapshot["revision"] != request.expected_revision:
                             store.agents.record_workspace_edit(record, snapshot["revision"])
+                        else:
+                            store.agents.actions.commit_locked(
+                                record, "workspace_edit", revision=snapshot["revision"], changed=False,
+                            )
                     if snapshot["revision"] != request.expected_revision:
                         binding.edited_revision = snapshot["revision"]
                     return {"revision": snapshot["revision"], "file_count": len(snapshot["files"])}

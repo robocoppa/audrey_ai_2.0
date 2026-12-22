@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import { ActionButton } from "./ActionButton";
 import {
   ApiError,
   createPersonalToken,
@@ -624,7 +625,7 @@ export function AccountSettings({
                     <span>Read Audrey account details and preferences</span>
                   </label>
                 </fieldset>
-                <button
+                <ActionButton variant="create" size="md"
                   type="submit"
                   disabled={
                     tokenCreating
@@ -634,7 +635,7 @@ export function AccountSettings({
                   }
                 >
                   {tokenCreating ? "Creating…" : "Create token"}
-                </button>
+                </ActionButton>
               </form>
 
               {issuedToken ? (
@@ -751,7 +752,7 @@ export function AccountSettings({
             <div className="memory-manager">
               {memoryError ? <p className="settings-error" role="alert">{memoryError}</p> : null}
               {!memoryCreateOpen ? (
-                <button
+                <ActionButton variant="create" size="md"
                   type="button"
                   onClick={() => {
                     setMemoryCreateOpen(true);
@@ -760,7 +761,7 @@ export function AccountSettings({
                   disabled={memoryBusy}
                 >
                   Add memory
-                </button>
+                </ActionButton>
               ) : (
                 <form className="memory-edit-form memory-create-form" onSubmit={(event) => void addMemory(event)}>
                   <label>

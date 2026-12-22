@@ -314,7 +314,7 @@ async def test_workspace_migration_preserves_ordinary_agent_and_events(tmp_path,
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 53
+        assert upgraded.schema_version == 54
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == activity
         await upgraded.agents.start_event(**_lease(task), stage="plan", kind="model", model="qwen4:latest")
@@ -328,7 +328,7 @@ async def test_workspace_migration_preserves_ordinary_agent_and_events(tmp_path,
         db.execute("DELETE FROM app_schema_migrations WHERE version = 52")
     replayed = ApplicationStore(path)
     try:
-        assert replayed.schema_version == 53
+        assert replayed.schema_version == 54
         assert await replayed.agents.get(user_id=owner.user_id, task_id=task["id"]) == before
         assert await replayed.agents.events(user_id=owner.user_id, task_id=task["id"]) == activity
         assert not replayed._conn.execute("PRAGMA foreign_key_check").fetchall()

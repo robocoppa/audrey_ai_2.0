@@ -38,6 +38,8 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 37))
         legacy = ApplicationStore(path)
+        # Work checkpoints check pending actions while seeding fixtures with the current repository.
+        legacy._conn.executescript(dict(MIGRATIONS)[54])
         legacy._conn.execute(" ".join((
             "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
             AGENT_PRIVATE_REQUIRED_DEFINITION,
@@ -91,6 +93,7 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
             legacy.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE app_agent_actions")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         assert not connection.execute("SELECT 1 FROM app_agent_tasks WHERE attempt_base!=0").fetchone()
@@ -112,7 +115,7 @@ async def test_schema38_preserves_populated_schema37_and_rolls_back_failed_rebui
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 53 and rows(upgraded._conn) == before
+        assert upgraded.schema_version == 54 and rows(upgraded._conn) == before
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=frozen["id"]) == frozen
         assert await upgraded.knowledge.get(**args, entry_id=proposal["id"]) == proposal
         assert await upgraded.knowledge.get(**args, entry_id=rejected["id"]) == rejected

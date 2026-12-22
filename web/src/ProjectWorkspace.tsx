@@ -1,3 +1,4 @@
+import { ActionButton } from "./ActionButton";
 import { FileDownloadLink } from "./FileDownloadLink";
 import { FilePreviewButton } from "./FilePreview";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -188,10 +189,10 @@ export function NewProjectDialog({
           </label>
           {error ? <p className="project-error" role="alert">{error}</p> : null}
           <div className="project-dialog-actions">
-            <button type="button" onClick={onClose} disabled={saving}>Cancel</button>
-            <button className="project-primary-button" type="submit" disabled={!name.trim() || saving}>
+            <ActionButton onClick={onClose} disabled={saving}>Cancel</ActionButton>
+            <ActionButton variant="create" type="submit" disabled={!name.trim() || saving}>
               {saving ? "Creating…" : "Create project"}
-            </button>
+            </ActionButton>
           </div>
         </form>
       </section>
@@ -446,15 +447,14 @@ export function ProjectHome({
         </div>
         <div className="project-home-actions">
           <div className="project-management-actions">
-            <button type="button" aria-label={editing ? "Close edit" : "Edit project"} onClick={() => {
+            <ActionButton aria-label={editing ? "Close edit" : "Edit project"} onClick={() => {
               resetProjectDraft();
               setEditing((current) => !current);
             }} disabled={deleting}>
               {editing ? "Close edit" : <><span className="project-action-label-full">Edit project</span><span className="project-action-label-compact" aria-hidden="true">Edit</span></>}
-            </button>
-            <button
-              className={confirmingDelete ? "danger-button confirming-delete" : "danger-button"}
-              type="button"
+            </ActionButton>
+            <ActionButton
+              variant={confirmingDelete ? "confirm" : "danger"}
               aria-label={confirmingDelete ? "Confirm delete project" : "Delete project"}
               aria-pressed={confirmingDelete}
               title={confirmingDelete
@@ -474,7 +474,7 @@ export function ProjectHome({
               disabled={deleting}
             >
               {deleting ? "Deleting…" : confirmingDelete ? "✓" : <><span className="project-action-label-full">Delete project</span><span className="project-action-label-compact" aria-hidden="true">Delete</span></>}
-            </button>
+            </ActionButton>
           </div>
         </div>
       </header>
@@ -500,13 +500,13 @@ export function ProjectHome({
             />
           </label>
           <div className="project-dialog-actions">
-            <button type="button" onClick={() => {
+            <ActionButton onClick={() => {
               resetProjectDraft();
               setEditing(false);
-            }}>Cancel</button>
-            <button className="project-primary-button" type="submit" disabled={!name.trim() || saving}>
+            }}>Cancel</ActionButton>
+            <ActionButton variant="primary" type="submit" disabled={!name.trim() || saving}>
               {saving ? "Saving…" : "Save project"}
-            </button>
+            </ActionButton>
           </div>
         </form>
       ) : null}
@@ -528,17 +528,16 @@ export function ProjectHome({
                   <h2 id="project-conversations-title">Project conversations</h2>
                   <small className="project-panel-count">{conversations.length}</small>
                 </div>
-                <div className="project-conversation-actions">
-                  <button
-                    className="project-primary-button"
-                    type="button"
+                <div className="project-panel-actions">
+                  <ActionButton
+                    variant="create"
                     aria-label={creatingConversation ? "Creating…" : "New conversation in project"}
                     onClick={() => void startConversation()}
                     disabled={creatingConversation || deleting}
                   >{creatingConversation ? "Creating…" : <>
                     <span className="project-conversation-label-full">New conversation</span>
                     <span className="project-conversation-label-compact" aria-hidden="true">New chat</span>
-                  </>}</button>
+                  </>}</ActionButton>
                 </div>
               </header>
               {conversations.length || onLoadMoreConversations ? (
@@ -559,10 +558,10 @@ export function ProjectHome({
                   ))}
                   {onLoadMoreConversations ? (
                     <li>
-                      <button className="project-conversation-more" type="button" disabled={loadingMoreConversations}
+                      <ActionButton disabled={loadingMoreConversations}
                         onClick={onLoadMoreConversations}>
                         {loadingMoreConversations ? "Loading conversations…" : "More conversations"}
-                      </button>
+                      </ActionButton>
                     </li>
                   ) : null}
                 </ul>
@@ -591,18 +590,16 @@ export function ProjectHome({
                 disabled={uploadingFiles || files.length >= limits.max_files}
                 onChange={(event) => event.target.files ? void uploadToProject(event.target.files) : undefined}
               />
-              <button
-                className="project-upload-files"
-                type="button"
+              <ActionButton
+                variant="create"
                 onClick={() => projectUploadRef.current?.click()}
                 disabled={uploadingFiles || files.length >= limits.max_files}
               >
-                <span aria-hidden="true">＋</span>
                 {uploadingFiles ? (uploadProgress >= 1 ? "Processing…" : "Uploading…") : "Upload file"}
-              </button>
-              <button className="project-manage-files" type="button" onClick={() => setFilesOpen(true)} disabled={uploadingFiles}>
-                Choose from My Files
-              </button>
+              </ActionButton>
+              <ActionButton aria-label="Choose from My Files" onClick={() => setFilesOpen(true)} disabled={uploadingFiles}>
+                <span><span className="project-file-choice-prefix">Choose from </span>My Files</span>
+              </ActionButton>
             </div>
             {uploadingFiles ? (
               <UploadProgress filename={uploadingName} progress={uploadProgress} ariaLabel="Project file upload progress" />
@@ -623,14 +620,13 @@ export function ProjectHome({
                       {file.origin === "generated" ? <small>Created by Audrey</small> : null}
                       {file.status === "ready" ? null : <small>{projectFileStatus(file.status)}</small>}
                     </span>
-                    <button
-                      type="button"
+                    <ActionButton
                       onClick={() => void removeFile(file)}
                       disabled={removingFileId !== null}
                       aria-label={`Remove ${file.filename} from project`}
                     >
                       {removingFileId === file.id ? "…" : "Remove"}
-                    </button>
+                    </ActionButton>
                   </li>
                 ))}
               </ul>
@@ -861,7 +857,7 @@ function ProjectFilePicker({
         ) : null}
         <footer className="project-picker-footer">
           <span>{selected.length} selected</span>
-          <button className="project-primary-button" type="button" onClick={onClose} disabled={mutatingId !== null}>Done</button>
+          <ActionButton variant="primary" onClick={onClose} disabled={mutatingId !== null}>Done</ActionButton>
         </footer>
       </section>
     </div>

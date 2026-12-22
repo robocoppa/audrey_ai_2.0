@@ -1,0 +1,154 @@
+"""Action boundaries under competing workers, rollbacks and user controls."""
+from __future__ import annotations
+
+import json
+import sqlite3
+
+import pytest
+from test_agent_store import _control, _create, _lease, _step
+from test_agent_store import state as state
+from test_coding_workspaces import _coding_task, _snapshot
+
+from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_workflow import AgentWorkflow
+from audrey.app_state.agent_actions import Command, executing
+from audrey.app_state.agents import AgentTaskConflictError
+from audrey.tools.agent_coding_workspace import coding_workspace_handler, coding_workspace_scope
+from audrey.tools.dispatch import ToolResult
+
+
+async def _work(state):
+    await _create(state)
+    tasks = state.store.agents
+    task = await _step(state, await tasks.claim(), "plan")
+    await tasks.reserve_operation(**_lease(task), step_id="research")
+    return task
+
+
+def _rows(state):
+    return [dict(row) for row in state.store._conn.execute("SELECT * FROM app_agent_actions ORDER BY action_id")]
+
+
+async def test_receipt_write_failure_rolls_back_revision_and_retains_command(state):
+    app, task, owner = await _coding_task(state, "initial", stage="review")
+    tasks = state.store.agents
+    args = {"path": "pkg/data.py", "action": "append", "new_text": " change", "expected_revision": 1}
+    action, = await tasks.actions.ready(_lease(task), "review", [Command("workspace_edit", args)])
+    state.store._conn.execute(
+        "CREATE TRIGGER interrupt_receipt AFTER UPDATE ON app_agent_actions "
+        "BEGIN SELECT RAISE(ABORT, 'lost receipt'); END"
+    )
+    with coding_workspace_scope(app=app, principal=state.owner, task=task):
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        with executing(action), pytest.raises(sqlite3.IntegrityError, match="lost receipt"):
+            await edit(args)
+        assert _snapshot(state.store, **owner) == {"revision": 1, "files": {"pkg/data.py": "initial"}}
+        assert await tasks.actions.ready(_lease(task), "review") == [action]
+        state.store._conn.execute("DROP TRIGGER interrupt_receipt")
+        with executing(action):
+            assert (await edit(args))["revision"] == 2
+        assert not await tasks.actions.ready(_lease(task), "review")
+        receipt, = _rows(state)
+        assert receipt["state"] == "committed" and receipt["arguments_json"] is None
+        assert json.loads(receipt["receipt_json"]) == {"revision": 2, "changed": True}
+
+
+async def test_ordered_queue_survives_pause_and_prevents_premature_transitions(state):
+    task = await _work(state)
+    tasks = state.store.agents
+    commands = [Command("save_progress", {"note": note}) for note in ("one", "two")]
+    first, second = await tasks.actions.ready(_lease(task), "research", commands)
+    with pytest.raises(AgentDispatchStoppedError):
+        await tasks.actions.ready(_lease(task), "research", commands)
+    with executing(second), pytest.raises(AgentDispatchStoppedError):
+        await tasks.save_work_progress(**_lease(task), note="two")
+    with pytest.raises(AgentDispatchStoppedError):
+        await tasks.checkpoint(**_lease(task), step_id="research", result="premature")
+    with pytest.raises(AgentDispatchStoppedError):
+        await tasks.request_input(**_lease(task), step_id="research", question="premature?")
+    public = await tasks.get(user_id=task["user_id"], task_id=task["id"])
+    assert "progress" not in public["steps"][1]
+    paused = await _control(state, public, "pause")
+    with pytest.raises(AgentTaskConflictError):
+        await tasks.actions.ready(_lease(task), "research")
+    await _control(state, paused, "resume")
+    resumed = await tasks.claim()
+    queue = await tasks.actions.ready(_lease(resumed), "research")
+    assert [item.action_id for item in queue] == [first.action_id, second.action_id]
+    assert queue[0].fence > first.fence
+    with executing(first), pytest.raises(AgentDispatchStoppedError):
+        await tasks.save_work_progress(**_lease(resumed), note="one")
+    for action in queue:
+        with executing(action):
+            await tasks.save_work_progress(**_lease(resumed), **action.command.arguments)
+    assert not await tasks.actions.ready(_lease(resumed), "research")
+    with executing(queue[-1]), pytest.raises(AgentDispatchStoppedError):
+        await tasks.save_work_progress(**_lease(resumed), note="two")
+    completed = await _step(state, resumed, "research")
+    assert completed["steps"][1]["progress"]["note"] == "two"
+    completed = await _step(state, completed, "review")
+    saved = await tasks.complete(**_lease(completed), result="Done")
+    assert len(_rows(state)) == 2
+    await _control(state, saved, "rerun")
+    assert not _rows(state)
+
+
+async def test_history_pruning_preserves_unfinished_work_and_drops_saved_arguments(state):
+    task = await _work(state)
+    tasks = state.store.agents
+    commands = [Command("save_progress", {"note": f"private {i}"}) for i in range(67)]
+    queued = await tasks.actions.ready(_lease(task), "research", commands)
+    for action in queued[:-1]:
+        with executing(action):
+            await tasks.save_work_progress(**_lease(task), **action.command.arguments)
+    assert await tasks.actions.ready(_lease(task), "research") == queued[-1:]
+    rows = _rows(state)
+    assert len(rows) == 65 and rows[0]["action_id"] == queued[2].action_id
+    assert "private" not in str(rows[:-1])
+    with state.store._lock:
+        recent = tasks.actions.receipts_locked(tasks._lease(**_lease(task)))
+    assert len(recent) == 8 and all(item["state"] == "committed" for item in recent)
+    assert "private" not in str(recent)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "fail", "purge"])
+async def test_abandoned_commands_never_run_on_explicit_restart(state, stop):
+    task = await _work(state)
+    tasks = state.store.agents
+    await tasks.actions.ready(_lease(task), "research", [Command("save_progress", {"note": "discard"})])
+    if stop == "purge":
+        await state.store.purge_local_user_data(user_id=task["user_id"])
+    elif stop == "fail":
+        stopped = await tasks.fail(**_lease(task), error="Stopped")
+    else:
+        current = await tasks.get(user_id=task["user_id"], task_id=task["id"])
+        stopped = await _control(state, current, "cancel")
+    assert not _rows(state)
+    if stop != "purge":
+        await _control(state, stopped, "rerun")
+        resumed = await tasks.claim()
+        assert not await tasks.actions.ready(_lease(resumed), "research")
+
+
+async def test_queue_only_persists_valid_native_intents_and_requires_real_commits(state):
+    task = await _work(state)
+    tasks = state.store.agents
+    workflow = AgentWorkflow(tasks.actions, lease=_lease(task), stage="research",
+                             tools={"save_progress", "web_search", "calculate"}, coding=False)
+    calls = [{"id": str(i), "function": {"name": name, "arguments": args}} for i, (name, args) in enumerate([
+        ("web_search", {"query": "external"}), ("calculate", {"expression": "1+2"}),
+        ("save_progress", {"unexpected": "untrusted"}), ("save_progress", '{"note":"pending"}'),
+    ])]
+
+    async def dispatch(call):
+        fn = call["function"]
+        return ToolResult(fn["name"], call["id"], '{"saved":true}', 0.001, False)
+
+    with pytest.raises(AgentDispatchStoppedError, match="without a saved receipt"):
+        await workflow.dispatch_batch(calls, dispatch)
+    pending, = _rows(state)
+    assert pending["state"] == "pending" and json.loads(pending["arguments_json"]) == {"note": "pending"}
+    assert "external" not in str(pending)
+    disabled = AgentWorkflow(tasks.actions, lease=_lease(task), stage="research", tools=set(), coding=False)
+    with pytest.raises(AgentDispatchStoppedError, match="no longer available"):
+        await disabled.resume(dispatch)

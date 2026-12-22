@@ -33,6 +33,7 @@ import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { ActionButton, PlusIcon } from "./ActionButton";
 import { ModelChoices, ModelPortrait } from "./ModelChoices";
 import { AudreyLoader } from "./AudreyLoader";
 import { ScrollToLatest } from "./ScrollToLatest";
@@ -222,6 +223,7 @@ export function ChatWorkspace({
   menuActions,
   menuFooter,
   projectOpenRequest,
+  projectDirectoryRevision = 0,
   conversationOpenRequest,
   routeRequest,
   onNavigate,
@@ -244,6 +246,7 @@ export function ChatWorkspace({
   models: AudreyModel[];
   skills: SkillSummary[];
   projectOpenRequest?: { project: AudreyProject; serial: number };
+  projectDirectoryRevision?: number;
   conversationOpenRequest?: { conversation: Conversation; messageId?: string; serial: number };
   routeRequest?: WorkspaceRouteRequest;
   onNavigate?: NavigateWorkspace;
@@ -433,6 +436,8 @@ export function ChatWorkspace({
     onNavigate?.({ page: "chat", id: conversation?.id }, mode);
   }
 
+  // Chat stays mounted behind Projects. Refresh its labels after a saved change
+  // without resetting a draft or fetching the list on every tab switch.
   useEffect(() => {
     let active = true;
     queueMicrotask(() => { if (active) { setProjectsLoading(true); setProjectsError(""); } });
@@ -453,7 +458,7 @@ export function ChatWorkspace({
         if (active) setProjectsLoading(false);
       });
     return () => { active = false; };
-  }, []);
+  }, [projectDirectoryRevision]);
 
   useEffect(() => {
     if (!visible || !projectOpenRequest || openedProjectRequest.current === projectOpenRequest.serial) return;
@@ -984,13 +989,12 @@ export function ChatWorkspace({
             </button>
           ) : "Projects"}
         </h2>
-        <button className="project-create-button" type="button" onClick={() => {
+        <ActionButton className="project-create-button" plus onClick={() => {
           setNavigationOpen(false);
           setNewProjectOpen(true);
         }} aria-label="New project" title="Add project">
-          <span aria-hidden="true">＋</span>
           {compactNavigation ? null : <span>New</span>}
-        </button>
+        </ActionButton>
       </header>
       <div id="sidebar-projects" hidden={compactNavigation && !projectsExpanded}>
         {projectsLoading ? <p className="sidebar-status" role="status">Loading projects…</p> : null}
@@ -1118,9 +1122,7 @@ export function ChatWorkspace({
           onClick={() => void startConversation({ focusComposer: true })}
           disabled={creating || loading || catalogUnavailable}
         >
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <PlusIcon />
         </button>, mobileNewChatHost,
       ) : null}
       {compactNavigation && !navigationOpen && error ? (
@@ -1583,6 +1585,9 @@ function ConversationThread({
         }
         const updated = await getConversation(conversation.id, controller.signal);
         if (!active) return;
+        // A fast answer can finish while the first title is still loading.
+        // Supersede that read when the final title actually arrives.
+        titleRefreshVersionRef.current += 1;
         setTitleDraft(updated.title);
         onConversationChangeRef.current(updated);
         setTitleRunId(null);
@@ -1646,7 +1651,7 @@ function ConversationThread({
 
   async function refreshAutomaticTitle() {
     if (!isSelected || editingTitle || mutation !== null) return;
-    const version = titleRefreshVersionRef.current;
+    const version = ++titleRefreshVersionRef.current;
     try {
       const updated = await getConversation(conversation.id);
       if (version !== titleRefreshVersionRef.current) return;
@@ -1731,8 +1736,8 @@ function ConversationThread({
               maxLength={200}
               autoFocus
             />
-            <button type="submit" disabled={mutation !== null}>Save</button>
-            <button
+            <ActionButton variant="primary" type="submit" disabled={mutation !== null}>Save</ActionButton>
+            <ActionButton
               type="button"
               onClick={() => {
                 setTitleDraft(conversation.title);
@@ -1740,7 +1745,7 @@ function ConversationThread({
               }}
             >
               Cancel
-            </button>
+            </ActionButton>
           </form>
         ) : (
           <div className="conversation-title-display">
@@ -1769,14 +1774,15 @@ function ConversationThread({
         {privateRequired ? <PrivateModeNotice lockReason={conversation.project_id
           ? "Leave this Private project before choosing another processing mode." : ""} /> : null}
         <div className="conversation-actions">
-          <button
+          <ActionButton
             type="button"
             onClick={() => void toggleArchived()}
             disabled={runActive || mutation !== null}
           >
             {archived ? "Restore" : "Archive"}
-          </button>
-          <button
+          </ActionButton>
+          <ActionButton
+            variant={confirmingDelete ? "confirm" : "danger"}
             className={confirmingDelete ? "danger-button confirming-delete" : "danger-button"}
             type="button"
             aria-label={confirmingDelete ? "Confirm delete conversation" : "Delete conversation"}
@@ -1796,7 +1802,7 @@ function ConversationThread({
             disabled={runActive || mutation !== null}
           >
             {mutation === "delete" ? "Deleting…" : confirmingDelete ? "✓" : "Delete"}
-          </button>
+          </ActionButton>
         </div>
       </div>
       {compactNavigation && mutationError ? (
@@ -1882,7 +1888,6 @@ function ConversationThread({
             void refreshAutomaticTitle();
           }}
           onRunFinished={(runId) => {
-            titleRefreshVersionRef.current += 1;
             setTitleRunId(runId);
           }}
         />

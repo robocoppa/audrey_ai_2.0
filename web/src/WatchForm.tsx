@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ActionButton } from "./ActionButton";
 import { ApiError, listProjectFiles, listProjects, previewWatchSchedule, type AudreyProject, type AudreyProjectFile, type PublicWatch, type WatchDefinition, type WatchSchedule, type WatchSourceKind } from "./api";
 
 type WatchCadence = WatchSchedule["kind"] | "hourly";
@@ -27,7 +28,7 @@ function eligibleTextFilenames(files: AudreyProjectFile[]): string[] {
   return filenames;
 }
 
-export function WatchForm({ watch, timezone, busy, conflict, visible = true, projectRequest, onSave, onCancel }: {
+export function WatchForm({ watch, timezone, busy, conflict, visible = true, projectRequest, onSave, onBack, onCancel }: {
   watch?: PublicWatch;
   timezone?: string;
   busy: boolean;
@@ -35,6 +36,7 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
   visible?: boolean;
   projectRequest?: { project: AudreyProject; serial: number };
   onSave: (definition: WatchDefinition, expectedRevision?: number) => Promise<void>;
+  onBack?: () => void;
   onCancel: () => void;
 }) {
   const [sourceKind, setSourceKind] = useState<WatchFormSource>(watch?.private_required || watch?.source_filename ? "project_file_text" : watch?.source_kind ?? "public_page");
@@ -215,71 +217,90 @@ export function WatchForm({ watch, timezone, busy, conflict, visible = true, pro
   }
 
   return <form className="watch-form" onSubmit={submit} aria-label={watch ? "Edit watch" : "Create watch"}>
-    <h2>{watch ? "Edit watch" : "New watch"}</h2>
-    <label>Watch source<select value={sourceKind} disabled={busy || Boolean(watch)} onChange={(event) => {
-      const next = event.target.value as WatchFormSource;
-      if (projectPrivate && next !== "project_file_text") {
-        setProjectId(""); setSelectedProjectName(""); setSelectedProjectPrivate(false);
-        setFileSelection({ projectId: "", filename: "" });
-      }
-      setSourceKind(next); setError("");
-    }}>
-      <option value="public_page">Public page</option><option value="project_files">Project files</option><option value="project_file_text">Project file text</option>
-    </select></label>
-    <p>{fileText ? "Audrey checks the newest Project attachment with the exact filename you choose. Keep the previous copy attached to compare versions. If that copy is removed, the next successful check starts a new baseline."
-      : projectFiles ? "Audrey compares the Project’s attachment list and flags added or removed files."
-      : "Audrey checks up to three public pages on one schedule. Local models assess each page against the same criterion."}</p>
-    {fileText ? <p className="watch-help">TXT, MD, CSV, TSV, or JSON files up to 64,000 bytes. Checks run locally without a model, web access or saving file contents in watch history.</p> : null}
-    <label>Project<select value={projectEligible ? projectId : ""} disabled={busy || fixedProject} required={projectFiles} onChange={(event) => {
-      const chosen = eligibleProjects.find((project) => project.id === event.target.value);
-      setProjectId(chosen?.id ?? ""); setSelectedProjectName(chosen?.name ?? "");
-      setSelectedProjectPrivate(Boolean(chosen?.private_required));
-    }}><option value="" disabled={projectFiles}>{projectFiles ? "Choose a Project" : "None"}</option>{projectId && projectEligible && !eligibleProjects.some((project) => project.id === projectId) ? <option value={projectId}>{selectedProjectName || "Unavailable Project"}{projectPrivate ? " · Private" : ""}</option> : null}{eligibleProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}</option>)}</select></label>
-    {projectPrivate && fileText ? <p className="watch-help">Private · Checks follow the selected filename within this Project.</p> : null}
-    {!projectFiles ? <p className="watch-help">A Project organizes this public page watch. Its instructions, notes and files are not used for checks.</p> : projectUnavailable ? <p className="agents-error" role="alert">This Project is unavailable. Create a new watch to monitor a different Project.</p> : null}
-    {projectsLoading ? <p className="watch-help" role="status">Loading Projects…</p> : null}
-    {projectsError ? <p className="agents-error" role="alert">Could not load Projects. {projectsError} <button type="button" className="agents-secondary" disabled={busy || projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</button></p> : null}
-    {projectCursor ? <button type="button" className="agents-secondary" disabled={busy || projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</button> : null}
-    {fileText ? <>
-      <label>Filename<select required value={fileReady ? sourceFilename : ""} disabled={busy || fixedProject || !filenames.length} onChange={(event) => setFileSelection({ projectId, filename: event.target.value })}>
-        <option value="" disabled>Choose a file</option>
-        {fixedProject ? <option value={sourceFilename}>{sourceFilename}</option> : filenames.map((name) => <option key={name} value={name}>{name}</option>)}
-      </select></label>
-      {!fixedProject && projectId && !currentFileChoices ? <p className="watch-help" role="status">Loading Project files…</p> : null}
-      {currentFileChoices && "error" in currentFileChoices ? <p className="agents-error" role="alert">Could not load Project files. <button className="agents-secondary" type="button" disabled={busy} onClick={() => { setFileChoices(null); setFileRefresh((value) => value + 1); }}>Retry files</button></p> : null}
-      {currentFileChoices && "filenames" in currentFileChoices && !filenames.length ? <p className="watch-help">Attach a ready TXT, MD, CSV, TSV, or JSON file of up to 64,000 bytes.</p> : null}
-    </> : null}
-    <label>Title<input required maxLength={100} value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} /></label>
-    {!projectFiles ? <>
-      <label>Public page URL<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={url} disabled={busy} placeholder="example.com/releases" onChange={(event) => setUrl(event.target.value)} /></label>
-      {additionalUrls.map((value, index) => <div className="watch-url-row" key={index}>
-        <label>Additional page URL {index + 2}<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={value} disabled={busy} placeholder="example.com/announcements" onChange={(event) => setAdditionalUrls((current) => current.map((saved, position) => position === index ? event.target.value : saved))} /></label>
-        <button className="agents-secondary" type="button" aria-label={`Remove page ${index + 2}`} disabled={busy} onClick={() => setAdditionalUrls((current) => current.filter((_, position) => position !== index))}>Remove</button>
-      </div>)}
-      {additionalUrls.length < 2 ? <button className="agents-secondary watch-add-page" type="button" disabled={busy} onClick={() => setAdditionalUrls((current) => current.length < 2 ? [...current, ""] : current)}>Add another page</button> : null}
-      <p className="watch-help">A domain like example.com uses HTTPS by default. Use a public page without sign-in, a query string or a fragment.</p>
-      <label>What changes matter?<textarea required maxLength={2000} rows={4} value={criterion} disabled={busy} placeholder="Tell me when a new stable release is announced." onChange={(event) => setCriterion(event.target.value)} /></label>
-    </> : null}
-    <fieldset disabled={busy}>
-      <legend>Schedule</legend>
-      <label>Cadence<select value={cadence} onChange={(event) => setCadence(event.target.value as WatchCadence)}>
-        <option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="interval">Custom interval</option>
-      </select></label>
-      {cadence === "interval" ? <label>Interval in minutes<input type="number" required min={minIntervalMinutes} max={maxIntervalMinutes} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} /></label> : null}
-      {cadence === "daily" || cadence === "weekly" ? <>
-        {cadence === "weekly" ? <label>Day<select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label> : null}
-        <label>Local time<input type="time" required value={time} onChange={(event) => setTime(event.target.value)} /></label>
-      </> : null}
-      <label>Time zone<input required maxLength={100} value={zone} onChange={(event) => setZone(event.target.value)} placeholder="America/Denver" /></label>
-      <div className="watch-schedule-preview" role="status">
-        {currentPreview && "occurrences" in currentPreview ? <>
-          <strong>Next three checks (UTC)</strong>
-          <ol>{currentPreview.occurrences.map((value) => <li key={value}><time dateTime={value}>{new Date(value).toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></li>)}</ol>
-        </> : <p className="watch-help">{currentPreview?.error ?? (scheduleReady ? "Loading upcoming checks…" : "Complete the schedule to see upcoming checks.")}</p>}
-      </div>
-    </fieldset>
-    {needsRebase ? <section className="watch-conflict" role="status"><strong>This watch changed in another session.</strong><p>Your draft is preserved. Compare the latest saved definition before applying your draft.</p><details><summary>Latest saved definition</summary><p>{conflict?.title}</p><p>{conflict?.source_filename ?? conflict?.url}</p>{conflict?.additional_urls?.map((value) => <p key={value}>{value}</p>)}<p>{conflict?.criterion}</p><p>Project: {conflict?.project?.name ?? (conflict?.project ? "Unavailable Project" : "None")}</p><p>{conflict?.enabled ? "Scheduled" : "Paused"}</p><pre>{JSON.stringify(conflict?.schedule, null, 2)}</pre></details><button type="button" className="agents-secondary" onClick={() => { setBaseRevision(conflict?.revision); setEnabled(conflict?.enabled ?? enabled); }}>Use latest revision with my draft</button></section> : null}
+    <header className="agents-detail-toolbar">
+      <h2 className="workspace-page-title">{watch ? "Edit watch" : "New watch"}</h2>
+      {onBack && <ActionButton disabled={busy} onClick={onBack}>Back to watches</ActionButton>}
+    </header>
+    <div className="watch-form-body">
+      <fieldset>
+        <legend>Watch details</legend>
+        <div className="watch-origin">
+          <label>Watch source<select value={sourceKind} disabled={busy || Boolean(watch)} onChange={(event) => {
+            const next = event.target.value as WatchFormSource;
+            if (projectPrivate && next !== "project_file_text") {
+              setProjectId(""); setSelectedProjectName(""); setSelectedProjectPrivate(false);
+              setFileSelection({ projectId: "", filename: "" });
+            }
+            setSourceKind(next); setError("");
+          }}>
+            <option value="public_page">Public page</option><option value="project_files">Project files</option><option value="project_file_text">Project file text</option>
+          </select></label>
+          <label>Project<select value={projectEligible ? projectId : ""} disabled={busy || fixedProject} required={projectFiles} onChange={(event) => {
+            const chosen = eligibleProjects.find((project) => project.id === event.target.value);
+            setProjectId(chosen?.id ?? ""); setSelectedProjectName(chosen?.name ?? "");
+            setSelectedProjectPrivate(Boolean(chosen?.private_required));
+          }}><option value="" disabled={projectFiles}>{projectFiles ? "Choose a Project" : "None"}</option>{projectId && projectEligible && !eligibleProjects.some((project) => project.id === projectId) ? <option value={projectId}>{selectedProjectName || "Unavailable Project"}{projectPrivate ? " · Private" : ""}</option> : null}{eligibleProjects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.private_required ? " · Private" : ""}</option>)}</select></label>
+        </div>
+        <div className="watch-form-notes">
+          <p className="watch-help">{fileText ? "Audrey checks the newest Project attachment with the exact filename you choose. Keep the previous copy attached to compare versions. If that copy is removed, the next successful check starts a new baseline."
+            : projectFiles ? "Audrey compares the Project’s attachment list and flags added or removed files."
+            : "Local models check up to three public pages for the same changes on one schedule."}</p>
+          {fileText ? <p className="watch-help">TXT, MD, CSV, TSV, or JSON files up to 64,000 bytes. Checks run locally without a model, web access or saving file contents in watch history.</p> : null}
+          {projectPrivate && fileText ? <p className="watch-help">Private · Checks follow the selected filename within this Project.</p> : null}
+          {!projectFiles ? <p className="watch-help">Projects organize watches. Checks ignore Project instructions, notes and files.</p> : projectUnavailable ? <p className="agents-error" role="alert">This Project is unavailable. Create a new watch to monitor a different Project.</p> : null}
+          {projectsLoading ? <p className="watch-help" role="status">Loading Projects…</p> : null}
+          {projectsError ? <p className="agents-error" role="alert">Could not load Projects. {projectsError} <ActionButton disabled={busy || projectsLoading} onClick={() => setProjectRefresh((value) => value + 1)}>Retry Projects</ActionButton></p> : null}
+          {projectCursor ? <ActionButton disabled={busy || projectsLoading} onClick={() => void loadMoreProjects()}>Load more Projects</ActionButton> : null}
+        </div>
+        {fileText ? <>
+          <label>Filename<select required value={fileReady ? sourceFilename : ""} disabled={busy || fixedProject || !filenames.length} onChange={(event) => setFileSelection({ projectId, filename: event.target.value })}>
+            <option value="" disabled>Choose a file</option>
+            {fixedProject ? <option value={sourceFilename}>{sourceFilename}</option> : filenames.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select></label>
+          {!fixedProject && projectId && !currentFileChoices ? <p className="watch-help" role="status">Loading Project files…</p> : null}
+          {currentFileChoices && "error" in currentFileChoices ? <p className="agents-error" role="alert">Could not load Project files. <ActionButton disabled={busy} onClick={() => { setFileChoices(null); setFileRefresh((value) => value + 1); }}>Retry files</ActionButton></p> : null}
+          {currentFileChoices && "filenames" in currentFileChoices && !filenames.length ? <p className="watch-help">Attach a ready TXT, MD, CSV, TSV, or JSON file of up to 64,000 bytes.</p> : null}
+        </> : null}
+        <label>Title<input required maxLength={100} value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} /></label>
+        {!projectFiles ? <>
+          <div className="watch-url-row">
+            <label>Public page URL<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={url} disabled={busy} placeholder="example.com/releases" onChange={(event) => setUrl(event.target.value)} /></label>
+            {additionalUrls.length < 2 ? <ActionButton plus size="md" disabled={busy} onClick={() => setAdditionalUrls((current) => current.length < 2 ? [...current, ""] : current)}>Add another page</ActionButton> : null}
+          </div>
+          {additionalUrls.map((value, index) => <div className="watch-url-row" key={index}>
+            <label>Additional page URL {index + 2}<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required maxLength={2048} value={value} disabled={busy} placeholder="example.com/announcements" onChange={(event) => setAdditionalUrls((current) => current.map((saved, position) => position === index ? event.target.value : saved))} /></label>
+            <ActionButton size="md" aria-label={`Remove page ${index + 2}`} disabled={busy} onClick={() => setAdditionalUrls((current) => current.filter((_, position) => position !== index))}>Remove</ActionButton>
+          </div>)}
+          <p className="watch-help">HTTPS is the default. Use a public page without sign-in, a query string or a fragment.</p>
+          <label>What changes matter?<textarea required maxLength={2000} rows={3} value={criterion} disabled={busy} placeholder="Tell me when a new stable release is announced." onChange={(event) => setCriterion(event.target.value)} /></label>
+        </> : null}
+      </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Schedule</legend>
+        <label>Cadence<select value={cadence} onChange={(event) => setCadence(event.target.value as WatchCadence)}>
+          <option value="hourly">Hourly</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="interval">Custom interval</option>
+        </select></label>
+        {cadence === "interval" ? <label>Interval in minutes<input type="number" required min={minIntervalMinutes} max={maxIntervalMinutes} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} /></label> : null}
+        {cadence === "daily" || cadence === "weekly" ? <div className="watch-time-row">
+          {cadence === "weekly" ? <label>Day<select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => <option key={day} value={index}>{day}</option>)}</select></label> : null}
+          <label>Local time<input type="time" required value={time} onChange={(event) => setTime(event.target.value)} /></label>
+        </div> : null}
+        <label>Time zone<input required maxLength={100} value={zone} onChange={(event) => setZone(event.target.value)} placeholder="America/Denver" /></label>
+        <div className="watch-schedule-preview" role="status">
+          {currentPreview && "occurrences" in currentPreview ? <>
+            <strong>Next three checks (UTC)</strong>
+            <ol>{currentPreview.occurrences.map((value) => <li key={value}><time dateTime={value}>{new Date(value).toISOString().replace("T", " ").replace(".000Z", " UTC")}</time></li>)}</ol>
+          </> : <p className="watch-help">{currentPreview?.error ?? (scheduleReady ? "Loading upcoming checks…" : "Complete the schedule to see upcoming checks.")}</p>}
+        </div>
+      </fieldset>
+    </div>
+    {needsRebase ? <section className="watch-conflict" role="status"><strong>This watch changed in another session.</strong><p>Your draft is preserved. Compare the latest saved definition before applying your draft.</p><details><summary>Latest saved definition</summary><p>{conflict?.title}</p><p>{conflict?.source_filename ?? conflict?.url}</p>{conflict?.additional_urls?.map((value) => <p key={value}>{value}</p>)}<p>{conflict?.criterion}</p><p>Project: {conflict?.project?.name ?? (conflict?.project ? "Unavailable Project" : "None")}</p><p>{conflict?.enabled ? "Scheduled" : "Paused"}</p><pre>{JSON.stringify(conflict?.schedule, null, 2)}</pre></details><ActionButton onClick={() => { setBaseRevision(conflict?.revision); setEnabled(conflict?.enabled ?? enabled); }}>Use latest revision with my draft</ActionButton></section> : null}
     {error ? <p className="agents-error" role="alert">{error}</p> : null}
-    <div className="watch-form-actions"><button className="agents-primary" type="submit" disabled={busy || !scheduleReady || needsRebase || !title.trim() || !sourceReady}>{busy ? "Saving…" : watch ? "Save watch" : "Create watch"}</button><button className="agents-secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
+    <div className="watch-form-actions">
+      <ActionButton size="md" disabled={busy} onClick={onCancel}>Cancel</ActionButton>
+      <ActionButton variant={watch ? "primary" : "create"} size="md" type="submit" disabled={busy || !scheduleReady || needsRebase || !title.trim() || !sourceReady}>
+        {busy ? "Saving…" : watch ? "Save watch" : "Create watch"}
+      </ActionButton>
+    </div>
   </form>;
 }

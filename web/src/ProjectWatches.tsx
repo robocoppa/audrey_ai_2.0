@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ActionButton } from "./ActionButton";
 import { listWatches, type AudreyProject, type PublicWatch } from "./api";
 import { SidebarItemButton } from "./SidebarItemButton";
 import "./ProjectWatches.css";
@@ -52,10 +53,13 @@ export function ProjectWatches({ project, visible, onNew, onOpen }: ProjectWatch
 
   return <section className="project-panel project-watches" aria-labelledby="project-watches-title">
     <header>
-      <h2 id="project-watches-title">Project watches</h2>
-      <div className="project-watch-actions">
-        <button type="button" className="project-watch-refresh" aria-label="Refresh Project watches" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
-        {onNew ? <button className="project-primary-button" type="button" aria-label="New watch in Project" disabled={opening} onClick={() => void follow()}>New watch</button> : null}
+      <div className="project-panel-heading">
+        <h2 id="project-watches-title">Project watches</h2>
+        {!loading && !error ? <small className="project-panel-count">{items.length}</small> : null}
+      </div>
+      <div className="project-panel-actions">
+        <ActionButton aria-label="Refresh Project watches" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh</ActionButton>
+        {onNew ? <ActionButton variant="create" aria-label="New watch in Project" disabled={opening} onClick={() => void follow()}>New watch</ActionButton> : null}
       </div>
     </header>
     {error ? <p className="project-error" role="alert">{error}</p> : null}

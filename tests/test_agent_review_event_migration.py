@@ -19,6 +19,8 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 38))
         legacy = ApplicationStore(path)
+        # Work checkpoints check pending actions while seeding fixtures with the current repository.
+        legacy._conn.executescript(dict(MIGRATIONS)[54])
         legacy._conn.execute(" ".join((
             "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
             AGENT_PRIVATE_REQUIRED_DEFINITION,
@@ -60,6 +62,7 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
             legacy.close()
 
     with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE app_agent_actions")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         assert not connection.execute("SELECT 1 FROM app_agent_tasks WHERE attempt_base!=0").fetchone()
@@ -83,7 +86,7 @@ async def test_schema39_preserves_schema38_history_and_allows_only_native_review
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 53
+        assert upgraded.schema_version == 54
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
         await upgraded.agents.finish_event(**lease, seq=seq, input_tokens=49, output_tokens=20, duration_ms=11)

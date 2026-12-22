@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 21, 2026 · Measurements collected July–December 2026
+Updated December 22, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -21,7 +21,8 @@ conclusion. It is a small practical study, not a general leaderboard.
 
 - **Private** combines independent drafts from Qwen 4 and Qwen 3.8.
   Qwen 4 handles local tools and synthesis for chat and reasoning.
-  Qwen 3.8 takes that role for code generation. Live timing is pending.
+  Qwen 3.8 takes that role for code generation. One live comparison still
+  ranked the evidence without a common baseline. Live timing is pending.
 
 - **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
   benchmark median excludes warm-up. In one 681.7s Private turn, five
@@ -162,7 +163,7 @@ requests returned HTTP 400. Neither tested recall.
 [Answers](results/2026-12-21-142437-mistral5-nano-onbox-answers.md) ·
 [Blind review](results/2026-12-21-142437-mistral5-nano-review.json)
 
-### Audrey model routing, December 21
+### Audrey model routing, December 22
 
 Fast uses Qwen 4 for general chat, Qwen 3.8 for code generation, DeepSeek
 V4.1 Flash 1214 for reasoning and Qwen3-VL for images. Code review counts
@@ -174,7 +175,15 @@ including file creation. The model drafting second also combines both answers
 to reduce reloads. This is Qwen 4 for chat, reasoning and code review, or
 Qwen 3.8 for code generation. The other Qwen backs up synthesis. Qwen 3.5
 4B can classify requests and title conversations. Tax review keeps its
-separate Qwen 4 tool loop. Live Private timing and quality are pending.
+separate Qwen 4 tool loop.
+
+**Private comparison on December 22.** The owner saw one Qwen 3.5 4B call,
+one Qwen 3.8 call and two Qwen 4 calls. That fits routing, two drafts and
+Qwen 4 synthesis. No elapsed time or individual drafts were available.
+The answer recommended matched retesting, then called 180 ms more defensible
+than 640 ms. It assumed a different build on staging. Neither the staging build
+nor the statistic behind 180 ms was given. Check conclusions against the
+original observations even when a response starts with a sound caveat.
 
 The Local text panels pair Mistral 5 Nano with Muse Glimmer 1.5
 for general work and reasoning, or Qwen 3.8 for code. Mistral drafts last

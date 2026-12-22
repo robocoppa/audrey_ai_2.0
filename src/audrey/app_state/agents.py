@@ -30,6 +30,7 @@ from audrey.agent_dispatch import (
     WORK_CHECKPOINT_SUMMARY_BYTES,
     work_checkpoint_count,
 )
+from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
     AgentProjectAccessError,
@@ -289,6 +290,7 @@ class AgentsRepository:
     def __init__(self, connection: sqlite3.Connection, lock: threading.RLock) -> None:
         self._conn, self._lock = connection, lock
         self._project_contexts = AgentProjectContexts(connection)
+        self.actions = AgentActions(self)
         self._file_input_service = None
         self._clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC)
 
@@ -405,7 +407,7 @@ class AgentsRepository:
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
-                                      "checkpoint_count", "result_digests", "yield_order"}}
+                                      "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -475,6 +477,8 @@ class AgentsRepository:
         )
 
     def _clear_lease(self, record: dict) -> None:
+        if record["status"] in {"failed", "cancelled", "completed"}:
+            self.actions.discard_pending_locked(record["task_id"])
         self._interrupt_events(record)
         record.update(lease_token="", lease_expires_at=None, accounted_at=None)
         for step in record["steps"]:
@@ -622,6 +626,15 @@ class AgentsRepository:
             ):
                 raise AgentTaskConflictError("Agent step changed.")
             if row["state"] != "started":
+                if (row["state"] == "completed" and row["duration_ms"] is None
+                        and self.actions.owns_event(task_id, fence, seq)):
+                    # The writer already committed the real outcome. A late
+                    # transport error cannot turn that write into a failure.
+                    self._conn.execute(
+                        "UPDATE app_agent_events SET duration_ms=? WHERE task_id=? AND seq=? AND fence=?",
+                        (duration_ms, task_id, seq, fence),
+                    )
+                    return
                 if all(row[key] == value for key, value in (
                     ("state", state), ("duration_ms", duration_ms), ("input_tokens", input_tokens),
                     ("output_tokens", output_tokens),
@@ -747,7 +760,14 @@ class AgentsRepository:
         saved["tested_at"] = _stamp(self._clock())
         work = next(step for step in live["steps"] if step["id"] == "research")
         work["test_result"] = saved
+        if work["status"] == "running" and "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
+            # This run's baseline survives history pruning. Run again on a
+            # finished task keeps the previous result but requests a new run.
+            work["baseline_revision"] = saved["revision"]
         self._save(live)
+        self.actions.commit_locked(live, "workspace_test", **{
+            key: saved[key] for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
+        })
         return {**saved, "current": True}
 
     def _new_workspace_content(self, record: dict, revision: int) -> bool:
@@ -807,6 +827,7 @@ class AgentsRepository:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
         if last_id or advanced or renew:
             self._save(record)
+        self.actions.commit_locked(record, "workspace_edit", revision=revision, changed=True)
 
     @staticmethod
     def pending_workspace_zip(record: dict) -> dict | None:
@@ -855,6 +876,7 @@ class AgentsRepository:
             review.setdefault("zip_revisions", {})[file_id] = workspace_revision
             review.pop("pending_zip", None)
         self._save(record)
+        self.actions.commit_locked(record, "create_file", file_id=file_id, workspace_revision=workspace_revision)
 
     def _queue_capacity(self, user_id: str, limits: dict, *, exclude_task_id: str | None = None) -> None:
         queued = self._conn.execute(
@@ -1342,10 +1364,12 @@ class AgentsRepository:
                 scope_guard()
             previous = step.get("progress")
             if previous is not None and previous["note"] == note:
+                self.actions.commit_locked(record, "save_progress", saved_at=previous["saved_at"], changed=False)
                 return dict(previous)
             progress = {"note": note, "saved_at": _stamp(self._clock())}
             step["progress"] = progress
             self._save(record)
+            self.actions.commit_locked(record, "save_progress", saved_at=progress["saved_at"], changed=True)
             return dict(progress)
 
         return await asyncio.to_thread(self._transaction, work)
@@ -1368,6 +1392,8 @@ class AgentsRepository:
                 return self._internal(record)
             if step is None or self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("Agent step changed.")
+            if step_id != "plan":
+                self.actions.require_drained_locked(task_id)
             if self._conn.execute(
                 "SELECT 1 FROM app_agent_operations WHERE task_id=? AND fence=? AND step_id=? "
                 "AND status='reserved'", (task_id, fence, step_id),
@@ -1423,6 +1449,7 @@ class AgentsRepository:
             self._budget(record)
             if self._internal(record)["current_step"] != "research":
                 raise AgentTaskConflictError("Only the active Work stage can save a checkpoint.")
+            self.actions.require_drained_locked(task_id)
             step = next(item for item in record["steps"] if item["id"] == "research")
             operation = self._conn.execute(
                 "SELECT status FROM app_agent_operations WHERE operation_id=? AND task_id=? "
@@ -1544,6 +1571,8 @@ class AgentsRepository:
             self._budget(record)
             if self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("The agent's question stage has changed.")
+            if step_id == "research":
+                self.actions.require_drained_locked(task_id)
             count = record["input_request_count"]
             if count - record["input_request_base"] >= MAX_AGENT_INPUT_REQUESTS:
                 raise AgentTaskLimitError("Agent clarification allowance exhausted.")
@@ -1716,6 +1745,7 @@ class AgentsRepository:
                 # Continue unfinished work; a fully finished report gets fresh
                 # Work/Review while its committed Plan remains reusable.
                 if all(step["status"] == "completed" for step in record["steps"]):
+                    self.actions.reset_locked(task_id)
                     for step in record["steps"]:
                         if step["id"] != "plan":
                             step.update(status="pending", result="", output_ids=[])
@@ -1727,6 +1757,7 @@ class AgentsRepository:
                             step.pop("pending_zip", None)
                             step.pop("coding_checkpoint_count", None)
                             step.pop("coding_edit_revision", None)
+                            step.pop("baseline_revision", None)
                 else:
                     work_step = next(step for step in record["steps"] if step["id"] == "research")
                     if work_step["status"] != "completed" and record["coding_workspace"]:

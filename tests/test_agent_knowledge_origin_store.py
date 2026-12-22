@@ -169,9 +169,14 @@ async def test_ineligible_origins_do_not_create_tasks_or_change_knowledge(state,
 async def test_private_project_origin_cannot_enter_public_research(state):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Private", private_required=True)
     entry = await note(state, project_id=project.project_id)
+    # The default target is the ordinary Project, which cannot use this origin.
     with pytest.raises(AgentTaskAccessError):
-        await create(state, entry, project_id=project.project_id)
+        await create(state, entry)
     assert await state.store.agents.list(user_id=state.owner.user_id) == []
+    created = await create(state, entry, project_id=project.project_id)
+    assert created["private_required"] is True
+    claimed = await state.store.agents.claim()
+    assert claimed["id"] == created["id"] and claimed["private_required"] is True
 
 
 @pytest.mark.parametrize("changes", [

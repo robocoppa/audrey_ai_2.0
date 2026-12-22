@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { ActionButton } from "./ActionButton";
 import { NewProjectDialog, ProjectHome } from "./ProjectWorkspace";
 import { SidebarCreateButton } from "./SidebarCreateButton";
 import { SidebarHeader, SidebarHeading } from "./SidebarHeader";
@@ -14,13 +15,14 @@ import "./ProjectsWorkspace.css";
 
 const DEFAULT_LIMITS: ProjectLimits = { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 };
 
-export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, onNavigate, onOpenConversation, onNewProjectAgent,
+export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, onNavigate, onDirectoryChange, onOpenConversation, onNewProjectAgent,
   onOpenProjectAgent, onNewProjectWatch, onOpenProjectWatch }: {
   visible: boolean;
   models: AudreyModel[];
   openRequest?: { project: AudreyProject; serial: number };
   routeRequest?: WorkspaceRouteRequest;
   onNavigate?: NavigateWorkspace;
+  onDirectoryChange?: () => void;
   onOpenConversation: (conversation: Conversation) => void;
   onNewProjectAgent: (project: AudreyProject, signal?: AbortSignal) => void | Promise<void>;
   onOpenProjectAgent: (task: AgentTask, signal?: AbortSignal) => void | Promise<void>;
@@ -204,14 +206,15 @@ export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, 
         <ProjectDirectorySummary project={selectedSummary} />
       </div> : null}
       {!loading && projects.length === 0 ? <p className="project-empty">No projects yet.</p> : null}
-      {nextCursor ? <button type="button" disabled={loadingMore} onClick={() => void loadMoreProjects()}>{loadingMore ? "Loading…" : "More projects"}</button> : null}
+      {nextCursor ? <ActionButton disabled={loadingMore} onClick={() => void loadMoreProjects()}>{loadingMore ? "Loading…" : "More projects"}</ActionButton> : null}
       </div>
     </aside>
     <section className="projects-selected" aria-label="Selected project" inert={creating ? true : undefined}>
-      {error ? <div className="projects-workspace-error" role="alert"><p>{error}</p><button type="button" onClick={() => setRefresh((value) => value + 1)}>Retry</button></div> : null}
+      {error ? <div className="projects-workspace-error" role="alert"><p>{error}</p><ActionButton onClick={() => setRefresh((value) => value + 1)}>Retry</ActionButton></div> : null}
       {project && project.id === selectedId ? <ProjectHome key={project.id} visible={visible} project={project} conversations={conversations}
         files={files} filesLoading={detailLoading} limits={limits} defaultModelId={defaultModelId}
         onProjectChange={(updated) => {
+          onDirectoryChange?.();
           if (selection.current === updated.id) {
             listGeneration.current += 1; setLoading(false); setDetailLoading(false);
             setProject(updated);
@@ -219,6 +222,7 @@ export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, 
           setProjects((current) => current.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
         }}
         onProjectDeleted={(id) => {
+          onDirectoryChange?.();
           if (selection.current === id) {
             listGeneration.current += 1; setLoading(false);
             select("", "replace");
@@ -243,6 +247,7 @@ export function ProjectsWorkspace({ visible, models, openRequest, routeRequest, 
     {creating && visible ? <NewProjectDialog limits={limits} privateAvailable={models.some(({ id }) => id === "private")}
       onClose={() => setCreating(false)} onCreated={(created) => {
         if (!active.current) return;
+        onDirectoryChange?.();
         listGeneration.current += 1;
         setLoading(false); setCreating(false);
         setProjects((current) => [created, ...current.filter(({ id }) => id !== created.id)]);

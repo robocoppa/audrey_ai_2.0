@@ -23,6 +23,8 @@ async def test_schema44_preserves_schema43_events_and_bounds_selected_search_sta
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 43))
         legacy = ApplicationStore(path)
+        # Work checkpoints check pending actions while seeding fixtures with the current repository.
+        legacy._conn.executescript(dict(MIGRATIONS)[54])
         legacy._conn.execute(" ".join((
             "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
             AGENT_PRIVATE_REQUIRED_DEFINITION,
@@ -59,6 +61,7 @@ async def test_schema44_preserves_schema43_events_and_bounds_selected_search_sta
 
     # Roll back a failure after replacing the populated old table.
     with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE app_agent_actions")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         connection.execute("CREATE TRIGGER reject_schema44 BEFORE INSERT ON app_schema_migrations "
@@ -75,7 +78,7 @@ async def test_schema44_preserves_schema43_events_and_bounds_selected_search_sta
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 53
+        assert upgraded.schema_version == 54
         assert await upgraded.agents.events(user_id=owner.user_id, task_id=task["id"]) == before_events
         assert await upgraded.agents.get(user_id=owner.user_id, task_id=task["id"]) == before_task
         after_rows = [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_events ORDER BY task_id,seq")]

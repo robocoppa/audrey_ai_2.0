@@ -5,6 +5,7 @@
 | Current application and architecture | [Project README](../README.md) |
 | Native app colors, components and layout | [Style guide](reference/style-guide.md) |
 | Agents, unified search, Project knowledge and watches | [Implementation plan](plans/agent-workspace-plan.md) |
+| Long-running agents | [Architecture and build progress](plans/long-running-agents.md) |
 | Maintainer lessons | [AI/codebase course](lesson-ai/README.md) |
 | Python companion course | [Python course](lesson-python/README.md) |
 | Deployment and live checks | [Live smoke testing](reference/live-smoke-testing.md), [testing protocol](reference/testing-protocol.md) |

@@ -1,7 +1,7 @@
 """Lifecycle-owned execution of bounded, durable native agent steps.
 
-Only committed step results survive a retry. An interrupted model/read operation
-may be repeated; repository leases fence every later checkpoint and delivery.
+Committed steps and local actions survive a retry. An interrupted model/read
+operation may repeat. Repository leases fence later checkpoints and delivery.
 The injected executor owns the model/tool policy for each supported step.
 """
 
@@ -17,6 +17,7 @@ from typing import Any
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_WORK_CHECKPOINTS,
+    AgentActionReplyLostError,
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
@@ -254,6 +255,10 @@ class AgentRuntime:
                 execution_task["_step_timer"] = timer
                 result = await self.executor(execution_task, step_id)
                 timer.check()
+            except AgentActionReplyLostError:
+                # Rebuild the next decision on this lease. The pending queue
+                # and committed receipt survive even if the worker stops here.
+                continue
             except AgentClarificationRejectedError as error:
                 # Correct one rejected question within the same claim and
                 # operation budget. A rejection never becomes a saved question.

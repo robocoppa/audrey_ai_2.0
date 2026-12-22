@@ -16,6 +16,7 @@ What this file covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
@@ -417,6 +418,82 @@ def fake_dispatch(monkeypatch):
 
     monkeypatch.setattr("audrey.pipeline.react.dispatch_one", _fake)
     return dispatched
+
+
+async def test_dispatch_batch_receives_only_allowed_calls_and_returns_results_to_the_model(fake_dispatch):
+    calls = [_call("kb_search", "a"), _call("web_search", "b"), _call("web_search", "c")]
+    ollama = _FakeOllama([
+        {"message": {"tool_calls": calls}},
+        {"message": {"tool_calls": [_call("web_search", "d")]}},
+        {"message": {"content": "done"}},
+    ])
+    saved = ToolResult(name="kb_search", call_id="a", content='{"saved": true}', elapsed_s=0.1, is_error=False)
+
+    async def coordinate(batch, dispatch):
+        assert batch == calls[:2]
+        return [saved, await dispatch(batch[1])]
+
+    out = await run_react(
+        ollama, _FakeHealth(), _registry_ws_kb(),
+        model="m", messages=[{"role": "user", "content": "q"}],
+        options={}, timeout_s=5, max_rounds=3, compress_after_round=99,
+        max_tool_result_chars=1000, tool_dispatch_timeout_s=5,
+        max_web_searches=1, dispatch_batch=coordinate,
+    )
+    assert fake_dispatch == ["web_search"]
+    assert [r.call_id for r in out.tool_calls] == ["a", "b"]
+    assert out.web_search_chars == len('{"ok": true}')
+    messages = [m for m in ollama.calls[-1]["messages"] if m["role"] == "tool"]
+    assert [(m["tool_call_id"], m["content"]) for m in messages] == [
+        ("a", saved.content), ("b", '{"ok": true}'),
+        ("c", _WEB_SEARCH_BUDGET_STUB), ("d", _WEB_SEARCH_BUDGET_STUB),
+    ]
+
+
+@pytest.mark.parametrize("handoff", [True, False])
+async def test_partial_batch_never_replays_calls_or_continues_with_missing_results(fake_dispatch, handoff):
+    ollama = _FakeOllama([{"message": {"tool_calls": [_call("kb_search", "a"), _call("web_search", "b")]}}])
+
+    async def coordinate(batch, dispatch):
+        first = await dispatch(batch[0])
+        if handoff:
+            raise RuntimeError("handoff")
+        return [first]
+
+    with pytest.raises(RuntimeError if handoff else ValueError, match="handoff" if handoff else "one result"):
+        await run_react(
+            ollama, _FakeHealth(), _registry_ws_kb(),
+            model="m", messages=[{"role": "user", "content": "q"}],
+            options={}, timeout_s=5, max_rounds=2, compress_after_round=99,
+            max_tool_result_chars=1000, tool_dispatch_timeout_s=5,
+            dispatch_batch=coordinate,
+        )
+    assert fake_dispatch == ["kb_search"]
+    assert len(ollama.calls) == 1
+
+
+async def test_default_dispatch_still_runs_tools_concurrently_in_call_order(monkeypatch):
+    ollama = _FakeOllama([
+        {"message": {"tool_calls": [_call("kb_search", "a"), _call("kb_search", "b")]}},
+        {"message": {"content": "done"}},
+    ])
+    second_done = asyncio.Event()
+
+    async def dispatch_one(http, registry, call, **kwargs):
+        if call["id"] == "a":
+            await asyncio.wait_for(second_done.wait(), timeout=1)
+        else:
+            second_done.set()
+        return ToolResult(name="kb_search", call_id=call["id"], content="{}", elapsed_s=0, is_error=False)
+
+    monkeypatch.setattr("audrey.pipeline.react.dispatch_one", dispatch_one)
+    out = await run_react(
+        ollama, _FakeHealth(), _registry_ws_kb(),
+        model="m", messages=[{"role": "user", "content": "q"}],
+        options={}, timeout_s=5, max_rounds=2, compress_after_round=99,
+        max_tool_result_chars=1000, tool_dispatch_timeout_s=5,
+    )
+    assert [r.call_id for r in out.tool_calls] == ["a", "b"]
 
 
 async def test_real_dispatch_projects_sanitized_tool_and_source_events(monkeypatch):

@@ -4,6 +4,7 @@ import {
   listWatchRuns, listWatches, updateWatch,
   type AudreyProject, type PublicWatch, type WatchDefinition, type WatchProject, type WatchRun, type WatchRunSummary, type WatchSourceResult,
 } from "./api";
+import { ActionButton } from "./ActionButton";
 import { WatchForm } from "./WatchForm";
 import { WatchChangeEvidence } from "./WatchChangeEvidence";
 import { WatchPageSnapshot } from "./WatchPageSnapshot";
@@ -479,19 +480,18 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
       </aside>
       <section className="watch-detail-scroll" aria-label="Selected watch" tabIndex={0} ref={detail} inert={sidebarOpen ? true : undefined}><div className="watch-detail" data-view={!formActive && selected ? "watch" : undefined}>
         {messages}
-        {formActive ? <button className="agents-secondary watch-back-history" type="button" disabled={busy} onClick={() => {
+        {editing ? <div hidden={!formActive}><WatchForm key={formKey} watch={editing === "new" ? undefined : editing} timezone={timezone} busy={busy} conflict={conflict} visible={visible && formActive} projectRequest={formProjectRequest} onSave={save} onBack={() => {
           setFormVisible(false); setError(""); setNotice(""); showDetail();
           onNavigate?.({ page: "watches", id: selectedId ?? undefined });
           window.requestAnimationFrame(() => detail.current?.focus({ preventScroll: true }));
-        }}>Back to watches</button> : null}
-        {editing ? <div hidden={!formActive}><WatchForm key={formKey} watch={editing === "new" ? undefined : editing} timezone={timezone} busy={busy} conflict={conflict} visible={visible && formActive} projectRequest={formProjectRequest} onSave={save} onCancel={() => {
+        }} onCancel={() => {
           setEditing(null); setFormVisible(false); setFormProjectRequest(undefined); setConflict(undefined);
           onNavigate?.({ page: "watches", id: selectedId ?? undefined }, "replace");
         }} /></div> : null}
-        {!formActive && editing ? <button className="agents-secondary watch-resume-draft" type="button" disabled={busy} onClick={() => {
+        {!formActive && editing ? <ActionButton className="watch-resume-draft" disabled={busy} onClick={() => {
           externalRead.current?.abort(); setFormVisible(true); showDetail();
           onNavigate?.({ page: "watches", id: editing === "new" ? "new" : editing.id });
-        }}>Resume draft</button> : null}
+        }}>Resume draft</ActionButton> : null}
         {formActive ? null : selected ? <>
           <header className="agents-detail-toolbar watch-detail-header">
             <div className="agents-detail-heading">
@@ -540,7 +540,7 @@ export function WatchesWorkspace({ visible, timezone, navigationOpen, onNavigati
                 : !history.length ? <p className="agents-empty">Check details appear here after the first check.</p> : null}
             </section>
           </div>
-        </> : <div className="agents-welcome"><span className="agents-welcome-mark" aria-hidden="true">◉</span><h2>Watch history</h2><p>Create a watch to follow a public page or Project files. Changes appear in Updates.</p><button className="agents-primary" type="button" onClick={newWatch}>Create a watch</button></div>}
+        </> : <div className="agents-welcome"><span className="agents-welcome-mark" aria-hidden="true">◉</span><h2>Watch history</h2><p>Create a watch to follow a public page or Project files. Changes appear in Updates.</p><ActionButton variant="create" size="md" onClick={newWatch}>Create a watch</ActionButton></div>}
       </div></section>
     </div>
   </section>;
@@ -574,9 +574,7 @@ function WatchHistoryHeader({ disabled, onReset }: { disabled: boolean; onReset:
   return <>
     <header className="watch-history-header">
       <h3 id="watch-history-title">Check history</h3>
-      <button
-        type="button"
-        className="agents-secondary"
+      <ActionButton
         disabled={disabled}
         aria-describedby={confirming ? helpId : undefined}
         onBlur={() => setConfirming(false)}
@@ -585,7 +583,7 @@ function WatchHistoryHeader({ disabled, onReset }: { disabled: boolean; onReset:
           setConfirming(!confirming);
           if (confirming) onReset();
         }}
-      >{confirming ? "Confirm baseline reset" : "Reset baseline"}</button>
+      >{confirming ? "Confirm baseline reset" : "Reset baseline"}</ActionButton>
     </header>
     {confirming ? <p id={helpId} className="watch-help">Run a check now. Its result becomes the new comparison point once the check succeeds.</p> : null}
   </>;
@@ -665,5 +663,5 @@ function WatchProjectView({ project, onOpenProject, historical = false, fixedPro
   const unavailable = historical ? "The Project linked to this saved check is unavailable."
     : fixedProject ? "This Project is unavailable."
       : "This Project is unavailable. Edit the watch to choose another Project or None before running or resuming it.";
-  return <div className="watch-project"><span>Project: <strong>{project?.name ?? (project ? "Unavailable Project" : "None")}</strong>{project?.private_required ? " · Private" : ""}</span>{project?.available && onOpenProject ? <button className="agents-secondary" type="button" onClick={() => onOpenProject(project.id)}>Open Project</button> : null}{project && !project.available ? <p className="watch-help">{unavailable}</p> : null}</div>;
+  return <div className="watch-project"><span>Project: <strong>{project?.name ?? (project ? "Unavailable Project" : "None")}</strong>{project?.private_required ? " · Private" : ""}</span>{project?.available && onOpenProject ? <ActionButton onClick={() => onOpenProject(project.id)}>Open Project</ActionButton> : null}{project && !project.available ? <p className="watch-help">{unavailable}</p> : null}</div>;
 }

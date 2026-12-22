@@ -17,9 +17,9 @@ into the context window. The configured number of tool messages stays
 verbatim, favoring usable results over failures, budget notes and prior stubs;
 recency decides between messages of the same kind.
 
-Tool dispatch is fully concurrent within a round (Ollama may emit multiple
-tool_calls in one assistant turn). Errors come back as tool messages so the
-model can decide how to recover.
+Tool dispatch is concurrent within a round by default. A caller can supply
+its own batch coordinator. Errors come back as tool messages so the model
+can decide how to recover.
 
 When a `FairLocalGate` is supplied, each `ollama.chat` is wrapped with
 `gate.acquire(...)`. Tool dispatch sits *outside* the gate hold, so a slow
@@ -36,7 +36,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -58,6 +58,10 @@ from audrey.tools.discovery import ToolRegistry
 from audrey.tools.dispatch import ToolResult, dispatch_one, to_tool_message
 
 log = logging.getLogger(__name__)
+
+_DispatchBatch = Callable[
+    [list[dict], Callable[[dict], Awaitable[ToolResult]]], Awaitable[list[ToolResult]]
+]
 
 
 @dataclass(slots=True)
@@ -578,6 +582,7 @@ async def run_react(
     max_web_searches: int = 0,
     final_answer_prompt: str | None = None,
     yield_at_limit: Callable[[list[dict[str, Any]]], bool] | None = None,
+    dispatch_batch: _DispatchBatch | None = None,
     tool_observer: RunEventToolObserver | None = None,
     #: Forwarded to every chat call in this loop. `None` omits the field, which
     #: is the pre-2026-08-07 behaviour and the only universally safe request.
@@ -609,6 +614,10 @@ async def run_react(
     dispatched: the model gets a budget-note tool message instead, and
     web_search stops being offered in later rounds. Other tools (kb_search,
     memory) are free/local and never capped.
+
+    `dispatch_batch` receives the remaining calls after budget checks and
+    the normal observed dispatcher. Return one result per call in order.
+    Exceptions propagate without replaying any part of the batch.
     """
     tools = registry.to_ollama_tools() if registry.by_name else None
     # Added after routing so reference guidance does not alter complexity gates.
@@ -626,6 +635,15 @@ async def run_react(
     # Protected dispatch must not inherit HTTP(S)_PROXY from the environment.
     # Ordinary requests retain their existing transport configuration.
     async with httpx.AsyncClient(trust_env=current_processing_policy() is None) as http:
+        async def dispatch(call: dict) -> ToolResult:
+            return await _dispatch_observed(
+                http, registry, call,
+                max_result_chars=max_tool_result_chars,
+                timeout_s=tool_dispatch_timeout_s,
+                user_id=user_id,
+                observer=tool_observer,
+            )
+
         for round_idx in range(max_rounds):
             if round_idx >= compress_after_round:
                 convo = _compress_history(convo, keep_last_round=compress_keep_last)
@@ -766,17 +784,12 @@ async def run_react(
                 log.info("react: web_search budget (%d) reached for %s; skipped %d call(s)",
                          max_web_searches, model, len(stubs))
 
-            # Dispatch concurrently.
-            results = await asyncio.gather(*[
-                _dispatch_observed(
-                    http, registry, tc,
-                    max_result_chars=max_tool_result_chars,
-                    timeout_s=tool_dispatch_timeout_s,
-                    user_id=user_id,
-                    observer=tool_observer,
-                )
-                for tc in to_dispatch
-            ])
+            if dispatch_batch is not None and to_dispatch:
+                results = await dispatch_batch(to_dispatch, dispatch)
+                if len(results) != len(to_dispatch):
+                    raise ValueError("Expected one result per dispatched tool call")
+            else:
+                results = await asyncio.gather(*(dispatch(tc) for tc in to_dispatch))
             for r in results:
                 convo.append(to_tool_message(r))
                 all_results.append(r)

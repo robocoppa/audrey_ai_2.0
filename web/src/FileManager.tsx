@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 
+import { ActionButton } from "./ActionButton";
 import {
   deleteFile,
   fetchVideoFromUrl,
@@ -375,14 +376,14 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                   if (listing && canAddFiles) void uploadFiles(files, listing.limits);
                 }}
               />
-              <button
-                className="file-add-action"
+              <ActionButton
+                variant="create" size="md"
                 type="button"
                 disabled={!canAddFiles}
                 onClick={() => inputRef.current?.click()}
               >
                 Add files
-              </button>
+              </ActionButton>
               <span className="file-add-help">Or drop files here</span>
             </div>
             <form className="file-url-form" onSubmit={(event) => void submitVideoUrl(event)}>
@@ -403,13 +404,13 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                   disabled={!canAddFiles || !fetchHosts.length}
                   required
                 />
-                <button
-                  className="file-add-action"
+                <ActionButton
+                  variant="primary" size="md" plus
                   type="submit"
                   disabled={!videoUrl.trim() || !canAddFiles || !fetchHosts.length}
                 >
                   {fetchingUrl ? "Adding video…" : "Add video"}
-                </button>
+                </ActionButton>
               </div>
             </form>
           </div>
@@ -538,25 +539,26 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                       </div>
                       <div className="file-actions">
                         {file.source_url ? (
-                          <a href={file.source_url} target="_blank" rel="noopener noreferrer">Source</a>
+                          <a className="action-button" href={file.source_url} target="_blank" rel="noopener noreferrer">Source</a>
                         ) : null}
                         {!file.source_freed_at && !["fetch_pending", "fetching"].includes(file.status) ? (
                           <a
-                            className="file-download"
+                            className="action-button file-download"
                             href={getFileDownloadUrl(file.id)}
                             download={file.filename}
                             aria-label={`Download original ${file.filename}`}
                           >Download</a>
                         ) : null}
                         {file.status === "ready" ? (
-                          <button
+                          <ActionButton
                             className="file-view"
                             type="button"
                             onClick={() => { setPreviewSelectedFile(false); setSelectedFileId(file.id); }}
                             aria-label={`View ${file.kind === "image" ? "image" : file.kind === "video" ? "video text" : file.kind === "audio" ? "audio text" : "document text"} for ${file.filename}`}
-                          >Open</button>
+                          >Open</ActionButton>
                         ) : null}
-                        <button
+                        <ActionButton
+                          variant={confirmingId === file.id ? "confirm" : "danger"}
                           className={confirmingId === file.id ? "file-remove confirming-delete" : "file-remove"}
                           type="button"
                           aria-label={`${confirmingId === file.id ? "Confirm delete" : "Delete"} ${file.filename}`}
@@ -576,7 +578,7 @@ export function FileManager({ onClose, initialFileId, initialArtifact, initialPd
                           disabled={uploading || deletingId !== null}
                         >
                           {deletingId === file.id ? "Deleting…" : confirmingId === file.id ? "✓" : "Delete"}
-                        </button>
+                        </ActionButton>
                       </div>
                     </li>
                   ))}

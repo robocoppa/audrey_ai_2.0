@@ -173,7 +173,7 @@ def _workspace_files_locked(store, record, revision):
     snapshot = store.coding_workspaces.snapshot_locked(
         user_id=record["user_id"], project_id=project["project_id"],
     )
-    if snapshot["revision"] != revision:
+    if snapshot["revision"] != revision or not store.agents.actions.matches_base_locked(revision):
         raise GeneratedFileError(
             "workspace_changed", "List and inspect the latest workspace revision before exporting it.",
         )

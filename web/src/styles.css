@@ -189,9 +189,7 @@ button:disabled {
   box-shadow: var(--focus-glow);
 }
 
-.load-conversations,
-.conversation-actions button,
-.rename-conversation button {
+.load-conversations {
   padding: 0.42rem 0.6rem;
   border: 1px solid transparent;
   border-radius: 0.42rem;
@@ -313,7 +311,7 @@ button:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-4);
-  padding: var(--workspace-content-inset);
+  padding: var(--space-4) var(--workspace-content-inset);
 }
 
 .thread-header-shell {
@@ -346,19 +344,18 @@ button:disabled {
 }
 
 .rename-conversation input {
-  width: min(32rem, 45vw);
+  min-width: 0;
+  width: min(32rem, 36vw);
 }
 
-.rename-conversation button,
-.conversation-actions button {
-  border-color: var(--border);
-}
+.rename-conversation button { flex: none; }
+.conversation-actions .action-button { min-width: 5.25rem; }
 
 .thread-controls,
 .conversation-actions {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: var(--space-2);
 }
 
 .thread-controls {
@@ -2453,10 +2450,6 @@ a:focus-visible {
   box-shadow: var(--focus-glow);
 }
 
-.admin-add-account button {
-  min-height: 2.4rem;
-}
-
 .admin-toolbar input,
 .admin-toolbar select,
 .admin-role-control select,
@@ -2922,7 +2915,6 @@ a:focus-visible {
   color: var(--text);
 }
 
-.admin-role-form button,
 .admin-role-edit button,
 .admin-role-actions button,
 .admin-editor-actions button,
@@ -3270,7 +3262,6 @@ a:focus-visible {
   font-weight: 650;
 }
 
-.token-create-form > button,
 .token-actions button,
 .token-revoke-button {
   justify-self: start;
@@ -3283,20 +3274,15 @@ a:focus-visible {
   font-weight: var(--font-weight-bold);
 }
 
-.token-create-form > button {
-  border-color: transparent;
-  background: var(--brand-gradient);
-  color: var(--on-accent);
-}
+.token-create-form > .action-button,
+.memory-manager > .action-button { justify-self: start; }
 
-.token-create-form > button:hover,
 .token-actions button:hover,
 .token-revoke-button:hover {
   border-color: var(--border-strong);
   color: var(--text);
 }
 
-.token-create-form > button:focus-visible,
 .token-actions button:focus-visible,
 .token-revoke-button:focus-visible {
   outline: none;
@@ -3304,7 +3290,6 @@ a:focus-visible {
   box-shadow: var(--focus-glow);
 }
 
-.token-create-form > button:disabled,
 .token-actions button:disabled,
 .token-revoke-button:disabled {
   cursor: not-allowed;
@@ -3490,28 +3475,6 @@ a:focus-visible {
 
 .memory-edit-form textarea {
   min-height: 5rem;
-}
-
-.memory-manager > button {
-  justify-self: start;
-  padding: 0.58rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: 0.7rem;
-  background: var(--surface-raised);
-  color: var(--text-soft);
-  font-size: 0.76rem;
-  font-weight: var(--font-weight-bold);
-}
-
-.memory-manager > button:focus-visible {
-  outline: none;
-  border-color: var(--border-strong);
-  box-shadow: var(--focus-glow);
-}
-
-.memory-manager > button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
 }
 
 .data-export-control,
@@ -3909,33 +3872,6 @@ a:focus-visible {
   box-shadow: var(--focus-glow);
 }
 
-.file-add-action {
-  min-height: var(--control-height-md);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: var(--brand-gradient);
-  color: var(--on-accent);
-  font-size: var(--font-size-body-sm);
-  font-weight: var(--font-weight-bold);
-}
-
-.file-url-form .file-add-action {
-  border-color: var(--border);
-  background: var(--surface-active);
-  color: var(--text);
-}
-
-.file-add-action:hover:not(:disabled) {
-  box-shadow: var(--focus-glow);
-}
-
-.file-add-action:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-offset);
-}
-
-.file-add-action:disabled,
 .file-url-fields input:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -4281,34 +4217,16 @@ a:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.3rem;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: var(--space-1);
 }
 
-.file-view,
-.file-download,
-.file-remove,
-.file-actions > a {
-  padding: 0.34rem 0.46rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--font-size-xs);
+.file-actions .action-button {
+  padding-inline: var(--space-2);
   text-decoration: none;
 }
 
-.file-view:hover,
-.file-download:hover,
-.file-actions > a:hover {
-  border-color: var(--border-strong);
-  color: var(--accent);
-}
-
-.file-remove:hover {
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
-  color: var(--danger);
-}
+.file-actions .file-remove { min-width: 4rem; }
 
 .file-artifact-viewer {
   display: flex;
@@ -4687,7 +4605,6 @@ a:focus-visible {
   text-transform: uppercase;
 }
 
-.projects-sidebar > header button,
 .project-load-more {
   display: inline-flex;
   align-items: center;
@@ -4700,8 +4617,6 @@ a:focus-visible {
   font-size: 0.69rem;
 }
 
-.projects-sidebar > header button:hover,
-.projects-sidebar > header button:focus-visible,
 .project-load-more:hover,
 .project-load-more:focus-visible {
   border-color: var(--border);
@@ -5013,17 +4928,6 @@ a:focus-visible {
   gap: 0.55rem;
 }
 
-.project-dialog-actions button,
-.project-home-actions button,
-.project-manage-files,
-.project-picker-footer button {
-  padding: 0.55rem var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: 0.58rem;
-  background: transparent;
-  color: var(--muted);
-}
-
 .project-home-actions {
   flex-shrink: 0;
   flex-wrap: wrap;
@@ -5033,42 +4937,6 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 0.55rem;
-}
-
-.project-home-actions button {
-  min-height: var(--control-height-lg);
-  border-radius: var(--radius-control);
-  font-size: var(--font-size-body);
-  font-weight: 650;
-}
-
-.project-management-actions button {
-  min-width: 8.5rem;
-  background: var(--surface-raised);
-  color: var(--text-soft);
-}
-
-.project-management-actions button:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--surface-active);
-}
-
-.project-management-actions .danger-button {
-  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-  background: color-mix(in srgb, var(--danger) 6%, transparent);
-}
-
-.project-management-actions .danger-button:hover:not(:disabled),
-.project-management-actions .confirming-delete {
-  border-color: color-mix(in srgb, var(--danger) 56%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
-
-.project-primary-button {
-  border-color: color-mix(in srgb, var(--accent) 38%, transparent) !important;
-  background: var(--brand-gradient) !important;
-  color: var(--on-accent) !important;
-  font-weight: 750;
 }
 
 .project-error,
@@ -5174,40 +5042,6 @@ a:focus-visible {
   margin-top: 0.35rem;
 }
 
-.project-file-actions button {
-  display: flex;
-  min-height: var(--control-height-lg);
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  padding: 0.65rem 0.85rem;
-  border-radius: 0.6rem;
-  font-size: 0.9rem;
-  font-weight: var(--font-weight-bold);
-  line-height: 1.4;
-}
-
-.project-upload-files {
-  border-color: transparent;
-  background: var(--brand-gradient);
-  color: var(--on-accent);
-}
-
-.project-upload-files > span {
-  flex: none;
-  font-size: 1.1rem;
-  line-height: 1;
-}
-
-.project-upload-files:hover {
-  border-color: transparent;
-  box-shadow: var(--focus-glow);
-}
-
-.project-manage-files {
-  color: var(--accent);
-}
-
 .project-upload-progress {
   width: 100%;
   margin-top: 0.65rem;
@@ -5249,14 +5083,6 @@ a:focus-visible {
 .project-file-details > small {
   color: var(--accent);
   font-size: 0.64rem;
-}
-
-.project-file-summary button {
-  padding: var(--space-1);
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.65rem;
 }
 
 .project-file-symbol {
@@ -5853,7 +5679,7 @@ body,
     font-size: var(--font-size-body-sm);
   }
 
-  .chat-column {
+  .workspace > .chat-column {
     grid-row: 1;
   }
 
@@ -5996,10 +5822,7 @@ body,
     display: none;
   }
 
-  .conversation-actions button {
-    min-height: 2.35rem;
-    padding: 0.45rem 0.55rem;
-  }
+  .conversation-actions .action-button { flex: 1; }
 
   .composer {
     padding: 0.6rem;
@@ -6021,35 +5844,6 @@ body,
 
 /* Desktop controls: larger actions and one focus ring per composer control. */
 @media (min-width: 1101px) {
-  .conversation-actions button {
-    min-height: var(--control-height-lg);
-    padding: 0.65rem var(--space-4);
-    border-color: var(--border-strong);
-    border-radius: var(--radius-control);
-    background: var(--surface-raised);
-    color: var(--text-soft);
-    font-size: var(--font-size-body);
-    font-weight: 650;
-  }
-
-  .conversation-actions button:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: var(--surface-active);
-    color: var(--text);
-  }
-
-  .conversation-actions .danger-button {
-    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-    background: color-mix(in srgb, var(--danger) 6%, transparent);
-    color: var(--danger);
-  }
-
-  .conversation-actions .danger-button:hover:not(:disabled) {
-    border-color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 12%, transparent);
-    color: var(--danger);
-  }
-
   .composer-rail-control {
     min-height: 3.75rem;
     padding: 0.55rem var(--space-3);

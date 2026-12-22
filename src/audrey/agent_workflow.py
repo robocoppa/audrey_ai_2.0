@@ -1,0 +1,123 @@
+"""Coordinate local changes independently of the lifetime of a model turn.
+
+Only replayable, task-bound native tools may enter the queue. Reads, inference
+and external calls have no restart contract here. Recovery always dispatches
+through the live Agent tool bindings, never directly into a storage backend.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable, Collection
+
+from audrey.agent_code_snapshots import CodeSnapshotRequest
+from audrey.agent_dispatch import AgentActionReplyLostError, AgentDispatchStoppedError
+from audrey.app_state.agent_actions import Action, AgentActions, Command, executing
+from audrey.file_rendering import MAX_INPUT_BYTES, CreateFileRequest
+from audrey.tools.dispatch import ToolResult
+
+Dispatch = Callable[[dict], Awaitable[ToolResult]]
+_TOOLS = {
+    "workspace_edit": "coding_workspace",
+    "workspace_test": "coding_workspace",
+    "create_file": "create_file",
+    "save_progress": "save_progress",
+}
+
+
+class AgentWorkflow:
+    def __init__(self, actions: AgentActions, *, lease: dict, stage: str, tools: Collection[str],
+                 coding: bool):
+        self.actions = actions
+        self.lease = lease
+        self.stage = stage
+        self.tools = frozenset(tools)
+        self.coding = coding
+
+    def _command(self, call: dict) -> Command | None:
+        """Use native input schemas. Invalid calls still get normal tool feedback."""
+        fn = call.get("function") or {}
+        name = fn.get("name")
+        if not isinstance(name, str) or name not in self.tools or name not in _TOOLS.values():
+            return None
+        args = fn.get("arguments")
+        try:
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict) or len(json.dumps(
+                args, ensure_ascii=False, allow_nan=False,
+            ).encode()) > MAX_INPUT_BYTES:
+                return None
+            if name == "coding_workspace":
+                from audrey.tools.agent_coding_workspace import CodingWorkspaceRequest
+
+                request = CodingWorkspaceRequest.model_validate(args)
+                if request.action in {"list", "read"}:
+                    return None
+                return Command("workspace_test" if request.action == "test" else "workspace_edit", args)
+            if name == "save_progress":
+                from audrey.tools.agent_progress import SaveProgressRequest
+
+                SaveProgressRequest.model_validate(args)
+            elif args.get("format") != "zip":
+                CreateFileRequest.model_validate(args)
+            elif not self.coding:
+                CodeSnapshotRequest.model_validate(args)
+            else:
+                revision = args.get("workspace_revision")
+                if (set(args) != {"filename", "format", "workspace_revision"}
+                        or type(revision) is not int or not 0 <= revision < 2**63
+                        or not isinstance(args["filename"], str)):
+                    return None
+                CodeSnapshotRequest.check_filename(args["filename"])
+            return Command(name, args)
+        except (ValueError, TypeError, RecursionError):
+            return None
+
+    async def _execute(
+        self, action: Action, dispatch: Dispatch, call_id: str | None = None,
+    ) -> tuple[ToolResult, bool]:
+        name = _TOOLS.get(action.command.kind)
+        if not name or name not in self.tools:
+            raise AgentDispatchStoppedError("A pending local action is no longer available.")
+        call = {"function": {"name": name, "arguments": action.command.arguments}}
+        if call_id is not None:
+            call["id"] = call_id
+        with executing(action):
+            result = await dispatch(call)
+        committed = await self.actions.reconcile(self.lease, action, failed=result.is_error)
+        if committed and result.is_error:
+            raise AgentActionReplyLostError
+        return result, not committed and action.command.kind == "workspace_edit"
+
+    async def resume(self, dispatch: Dispatch) -> None:
+        """Complete the saved decision before constructing a fresh model context."""
+        pending = await self.actions.ready(self.lease, self.stage)
+        for action in pending:
+            _, invalidated = await self._execute(action, dispatch)
+            if invalidated:
+                break
+
+    async def dispatch_batch(self, calls: list[dict], dispatch: Dispatch) -> list[ToolResult]:
+        commands = [self._command(call) for call in calls]
+        writes = [command for command in commands if command is not None]
+        if not writes:
+            return list(await asyncio.gather(*(dispatch(call) for call in calls)))
+
+        # Writes in a decision are ordered. A crash can only leave a suffix.
+        pending = iter(await self.actions.ready(self.lease, self.stage, writes))
+        results = []
+        invalidated = False
+        for call, command in zip(calls, commands, strict=True):
+            if command is None:
+                results.append(await dispatch(call))
+            elif invalidated:
+                results.append(ToolResult(
+                    name=_TOOLS[command.kind], call_id=call.get("id"), elapsed_s=0, is_error=True,
+                    content=json.dumps({"error": "prior_edit_rejected",
+                                        "detail": "Skipped after a failed edit. Read the latest revision and retry."}),
+                ))
+            else:
+                result, invalidated = await self._execute(next(pending), dispatch, call.get("id"))
+                results.append(result)
+        return results

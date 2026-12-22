@@ -29,6 +29,8 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
     with monkeypatch.context() as patch:
         patch.setattr(store_module, "MIGRATIONS", tuple(item for item in MIGRATIONS if item[0] <= 40))
         legacy = ApplicationStore(path)
+        # Current cancellation clears pending actions. Restore the exact legacy schema after seeding.
+        legacy._conn.executescript(dict(MIGRATIONS)[54])
         legacy._conn.execute(" ".join((
             "ALTER TABLE app_agent_tasks ADD COLUMN private_required",
             AGENT_PRIVATE_REQUIRED_DEFINITION,
@@ -63,6 +65,7 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
 
     # Fail after rebuilding the table: the old CHECK and all rows must roll back.
     with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE app_agent_actions")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN private_required")
         connection.execute("ALTER TABLE app_agent_tasks DROP COLUMN input_request_base")
         connection.execute("CREATE TRIGGER reject_schema41 BEFORE INSERT ON app_schema_migrations "
@@ -79,7 +82,7 @@ async def test_schema41_preserves_pending_answered_and_dismissed_plan_questions(
 
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 53
+        assert upgraded.schema_version == 54
         assert [dict(row) for row in upgraded._conn.execute("SELECT * FROM app_agent_input_requests ORDER BY request_id")] == before_rows
         assert await upgraded.agents.list(user_id=owner.user_id) == before_tasks
         assert await upgraded.notifications.feed(user_id=owner.user_id) == before_feed

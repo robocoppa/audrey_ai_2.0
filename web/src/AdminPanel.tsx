@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { ActionButton } from "./ActionButton";
 import {
   approveAdminUser,
   createPendingAdminUser,
@@ -620,9 +621,9 @@ export function AdminPanel({
                     disabled={busy}
                   />
                 </label>
-                <button type="submit" disabled={busy || !newAccountEmail.trim()}>
+                <ActionButton variant="create" size="md" type="submit" disabled={busy || !newAccountEmail.trim()}>
                   {busyKey === "new-account" ? "Adding…" : "Add pending"}
-                </button>
+                </ActionButton>
               </form>
               <div className="admin-toolbar admin-account-toolbar">
                 <label>
@@ -828,7 +829,7 @@ export function AdminPanel({
                     disabled={busy}
                   />
                 </label>
-                <button type="submit" disabled={busy}>Add role</button>
+                <ActionButton variant="create" size="md" type="submit" disabled={busy}>Add role</ActionButton>
               </form>
               <div className="admin-record-list">
                 {roles.map((role) => (

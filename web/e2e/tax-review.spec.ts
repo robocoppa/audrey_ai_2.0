@@ -446,7 +446,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 760 
     await expect(project.getByRole("table", { name: "2025 saved tax facts" })).toBeVisible();
     await project.getByText("Saved worksheet", { exact: true }).click();
     await expect(project.getByText((fixtures.group_reviewed as TaxCase).review!.summary, { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Upload file to project", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload file", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Choose from My Files", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     await page.screenshot({ path: testInfo.outputPath("tax-project-overview.png"), fullPage: true });

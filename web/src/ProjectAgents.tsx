@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { ActionButton } from "./ActionButton";
 import { listAgentTasks, type AgentTask, type AgentTaskStatus, type AudreyProject } from "./api";
 import { SidebarItemButton } from "./SidebarItemButton";
 import "./ProjectAgents.css";
@@ -49,10 +50,13 @@ export function ProjectAgents({ project, visible, onNew, onOpen }: {
 
   return <section className="project-panel project-agents" aria-labelledby="project-agents-title">
     <header>
-      <h2 id="project-agents-title">Project agents</h2>
-      <div className="project-agent-actions">
-        <button type="button" className="project-agent-refresh" aria-label="Refresh Project agents" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
-        {onNew ? <button className="project-primary-button" type="button" aria-label="New agent in Project" disabled={opening} onClick={() => void follow()}>New agent</button> : null}
+      <div className="project-panel-heading">
+        <h2 id="project-agents-title">Project agents</h2>
+        {!loading && !error ? <small className="project-panel-count">{items.length}</small> : null}
+      </div>
+      <div className="project-panel-actions">
+        <ActionButton aria-label="Refresh Project agents" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh</ActionButton>
+        {onNew ? <ActionButton variant="create" aria-label="New agent in Project" disabled={opening} onClick={() => void follow()}>New agent</ActionButton> : null}
       </div>
     </header>
     {error ? <p className="project-error" role="alert">{error}</p> : null}

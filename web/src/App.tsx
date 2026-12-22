@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 
+import { PlusIcon } from "./ActionButton";
 import { AudreyLoader } from "./AudreyLoader";
 import { PullToRefresh } from "./PullToRefresh";
 import { AdminPanel } from "./AdminPanel";
@@ -117,6 +118,7 @@ export function App() {
   const [externalWatchRequest, setExternalWatchRequest] = useState<{ watch: PublicWatch; serial: number; owner: string }>();
   const [projectOpenRequest, setProjectOpenRequest] = useState<{ project: AudreyProject; serial: number; owner: string }>();
   const [conversationOpenRequest, setConversationOpenRequest] = useState<{ conversation: Conversation; messageId?: string; serial: number; owner: string }>();
+  const [projectDirectoryRevision, setProjectDirectoryRevision] = useState(0);
   const [fileOpenRequest, setFileOpenRequest] = useState<{ fileId: string; artifact: Extract<SearchResult["target"], { kind: "file" }>["artifact"]; initialPdfPage?: number; initialMediaSeconds?: number; owner: string }>();
   const [fileUploadRequest, setFileUploadRequest] = useState<{ files: File[]; owner: string }>();
   const projectNavigation = useRef<{ serial: number; controller: AbortController | null }>({ serial: 0, controller: null });
@@ -570,6 +572,7 @@ export function App() {
               routeRequest={routeRequest?.page === "chat" ? routeRequest : undefined}
               onNavigate={onNavigate}
               conversationOpenRequest={conversationOpenRequest?.owner === workspaceOwner ? conversationOpenRequest : undefined}
+              projectDirectoryRevision={projectDirectoryRevision}
               onNewProjectAgent={newProjectAgent}
               onResearchProjectKnowledge={researchProjectKnowledge}
               onOpenProjectAgent={openProjectAgent}
@@ -593,6 +596,7 @@ export function App() {
         </div>
         <div className="app-workspace-view" hidden={activeWorkspace !== "projects"} inert={activeWorkspace !== "projects" ? true : undefined}>
           <ProjectsWorkspace key={workspaceOwner} visible={activeWorkspace === "projects" && workspaceVisible} models={session.models}
+            onDirectoryChange={() => setProjectDirectoryRevision((revision) => revision + 1)}
             routeRequest={routeRequest?.page === "projects" ? routeRequest : undefined}
             onNavigate={onNavigate}
             openRequest={projectOpenRequest?.owner === workspaceOwner ? projectOpenRequest : undefined}
@@ -889,14 +893,14 @@ function TopbarFilesAction({ onOpenFiles }: { onOpenFiles: (files?: File[]) => v
         ref={trigger}
         onClick={() => open ? openFiles() : setOpen(true)}
       >
-        <FilesIcon />
+        <PlusIcon />
         <span>Add files</span>
       </button>
       <div id="app-file-actions" className="topbar-file-options" role="group" aria-label="File shortcuts" hidden={!open}>
         <button className="topbar-quick-add" type="button" onClick={() => picker.current?.click()}>
-          Quick add files
+          <PlusIcon /> Quick add files
         </button>
-        <button type="button" onClick={() => openFiles()}>Open My Files</button>
+        <button type="button" onClick={() => openFiles()}><FilesIcon /> Open My Files</button>
         <input
           type="file"
           aria-label="Quick add files from your device"

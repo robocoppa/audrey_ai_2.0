@@ -49,6 +49,8 @@ async function mockProjects(page: Page, legacyLocal = false, omitLocal = false) 
     if (path === "/api/conversations") return json(route, { items: [initialConversation, ...(projectConversation ? [projectConversation] : [])], next_cursor: null });
     if (path === "/api/conversations/con_existing") return json(route, initialConversation);
     if (path.endsWith("/messages")) return json(route, { items: [], next_cursor: null });
+    if (path === "/api/projects/proj_private" && project) return json(route, project);
+    if (path === "/api/projects/proj_private/knowledge/text") return json(route, { text: "", revision: "0".repeat(64), max_text_chars: 8000 });
     if (path === "/api/projects/proj_private/conversations") {
       if (request.method() === "POST") {
         const body = request.postDataJSON();
@@ -85,13 +87,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await dialog.getByRole("button", { name: /Private Local models/u }).click();
     await dialog.getByRole("button", { name: "Create project", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Private review", exact: true })).toBeVisible();
-    await expect(page.getByText("Private project", { exact: true })).toBeVisible();
+    await expect(page.locator(".project-home-header").getByText("Private", { exact: true })).toBeVisible();
     const actions = page.locator(".project-home-header .project-management-actions");
     const edit = actions.getByRole("button", { name: "Edit project", exact: true });
     const remove = actions.getByRole("button", { name: "Delete project", exact: true });
     await expect(edit).toBeInViewport();
     await expect(remove).toBeInViewport();
-    await expect(remove).toHaveAccessibleDescription(/Conversations and files will be kept/u);
+    await expect(remove).toHaveAccessibleDescription(/conversations and files will be kept/iu);
     const editBounds = await edit.boundingBox();
     const removeBounds = await remove.boundingBox();
     expect(editBounds).not.toBeNull();

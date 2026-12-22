@@ -1,0 +1,98 @@
+/* The same action has the same shape in a form, a toolbar and a dialog. */
+.action-button,
+.agents-primary,
+.agents-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-ui);
+  text-align: center;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard),
+    filter var(--duration-fast) var(--ease-standard);
+}
+
+.action-md {
+  min-height: var(--control-height-md);
+  padding-inline: var(--space-4);
+  font-size: var(--font-size-body-sm);
+}
+
+/* The main action group stays easy to hit when a title or status wraps. */
+:is(.conversation-actions, .project-management-actions, .watch-controls) > button {
+  min-height: var(--control-height-lg);
+  font-size: var(--font-size-body);
+}
+
+.action-plus {
+  flex: none;
+}
+
+.action-primary,
+.agents-primary {
+  background-color: var(--action-primary-fill);
+  border-color: var(--action-primary-border);
+  color: var(--text);
+}
+
+:is(.action-button, .agents-secondary, .agents-primary):hover:where(:not(:disabled, [aria-disabled="true"])) {
+  background-color: var(--surface-active);
+  color: var(--text);
+  box-shadow: var(--shadow-action-hover);
+}
+
+:is(.action-primary, .agents-primary):hover:where(:not(:disabled, [aria-disabled="true"])) {
+  background-color: var(--action-primary-hover);
+}
+
+.action-create {
+  gap: var(--control-gap-create);
+  border-color: transparent;
+  background: var(--brand-gradient) border-box;
+  color: var(--on-accent);
+  font-weight: var(--font-weight-bold);
+  box-shadow: var(--shadow-sm);
+}
+
+.action-create:hover:where(:not(:disabled, [aria-disabled="true"])) {
+  color: var(--on-accent);
+  filter: brightness(var(--hover-brightness));
+  box-shadow: var(--shadow-create-hover);
+}
+
+.action-danger,
+.action-confirm,
+.agents-secondary.danger-button {
+  border-color: var(--action-danger-border);
+  background-color: var(--action-danger-fill);
+  color: var(--danger);
+}
+
+:is(.action-danger, .action-confirm, .agents-secondary.danger-button):hover:where(:not(:disabled, [aria-disabled="true"])),
+.action-confirm {
+  background-color: var(--action-danger-hover);
+  color: var(--danger);
+  box-shadow: none;
+}
+
+:is(.action-button, .agents-secondary, .agents-primary):focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+@media (forced-colors: active) {
+  .action-button, .agents-primary, .agents-secondary { border-color: ButtonText; }
+  .action-button:disabled { border-color: GrayText; }
+}

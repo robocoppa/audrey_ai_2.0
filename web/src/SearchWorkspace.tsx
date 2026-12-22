@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
+import { ActionButton } from "./ActionButton";
 import {
   ApiError,
   listProjects,
@@ -249,7 +250,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
             autoComplete="off"
             aria-describedby="content-search-help"
           />
-          <button className="search-primary" type="submit" disabled={!query.trim()}>Search</button>
+          <ActionButton className="search-primary" variant="primary" size="md" type="submit" disabled={!query.trim()}>Search</ActionButton>
         </div>
         <label className="search-mode">
           <input type="checkbox" checked={includeRelated} onChange={(event) => setIncludeRelated(event.target.checked)} aria-describedby={includeRelated ? "content-search-help" : undefined} />
@@ -295,7 +296,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
 
       <section className="search-results" aria-label="Search results" aria-busy={loading}>
         {request ? <h2>Results for “{request.query}”</h2> : null}
-        {error ? <div className="search-error" role="alert"><p>{error}</p><button type="button" className="search-secondary" onClick={retry}>Try again</button></div> : null}
+        {error ? <div className="search-error" role="alert"><p>{error}</p><ActionButton onClick={retry}>Try again</ActionButton></div> : null}
         {loading ? <p className="search-state" role="status">{request?.append ? "Loading more results…" : request?.options.mode === "semantic" ? "Looking for related matches…" : "Searching your saved content…"}</p> : null}
         {relatedUnavailable ? <p className="search-coverage-note" role="status">Related matches are unavailable. Showing exact matches.</p> : null}
         {response?.indexing ? <p className="search-indexing" role="status">Indexing saved content. Search again for more matches.</p> : null}
@@ -343,7 +344,7 @@ export function SearchWorkspace({ visible = true, presentation = "page", openReq
             </li>;
           })}
         </ul> : null}
-        {response?.next_cursor && !atLimit ? <div className="search-pagination"><button type="button" className="search-secondary" disabled={loading} onClick={() => { if (request) begin(request.query, { ...request.options, cursor: response.next_cursor! }, true); }}>Load more results</button></div> : null}
+        {response?.next_cursor && !atLimit ? <div className="search-pagination"><ActionButton disabled={loading} onClick={() => { if (request) begin(request.query, { ...request.options, cursor: response.next_cursor! }, true); }}>Load more results</ActionButton></div> : null}
         {atLimit && response?.next_cursor ? <p className="search-state">Showing the first {MAX_RESULTS} matches. Narrow your query or filters to find more.</p> : null}
       </section>
     </section>

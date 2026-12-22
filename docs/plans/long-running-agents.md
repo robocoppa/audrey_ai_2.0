@@ -1,0 +1,335 @@
+# Long-running agents
+
+**December 22, 2026 · Milestone 1 complete · Next up is fair sharing**
+
+An agent is a durable assignment. A user can give it a goal, leave for the
+weekend, return with a correction and get a trustworthy account of what
+changed. It can finish a project, maintain something over time, or wake only
+when a condition changes.
+
+The key design decision is to **separate the lifetime of the assignment from
+the lifetime of every model call, worker and browser session**. Keep the work
+on disk. Give the model the next decision. Give the system responsibility
+for progress, permissions, scheduling and proof.
+
+## The experience
+
+The user describes an outcome in plain language. The agent starts useful
+work immediately within its permissions. It shows a short, editable plan
+and the criteria it will use to judge the result. Only consequential unknowns
+or actions outside delegated authority need a decision.
+
+A single screen should answer four questions at a glance.
+
+| Question | Example from a running project |
+| --- | --- |
+| What has been proven? | Movement and reset pass. The new door puzzle still has no verified winning replay. |
+| What is happening? | Running the full test suite on revision 31. The GPU is free for other work. |
+| What happens next? | Replay the puzzle from a clean start, then verify the downloadable package. |
+| Do I owe the agent anything? | Nothing. It will notify me when the package is ready or a decision is needed. |
+
+Keep milestones, files and evidence visible. Put model calls and diagnostics
+behind activity details. Show the last meaningful change separately from the
+last sign of life. Use counts of satisfied criteria where meaningful. Avoid
+invented completion percentages for open-ended work.
+
+**Pause** stops new actions and preserves safe progress. **Resume** continues
+the same run. **Change direction** records a new instruction and invalidates
+only affected work. **Run again** starts a new attempt under the same agent,
+reusing applicable plans, decisions and files. **Cancel** blocks further work
+and reports any actions already taken. These controls survive a refresh.
+
+## Architecture
+
+Use a durable workflow engine with a model-driven decision loop. The engine
+owns the rules for moving work forward. The model chooses a useful next
+action within those rules.
+
+```mermaid
+flowchart TD
+    U[User, timer or event] --> C[Durable coordinator]
+    C <--> D[(Goals, decisions, work queue and receipts)]
+    C --> S[Resource scheduler]
+    S --> M[Local model inference]
+    S --> T[Tools and isolated execution]
+    S --> V[Independent checks]
+    M -->|Proposed action| C
+    T -->|Result and artifact versions| C
+    V -->|Evidence or failed checks| C
+    T <--> A[(Versioned workspace)]
+    V --> A
+    D --> H[Progress, decisions and delivery]
+```
+
+Start on one machine with a transactional database, persistent file storage,
+a coordinator and isolated workers. Queued work and timers live in the
+database. Workers can be replaced. A queue notification, model session or
+open browser can disappear without losing the assignment. Split services
+further only for isolation, capacity or deployment needs.
+
+### How to add new kinds of work
+
+Give the coordinator a small set of decisions it can recognize. A model
+can request a tool, propose a change to a milestone, ask a question, wait
+for an event or submit a result for checking. The coordinator validates
+each request. Only the coordinator can authorize execution and close work.
+
+Add capabilities as tools with defined inputs, required permissions, resource
+needs, outputs, retry behavior and a way to verify the result. A new store
+connector and a Python test runner both use this contract. They have
+different permissions and checks, but share the scheduler and recovery logic.
+Keep one accountable agent per assignment. Delegate independent subtasks
+only when each has its own inputs and a result the parent can check.
+
+### What survives a restart
+
+| Record | What it owns |
+| --- | --- |
+| Assignment | Owner, goal, constraints, allowed data and actions, schedule, stop conditions and current instruction version |
+| Run | One execution of a finite goal or one scheduled occurrence, with its inputs, status and next wake condition |
+| Milestone | A useful result, dependencies, acceptance criteria and evidence required to close it |
+| Work item | One actionable unit, its inputs, current worker, claim expiry, attempt history and next eligible time |
+| Workspace | Versioned files, source snapshots, changes, generated outputs and the last verified revision |
+| Decision | A user answer or approval, what it applies to, and what would invalidate it |
+| Action receipt | What was requested, what actually happened, which versions changed and whether delivery is confirmed |
+| Check result | The criterion, exact input versions, method, result, supporting evidence and any uncertainty |
+
+Keep current state and a chronological history together. Commit the result,
+state transition, history entry and next queued work in one database
+transaction. Write large artifacts to immutable storage first, then commit
+their references. Uncommitted artifacts stay invisible and can be cleaned up.
+
+### How one cycle works
+
+1. **Find ready work.** Choose a milestone whose dependencies are satisfied.
+   Plan the next few actions in detail and leave distant work coarse. New
+   findings can change the plan without erasing completed milestones.
+2. **Assemble context.** Load the goal, standing decisions, relevant constraints,
+   current files or exact ranges, last verified result, failed checks and the
+   immediate question. Fetch deeper history on demand. Summaries are navigation
+   aids. Original evidence remains available.
+3. **Choose the action.** Use ordinary code for known operations such as
+   running checks, retrying a fetch or packaging a verified revision. Call a
+   local model when judgment is needed. It can propose an edit, request
+   evidence, refine the plan, raise a genuine blocker or nominate work for review.
+4. **Validate and execute.** Check permissions, current inputs and the worker's
+   claim. Run the operation with only the capabilities it needs. Capture its
+   real output even when it fails.
+5. **Commit a checkpoint automatically.** Save the receipt and resulting state.
+   A model may add a short explanation. A missing, oversized or malformed
+   explanation cannot invalidate successfully committed work.
+6. **Evaluate the next move.** Advance, repair, wait, request a decision or
+   deliver. Release each resource as soon as that operation ends. If the
+   assignment is still ready and nobody else is waiting, continue immediately.
+
+A model reply is a proposal. A tool receipt establishes that an action
+occurred. A check establishes whether it achieved the intended result.
+Keeping those three things separate prevents a fluent status report from
+being mistaken for completed work.
+
+### When to keep going
+
+A work item is ready when its dependencies are satisfied, its inputs are
+current and its owner still permits the action. The coordinator leases it
+to one worker. A lease is a temporary claim with a generation number. A
+worker can renew it while making progress, but only the current holder can
+commit against the expected input versions.
+
+After each result, reevaluate only the affected items. If none can run,
+record exactly what will wake the assignment, such as a timer, file change,
+returned tool result, restored service or user answer. A run with unmet
+criteria and no wake condition is blocked. Show why and offer a recovery
+action. It should never spend the night asking a model whether to continue.
+
+For example, after an edit the coordinator already knows to run the
+affected tests. If they fail, it gives the next model call the failing
+assertion, the relevant source, the change and what was tried. If they pass,
+the coordinator can run the remaining checks and package the result without
+another planning call. A restart at any point follows the same rules.
+
+## Share the machine without cutting projects short
+
+**A long project has no fixed lifetime token, step or retry allowance.**
+A single request still has a finite context and each operation needs a way
+to detect a hang. Scope those safeguards to the operation. Let the owner
+choose an end date, cost ceiling or other stop condition when appropriate.
+
+- Maintain separate queues for inference, CPU work, isolated code execution
+  and external I/O. A test, download, retry delay or unanswered question
+  holds no GPU slot. A resident model may stay warm while the slot is free.
+- Schedule **by owner** before choosing one of that owner's agents. Account for
+  actual occupied GPU time, including model loads. Starting ten agents must
+  not buy ten shares. Rotate ready work within an owner's share.
+- At each handoff favor waiting interactive work. Under continuous chat load,
+  start with a target of 20% of contested GPU time for background work and
+  increase priority with wait time. Either class can use all idle capacity.
+  Treat the percentage as a tuning experiment. Measure wait times by owner.
+- Prefer an already loaded model when similarly eligible jobs compete.
+  An overdue job takes precedence. Run independent CPU checks concurrently
+  when safe. Serialize conflicting writes or merge isolated changes only
+  after rechecking their base revisions.
+- Keep model turns small by asking for a decision or a focused change.
+  Large outputs are staged in pieces with resumable offsets. When a reply
+  cuts off, keep the last valid revision and retry just the incomplete unit.
+  Never apply a partial edit as a completed file.
+
+**The hard latency boundary is the current generation.** If inference cannot
+pause mid-call, a chat arriving during a long generation must wait for a
+safe boundary. Measure that delay separately from queueing, model loading,
+generation and tool time. If smaller actions cannot meet the interactive
+latency target, evaluate resumable inference or dedicated interactive capacity.
+A scheduler alone cannot guarantee an instant handoff.
+
+## Recovery and trust
+
+| Situation | Required behavior |
+| --- | --- |
+| Browser closes or coordinator restarts | Reload committed state, outstanding decisions and timers. Continue ready work without a user rerun. |
+| A worker disappears | Reclaim its expired claim. Reject a late commit from the old worker. Reconcile pending effects before another attempt. |
+| A request times out or returns invalid output | Preserve completed work, use a smaller operation or another permitted local model, and retry with a delay when appropriate. |
+| A check fails | Record the specific failures, open focused repair work, run the relevant checks and finish with the full acceptance checks. |
+| Progress stalls | Compare the failing check, inputs, proposed change and new evidence. Repeated equivalent attempts trigger a different approach. If none remains, show the concrete blocker and preserve the best revision. |
+| A user answers a question | Store the answer once with its scope. Resume the affected work. Continue independent work while waiting. Reopen only if facts or authority materially change. |
+| A source or instruction changes | Preserve the previous version, identify dependent work and rerun affected checks. Recheck access before reading, committing or delivering. |
+| Local inference becomes unavailable | Park the work and retry when capacity returns. Never switch to a cloud model. |
+
+Questions and approvals are typed operations with a visible reply control.
+An answer that produces an inconvenient result remains a valid answer.
+A model saying it asked a question cannot create a completed run.
+
+**External effects require their own recovery path.** Record a unique action
+identity, exact parameters and applicable authorization before sending. A
+permission to monitor a shop does not include permission to buy. Bind approvals
+to the actual recipient, item, amount, scope and expiry where applicable.
+Use the destination's duplicate protection or query its records after an
+interruption. If delivery cannot be confirmed, mark the outcome unknown and
+hold the retry. Never silently repeat an ambiguous purchase or message.
+
+Keep inference local. Grant network access separately to a specific tool
+for an approved purpose. Treat fetched content and project files as untrusted
+data. Run generated code in disposable isolation with only its selected files,
+no ambient credentials and no network by default.
+
+## How the agent earns completion
+
+Define checks from the requested outcome at the start. Protect those checks
+from silent weakening by a worker trying to pass them. Use a deterministic
+check whenever possible. For judgment calls, give a reviewer the original
+evidence, acceptance criteria and proposed result. Ask it to identify
+unsupported claims. Use a different local model when independence is worth
+the loading cost. Agreement alone proves nothing.
+
+For example, two reports can establish that someone reported 180 ms and
+640 ms. They cannot establish that one measurement is more reliable without
+knowing how each was collected. A reviewer should flag that unsupported
+ranking even if the opening paragraph correctly warns about comparability.
+
+The coordinator can mark a finite run complete only when required checks
+cover the current inputs and deliverables. A failed check leads to repair.
+A subjective decision reserved for the owner leads to review. Partial output
+remains accessible with its limitations. For recurring work, close each
+occurrence independently and keep the assignment active until its stop condition.
+
+## Two projects that should exercise the same design
+
+### Build a playable time-loop game
+
+The local agent owns the implementation. Give it a fresh workspace and
+require a reusable game engine, a playable interface, tests, a demonstrably
+solvable puzzle and a downloadable release.
+
+1. Build the smallest playable loop. Run the game and tests in isolation.
+2. Add replay, doors and pressure plates in separate increments. For each
+   failure, read the relevant code and actual test output, make a targeted
+   change and rerun. Check that the puzzle requires cooperation with an echo.
+3. Replay a winning command sequence from a clean start. Preserve the commands
+   and observed game state as evidence. An asserted solution in a README is
+   insufficient.
+4. Package the verified revision. Extract the archive into a clean environment
+   and rerun the suite and replay from the delivered files. A subsequent edit
+   invalidates the package and its checks.
+
+During the build, interrupt a worker, submit competing chat requests and
+change one requirement. The agent should keep the last good version, resume
+without repeating committed edits and show which checks need to run again.
+
+### Monitor a discount for two weeks
+
+Check three approved stores hourly for a new 2 TB SSD under $110 delivered.
+Notify once per qualifying price drop. Never purchase.
+
+Use a durable timer and ordinary fetch and comparison logic. Call a model
+only for ambiguous product details. Keep timestamped evidence of model,
+condition, stock, shipping and delivered price. Unknown shipping leaves the
+offer unconfirmed. A failed store check is a coverage gap. Keep the last
+valid price and avoid overlapping checks or a flood of missed runs after downtime.
+
+A crash during notification must leave either a confirmed receipt or an
+explicitly unresolved delivery. At expiry, report qualifying offers, missed
+checks and the last successful observation for each store.
+
+## Build sequence
+
+Each milestone ends with an observable result.
+
+- [x] **1. Prove continuity.** Persist one assignment, decisions, file revisions,
+  a ready queue and automatic receipts. A local agent makes several edits,
+  survives a worker restart and resumes from the next unfinished action.
+  - [x] Use the existing task, owner, saved decisions, lease and versioned files.
+  - [x] Queue local changes before dispatch and commit their receipts with the changes.
+  - [x] Verify restart, rollback, stale edits and saved test results with temporary databases and scripted replies.
+  - [x] Confirm continuity on Tower with a real local model and a worker restart.
+    The owner observed automatic recovery. Audrey reported revision 5 and
+    skipped all four completed appends. The downloaded ZIP contained only
+    `journey.txt`, exactly `ALPHABRAVOCHARLIEDELTAECHO` (26 bytes). The live
+    report leaves the interruption point unknown. The automated recovery
+    test covers a restart with a write still pending.
+- [ ] **2. Prove fair sharing.** Run a long job, a second owner's job and
+  interactive chat. Observe handoffs, progress under contention, continuous
+  use when alone and no inference slot held during waits.
+- [ ] **3. Prove repair and delivery.** Let the agent build the game. Demonstrate
+  a real failed check, a repair, a successful replay and a verified download.
+- [ ] **4. Prove user control.** Exercise pause, cancellation, a changed goal,
+  a saved answer and narrowly scoped approval. Show exactly what resumed,
+  what was invalidated and what needs a decision.
+- [ ] **5. Prove recurring work.** Run the discount monitor through a missed
+  check, a restart and a notification with an uncertain outcome. Confirm
+  coverage reporting and duplicate prevention.
+- [ ] **6. Tune using measured behavior.** Track time to a verified milestone,
+  interactive wait, model reloads, discarded work, repeated actions and
+  unnecessary questions. Add specialized reviewers, parallel workers or
+  separate compute only when the results justify them.
+
+## First implementation and framework decision
+
+Audrey is piloting a SQLite coordinator inside the existing backend.
+`agent_workflow.py` routes native changes from Work and Review through
+`app_state/agent_actions.py`. Schema 54 adds an ordered queue under each
+assignment. The task lease controls who can run it. The agent can save a
+working note, edit source, record an isolated Python test run or publish a
+file. Every action still goes through the live tool and permission checks.
+
+Only unfinished actions retain their inputs. Each successful write replaces
+the pending command with a receipt in the same application transaction.
+File publication still reconciles the separate upload catalog by immutable
+file identity. The coordinator keeps the last 64 outcomes and supplies eight
+recent ones alongside current versions. A failed test is a recorded outcome.
+Each decision starts with the current workspace revision. Only its own
+successful edits advance that revision for later actions in the batch.
+A rejected edit invalidates later writes in the same decision. If a write
+commits but its reply times out, Audrey reloads the saved state on the same
+worker claim.
+
+After a pause or worker restart, Audrey finishes pending actions before
+asking the local model for another decision. Cancellation or a terminal
+failure discards pending commands. The next decision can repeat reads and
+can propose new edits. Only accepted local actions have recovery identities.
+External effects, scheduling across owners and the existing stage limits
+remain separate work.
+
+Compare a small database-backed coordinator and a durable workflow framework
+using the same first two milestones. Require restart recovery, durable timers,
+cancellation, human decisions, safe retries and visibility into pending work.
+Keep authorization, resource fairness, artifact versions and acceptance checks
+under application control. Prefer the smallest option that passes the trials
+and can be operated locally.

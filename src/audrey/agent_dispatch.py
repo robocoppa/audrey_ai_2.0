@@ -67,6 +67,10 @@ class AgentStepTimer:
                 self.progress()
 
 
+class AgentActionReplyLostError(RuntimeError):
+    """The write committed, but its reply was lost. Reload canonical state."""
+
+
 class AgentDispatchStoppedError(RuntimeError):
     """The saved attempt no longer authorizes content dispatch."""
 
