@@ -1667,48 +1667,66 @@ async def _coding_export_task(s, *, private=False):
     return task
 
 
-async def test_live_dispatcher_shares_one_gpu_between_owners_before_either_plan(state, monkeypatch):
+async def test_live_dispatcher_hands_gpu_to_chat_then_finishes_both_owners_agents(state, monkeypatch):
     other = await state.store.resolve_external_identity(
         provider="test", subject="bob", email="bob@example.com", display_name="Bob",
         role="user", auth_method="test",
     )
-    gate = state.app.state.gate
-    started, queued, both_admitted = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    acquire = gate.acquire
-    titles = []
+    gate, inflight = state.app.state.gate, state.app.state.inflight
+    started, queued, chat_queued, finished = (asyncio.Event() for _ in range(4))
+    agents = state.store.agents
+    acquire, complete = gate.acquire, agents.complete
+    completed = set()
 
     @asynccontextmanager
     async def observe_queue(*args, **kwargs):
-        if kwargs["user_id"] == other.storage_namespace:
+        if current_local_workload() == "interactive":
+            chat_queued.set()
+        elif kwargs["user_id"] == other.storage_namespace:
             queued.set()
         async with acquire(*args, **kwargs):
             yield
 
+    async def observe_completion(**kwargs):
+        saved = await complete(**kwargs)
+        completed.add(saved["id"])
+        if len(completed) == 2:
+            finished.set()
+        return saved
+
     async def title():
-        titles.append(json.loads(state.provider_requests[-1].content)["messages"][-1]["content"])
-        if len(titles) == 1:
+        if not started.is_set():
             started.set()
-            await queued.wait()
-        else:
-            both_admitted.set()
+            await chat_queued.wait()
 
     monkeypatch.setattr(gate, "acquire", observe_queue)
+    monkeypatch.setattr(agents, "complete", observe_completion)
     state.on_title = title
-    await state.store.agents.create(user_id=state.owner.user_id, objective="Welcome Alice.", request_id="same-request")
-    runtime = AgentRuntime(state.store.agents, state.executor)
+    first = await agents.create(user_id=state.owner.user_id, objective="Welcome Alice.", request_id="same-request")
+    runtime = AgentRuntime(agents, state.executor)
     await runtime.start()
     try:
-        await asyncio.wait_for(started.wait(), 3)
-        await state.store.agents.create(user_id=other.user_id, objective="Welcome Bob.", request_id="same-request")
-        runtime.wake()
-        await asyncio.wait_for(both_admitted.wait(), 3)
-        assert titles == ["Welcome Alice.", "Welcome Bob."]
-        assert [gpu["in_use"] for _, _, gpu in state.model_admissions[:2]] == [1, 1]
-        assert not _content_requests(state)
+        async with asyncio.timeout(5):
+            await started.wait()
+            second = await agents.create(user_id=other.user_id, objective="Welcome Bob.", request_id="same-request")
+            runtime.wake()
+            await queued.wait()
+            # Alice's chat arrived after Bob queued. It gets the next turn,
+            # then Bob's title must run before either agent starts planning.
+            owner = state.owner.storage_namespace
+            async with inflight.slot(owner), gate.acquire(_MODEL, location="local", user_id=owner):
+                assert len(state.model_admissions) == 1 and not _content_requests(state)
+                assert gate.snapshot().get(other.storage_namespace) == 1
+                assert gate.pressure_snapshot()["in_use"] == 1
+            await finished.wait()
+        assert completed == {first["id"], second["id"]}
+        first_two = _content_requests(state, include_titles=True)[:2]
+        assert [req["messages"][-1]["content"] for req in first_two] == ["Welcome Alice.", "Welcome Bob."]
+        assert all(gpu["in_use"] == 1 and kind == "background" for kind, _, gpu in state.model_admissions)
     finally:
         await runtime.stop()
     assert not gate.pressure_snapshot()["in_use"]
-    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not inflight.pressure_snapshot()["in_use"]
 
 
 async def test_coding_waits_for_chat_then_progresses_across_multiple_model_calls(file_state, monkeypatch):

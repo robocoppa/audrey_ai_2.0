@@ -343,11 +343,13 @@ class WatchExecutor:
                 await authorize()
 
             generation_gate = BackgroundGenerationGate(self.app.state.gate, self.app.state.inflight)
-            async with asyncio.timeout(settings.model_timeout_seconds):
+            # The check and page deadlines still cover queueing. Start the
+            # model timeout only once both the user and GPU slots are held.
+            async with generation_gate.acquire(
+                model, location="local", user_id=principal.storage_namespace,
+            ):
                 with generation_budget(check_generation, record_generation):
-                    async with generation_gate.acquire(
-                        model, location="local", user_id=principal.storage_namespace,
-                    ):
+                    async with asyncio.timeout(settings.model_timeout_seconds):
                         response = await client.chat(
                             model=model,
                             messages=[

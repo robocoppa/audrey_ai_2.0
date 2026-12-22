@@ -30,11 +30,17 @@ def _run(*args):
 
 def test_standalone_smoke_reports_all_cases_and_real_configured_capacities(tmp_path):
     config = tmp_path / "isolated.yaml"
-    config.write_text("gpu:\n  concurrency: 2\nfairness:\n  max_inflight_per_user: 2\n  background_aging_seconds: 17\n")
+    config.write_text(
+        "gpu:\n  concurrency: 2\nfairness:\n  max_inflight_per_user: 2\n"
+        "  background_aging_seconds: 17\n  background_gpu_share: 0.25\n"
+    )
     result = _run("--config", str(config), "--json")
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads(result.stdout)
-    assert receipt["configured"] == {"gpu_concurrency": 2, "max_inflight_per_user": 2, "background_aging_seconds": 17}
+    assert receipt["configured"] == {
+        "gpu_concurrency": 2, "max_inflight_per_user": 2,
+        "background_aging_seconds": 17, "background_gpu_share": 0.25,
+    }
     assert len(receipt["checks"]) == 5
     assert all(row["passed"] for row in receipt["checks"])
     assert "no models/network/accounts" in receipt["scope"]
@@ -51,7 +57,10 @@ def test_short_supported_aging_does_not_age_the_unaged_priority_fixture(tmp_path
     assert receipt["checks"][2]["check"] == "gpu_background_aging_synthetic_timestamp"
 
 
-@pytest.mark.parametrize("text", ["[]", "fairness: [invalid]", "fairness:\n  background_aging_seconds: 0", "gpu:\n  concurrency: 100"])
+@pytest.mark.parametrize("text", [
+    "[]", "fairness: [invalid]", "fairness:\n  background_aging_seconds: 0",
+    "fairness:\n  background_gpu_share: 1", "gpu:\n  concurrency: 100",
+])
 def test_invalid_configuration_fails_before_any_smoke_case(tmp_path, text):
     config = tmp_path / "invalid.yaml"
     config.write_text(text)

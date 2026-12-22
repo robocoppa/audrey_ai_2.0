@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Milestone 1 complete · Next up is fair sharing**
+**December 22, 2026 · Milestone 1 complete · Milestone 2 ready for the Tower check**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -287,6 +287,13 @@ Each milestone ends with an observable result.
 - [ ] **2. Prove fair sharing.** Run a long job, a second owner's job and
   interactive chat. Observe handoffs, progress under contention, continuous
   use when alone and no inference slot held during waits.
+  - [x] Share GPU time by owner within each workload. Count model loading
+    and generation time. Release the slot after each call.
+  - [x] Check a chat handoff and completion of both owners' agents through
+    the application runtime with simulated model replies. Check different
+    call lengths, queue cancellation, aging and Watch timeouts locally.
+  - [ ] Confirm on Tower with two signed-in owners and local inference.
+    Check progress during contention and when one owner stops.
 - [ ] **3. Prove repair and delivery.** Let the agent build the game. Demonstrate
   a real failed check, a repair, a successful replay and a verified download.
 - [ ] **4. Prove user control.** Exercise pause, cancellation, a changed goal,
@@ -324,8 +331,22 @@ After a pause or worker restart, Audrey finishes pending actions before
 asking the local model for another decision. Cancellation or a terminal
 failure discards pending commands. The next decision can repeat reads and
 can propose new edits. Only accepted local actions have recovery identities.
-External effects, scheduling across owners and the existing stage limits
-remain separate work.
+External effects and the existing stage limits remain separate work.
+
+The local GPU queue runs in the backend process. When both workloads are
+waiting at a handoff, `fairness.background_gpu_share` targets 20% of occupied
+slot time for background work. A long call can overshoot. An overdue turn
+can move forward, with the excess charged against future turns. Within
+each workload, Audrey favors owners who have used less time. A recent model
+match can break a tie. If only one job is ready it runs immediately.
+The scheduler clears its accounting when the GPU goes idle or Audrey restarts.
+
+`GPU handoff` logs show queue wait and a temporary owner number that lasts
+only while the gate stays busy. `audrey_gpu_slot_seconds_total` records time
+by workload and reason. The reasons `chat`, `share` and `aging` indicate a
+choice between workloads. `free` and `alone` indicate no such choice. The
+CPU embedding queue, cloud calls and lightweight router are outside this
+GPU policy.
 
 Compare a small database-backed coordinator and a durable workflow framework
 using the same first two milestones. Require restart recovery, durable timers,

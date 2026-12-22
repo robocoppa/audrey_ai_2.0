@@ -9,6 +9,7 @@ Each metric is tied to a specific operational question:
   audrey_model_tokens_total        — provider-reported input/output/cache tokens
   audrey_model_usage_observations_total — calls reporting each usage field
   audrey_gpu_gate_wait_seconds     — local-model queue wait time
+  audrey_gpu_slot_seconds_total    — occupied GPU slot time by workload and handoff reason
   audrey_kb_search_seconds         — KB query latency (text/image; merged or not)
   audrey_kb_search_hits            — hits returned per query (zero = retrieval miss)
   audrey_video_describe_seconds    — per-keyframe vision latency (phase 38 input)
@@ -129,6 +130,12 @@ gpu_gate_wait_seconds = Histogram(
     "audrey_gpu_gate_wait_seconds",
     "Time spent waiting to acquire the GPU concurrency gate.",
     buckets=_GATE_BUCKETS,
+)
+
+gpu_slot_seconds = Counter(
+    "audrey_gpu_slot_seconds_total",
+    "Occupied local GPU slot seconds, including model loading. Share, chat and aging are contested grants.",
+    labelnames=("workload", "reason"),
 )
 
 local_admission_wait_seconds = Histogram(
@@ -493,6 +500,7 @@ __all__ = [
     "model_tokens_total",
     "model_usage_observations_total",
     "gpu_gate_wait_seconds",
+    "gpu_slot_seconds",
     "local_admission_wait_seconds",
     "kb_search_seconds",
     "kb_search_hits",

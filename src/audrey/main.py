@@ -145,7 +145,11 @@ async def lifespan(app: FastAPI):
     gpu_concurrency = int(cfg.raw.get("gpu", {}).get("concurrency", 1))
     fairness_cfg = cfg.raw.get("fairness", {}) or {}
     scheduling = LocalSchedulingSettings.model_validate(fairness_cfg)
-    gate = FairLocalGate(concurrency=gpu_concurrency, background_aging_seconds=scheduling.background_aging_seconds)
+    gate = FairLocalGate(
+        concurrency=gpu_concurrency,
+        background_aging_seconds=scheduling.background_aging_seconds,
+        background_gpu_share=scheduling.background_gpu_share,
+    )
     inflight = UserInflightRegistry(
         max_inflight_per_user=int(fairness_cfg.get("max_inflight_per_user", 3)),
         max_tracked_users=int(fairness_cfg.get("max_tracked_users", 1024)),

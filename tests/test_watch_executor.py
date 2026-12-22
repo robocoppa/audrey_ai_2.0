@@ -217,16 +217,7 @@ async def test_public_watch_fetch_does_not_hold_compute_but_significance_is_back
     assert not state.app.state.gate.pressure_snapshot()["in_use"]
 
 
-@pytest.mark.parametrize("queued_on", ["inflight", "gpu"])
-@pytest.mark.parametrize("revocation", ["lease", "model", "bots"])
-async def test_queued_watch_rechecks_authority_before_model_charge_or_socket(state, monkeypatch, queued_on, revocation):
-    state.app.state.inflight = UserInflightRegistry(max_inflight_per_user=1)
-    if queued_on == "inflight":
-        registry, method_name = state.app.state.inflight, "slot"
-        hold = registry.slot(state.owner.storage_namespace)
-    else:
-        registry, method_name = state.app.state.gate, "acquire"
-        hold = registry.acquire(_MODEL, location="local", user_id="foreground-owner")
+def _observe_queue(monkeypatch, registry, method_name):
     queued = asyncio.Event()
     original_admit = getattr(registry, method_name)
 
@@ -237,6 +228,48 @@ async def test_queued_watch_rechecks_authority_before_model_charge_or_socket(sta
             yield permit
 
     monkeypatch.setattr(registry, method_name, observe_queue)
+    return queued
+
+
+async def test_watch_queue_wait_does_not_consume_model_timeout(state, monkeypatch):
+    state.app.state.cfg.raw["watches"] = {"model_timeout_seconds": 0.2}
+    gate = state.app.state.gate
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        async with gate.acquire(_MODEL, location="local", user_id="foreground-owner"):
+            queued = _observe_queue(monkeypatch, gate, "acquire")
+            executing = tasks.create_task(state.executor(_run(state)))
+            await queued.wait()
+            assert gate.pressure_snapshot()["waiting"] == 1
+            await asyncio.sleep(0.25)
+            assert not executing.done() and state.repository.operations == ["fetch"]
+    assert executing.result()["outcome"] == "changed"
+    assert state.repository.operations == ["fetch", "model"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not gate.pressure_snapshot()["in_use"]
+
+
+async def test_watch_model_timeout_still_stops_a_stalled_generation(state):
+    state.app.state.cfg.raw["watches"] = {"model_timeout_seconds": 0.2}
+    state.on_chat = asyncio.Event().wait
+    async with asyncio.timeout(3):
+        with pytest.raises(TimeoutError):
+            await state.executor(_run(state))
+    assert len(state.calls) == 1 and state.repository.operations == ["fetch", "model"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+
+
+@pytest.mark.parametrize("queued_on", ["inflight", "gpu"])
+@pytest.mark.parametrize("revocation", ["lease", "model", "bots"])
+async def test_queued_watch_rechecks_authority_before_model_charge_or_socket(state, monkeypatch, queued_on, revocation):
+    state.app.state.inflight = UserInflightRegistry(max_inflight_per_user=1)
+    if queued_on == "inflight":
+        registry, method_name = state.app.state.inflight, "slot"
+        hold = registry.slot(state.owner.storage_namespace)
+    else:
+        registry, method_name = state.app.state.gate, "acquire"
+        hold = registry.acquire(_MODEL, location="local", user_id="foreground-owner")
+    queued = _observe_queue(monkeypatch, registry, method_name)
     executing = None
     try:
         async with hold:

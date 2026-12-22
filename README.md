@@ -156,9 +156,12 @@ datetime injection
   → bounded retry for a thin answer
 ```
 
-Per-user fair scheduling (`FairLocalGate`) round-robins across users at the
-local-GPU bottleneck. Per-user in-flight cap (default 3) prevents one user
-from saturating the queue. Cloud calls bypass the gate. Every user-visible chat
+`FairLocalGate` shares local GPU time by owner within each workload. Chat
+gets first priority by default. When both queues stay busy the scheduler
+targets 20% of occupied time for background work, with priority for older
+waiters. Running calls finish uninterrupted and either queue can use idle
+slots immediately. The per-user in-flight cap defaults to three requests.
+Cloud calls bypass the gate. Every user-visible chat
 is first committed to Audrey's local durable outbox; one bounded lifecycle-owned
 worker delivers it to the per-user chat archive (SQLite source-of-truth + Qdrant
 index) without putting remote embedding/indexing latency on the response. The model

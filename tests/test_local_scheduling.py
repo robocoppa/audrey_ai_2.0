@@ -16,9 +16,17 @@ def test_invalid_runtime_aging_is_refused(value):
         LocalSchedulingSettings.model_validate({"background_aging_seconds": value})
 
 
+@pytest.mark.parametrize("value", [0, 1, -0.1, 1.1, float("inf"), float("nan"), True, "0.20"])
+def test_invalid_background_gpu_share_is_refused(value):
+    with pytest.raises(ValidationError):
+        LocalSchedulingSettings.model_validate({"background_gpu_share": value})
+
+
 def test_old_configuration_uses_bounded_default_without_changing_user_caps():
     old = {"max_inflight_per_user": 1, "max_tracked_users": 10}
     assert LocalSchedulingSettings.model_validate(old).background_aging_seconds == 30.0
+    assert LocalSchedulingSettings.model_validate(old).background_gpu_share == 0.20
+    assert LocalSchedulingSettings.model_validate({**old, "background_gpu_share": 0.1}).background_gpu_share == 0.1
     assert LocalSchedulingSettings.model_validate({**old, "background_aging_seconds": 12}).background_aging_seconds == 12.0
 
 

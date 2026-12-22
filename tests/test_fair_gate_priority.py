@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from audrey.metrics import gpu_gate_wait_seconds, local_admission_wait_seconds
+from audrey.metrics import gpu_gate_wait_seconds, gpu_slot_seconds, local_admission_wait_seconds
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.scheduling import local_workload
 
@@ -24,18 +24,21 @@ def clock(monkeypatch):
 
 async def _enqueue(
     gate, log, label, *, user="alice", workload="interactive", entered=None, release=None,
+    model="local-model", clock=None, duration=0,
 ):
     queued = asyncio.Event()
 
     async def run():
         with local_workload(workload):
             queued.set()
-            async with gate.acquire("local-model", location="local", user_id=user):
+            async with gate.acquire(model, location="local", user_id=user):
                 log.append(label)
                 if entered:
                     entered.set()
                 if release:
                     await release.wait()
+                if clock is not None:
+                    clock[0] += duration
 
     task = asyncio.create_task(run())
     # Setting the event does not suspend run(): it continues until it is
@@ -84,30 +87,20 @@ async def test_round_robin_background_users_when_no_interactive_waits(clock):
     assert log == ["b1", "a1", "b2", "a2"]
 
 
-async def test_aging_prevents_starvation_under_same_owner_chat_load(clock):
+@pytest.mark.parametrize("age, first", [(29.99, "chat"), (30.0, "agent")])
+async def test_aging_prevents_starvation_under_same_owner_chat_load(clock, age, first):
     gate = FairLocalGate(background_aging_seconds=30)
     log = []
-    chat1_entered, chat2_entered = asyncio.Event(), asyncio.Event()
-    chat1_release, chat2_release = asyncio.Event(), asyncio.Event()
+    # The active chat started before there was contention, so it cannot
+    # earn the agent a weighted turn before the aging threshold.
     async with gate.acquire("active", location="local", user_id="alice"):
         agent = await _enqueue(gate, log, "agent", workload="background")
-        chat1 = await _enqueue(gate, log, "chat1", entered=chat1_entered, release=chat1_release)
-        chat2 = await _enqueue(gate, log, "chat2", entered=chat2_entered, release=chat2_release)
-        chat3 = await _enqueue(gate, log, "chat3")
-    await chat1_entered.wait()
-    assert log == ["chat1"]
-    clock[0] = 29.99
-    chat1_release.set()
-    await chat2_entered.wait()
-    assert log == ["chat1", "chat2"]
-    clock[0] = 30
-    assert gate.pressure_snapshot()["aged_background"] == 1
-    # Advancing time never interrupts chat2: promotion matters only at
-    # the next generation boundary.
-    assert log == ["chat1", "chat2"]
-    chat2_release.set()
-    await asyncio.gather(agent, chat1, chat2, chat3)
-    assert log == ["chat1", "chat2", "agent", "chat3"]
+        chat = await _enqueue(gate, log, "chat")
+        clock[0] = age
+        assert gate.pressure_snapshot()["aged_background"] == int(age >= 30)
+        assert not log  # running generation was never preempted
+    await asyncio.gather(agent, chat)
+    assert log[0] == first
 
 
 async def test_aged_background_shares_user_round_robin_with_interactive(clock):
@@ -271,3 +264,121 @@ async def test_local_wait_observes_workload_and_preserves_gpu_histogram(stage):
             pass
     assert observations(gpu_gate_wait_seconds) == legacy_before + (stage == "gpu")
     assert observations(labeled) == workload_before + 1
+
+
+@pytest.mark.parametrize("share, chats_per_agent", [(0.2, 8), (0.5, 2)])
+async def test_mixed_backlog_targets_seconds_instead_of_call_counts(clock, share, chats_per_agent):
+    gate = FairLocalGate(background_gpu_share=share, background_aging_seconds=300)
+    log = []
+    async with gate.acquire("running", location="local", user_id="other"):
+        agents = [await _enqueue(gate, log, "agent", workload="background", user="a",
+                                 clock=clock, duration=2) for _ in range(5)]
+        chats = [await _enqueue(gate, log, "chat", user="b", clock=clock, duration=1)
+                 for _ in range(4 * chats_per_agent + 1)]
+    await asyncio.gather(*agents, *chats)
+    # The first contested grant favors chat. A 2s agent turn needs eight
+    # 1s chat turns to balance at 20%, or two at 50%.
+    assert log[:2] == ["chat", "agent"]
+    assert [i for i, label in enumerate(log) if label == "agent"] == [
+        1 + i * (chats_per_agent + 1) for i in range(5)
+    ]
+
+
+async def test_old_backlog_cannot_permanently_override_interactive_share(clock):
+    gate = FairLocalGate(background_aging_seconds=2)
+    log = []
+    async with gate.acquire("running", location="local", user_id="other"):
+        tasks = [
+            await _enqueue(gate, log, kind, workload=kind, user=kind, clock=clock, duration=1)
+            for kind in ("background", "interactive") for _ in range(50)
+        ]
+        clock[0] = 5
+    await asyncio.gather(*tasks)
+    assert log[:2] == ["background", "interactive"]
+    assert 9 <= log[:50].count("background") <= 11
+
+
+@pytest.mark.parametrize("workload", ["interactive", "background"])
+async def test_one_owners_many_jobs_share_service_and_keep_fifo(clock, workload):
+    gate = FairLocalGate()
+    log = []
+    async with gate.acquire("running", location="local", user_id="other"):
+        jobs = [
+            await _enqueue(gate, log, f"{user}{i}", user=user, workload=workload, clock=clock, duration=cost)
+            for user, cost in [("a", 4), ("b", 1)] for i in range(6)
+        ]
+    await asyncio.gather(*jobs)
+    assert log[:6] == ["a0", "b0", "b1", "b2", "b3", "a1"]
+    for user in ("a", "b"):
+        assert [job for job in log if job.startswith(user)] == [f"{user}{i}" for i in range(6)]
+    assert gate.pressure_snapshot()["in_use"] == 0
+
+
+async def test_waiting_owner_gets_a_turn_even_with_continuous_new_arrivals(clock):
+    gate = FairLocalGate(background_aging_seconds=2)
+    log = []
+    entered, release = asyncio.Event(), asyncio.Event()
+    async with gate.acquire("running", location="local", user_id="a"):
+        clock[0] = 3
+        tasks = [await _enqueue(gate, log, "returning", user="a")]
+        tasks.append(await _enqueue(gate, log, "job0", user="other0", entered=entered, release=release))
+    # Each fresh owner arrives just before the current owner's call ends.
+    async with asyncio.timeout(2):
+        for i in range(1, 10):
+            await entered.wait()
+            clock[0] += 1
+            previous, entered, release = release, asyncio.Event(), asyncio.Event()
+            tasks.append(await _enqueue(gate, log, f"job{i}", user=f"other{i}", entered=entered, release=release))
+            previous.set()
+    release.set()
+    await asyncio.gather(*tasks)
+    assert log.index("returning") == 5
+
+
+@pytest.mark.parametrize("age, first", [(0, "warm"), (30, "older")])
+async def test_model_locality_breaks_ties_without_jumping_old_work(clock, age, first):
+    gate = FairLocalGate()
+    log = []
+    async with gate.acquire("qwen", location="local", user_id="other"):
+        older = await _enqueue(gate, log, "older", model="different", user="a")
+        clock[0] = age
+        warm = await _enqueue(gate, log, "warm", model="qwen", user="b")
+    await asyncio.gather(older, warm)
+    assert log[0] == first
+
+
+async def test_idle_resets_debt_and_cpu_gate_stays_independent(clock):
+    gate = FairLocalGate()
+    cpu = FairLocalGate(stage="cpu_embeddings")
+    log = []
+    async with gate.acquire("running", location="local", user_id="holder"):
+        tasks = [
+            await _enqueue(gate, log, "agent", workload="background", clock=clock, duration=1),
+            await _enqueue(gate, log, "chat", clock=clock, duration=20),
+        ]
+        async with cpu.acquire("embed", location="local"):
+            log.append("cpu")
+    await asyncio.gather(*tasks)
+    assert log == ["cpu", "chat", "agent"]
+    async with gate.acquire("running", location="local", user_id="holder"):
+        tasks = [await _enqueue(gate, log, "agent2", workload="background"),
+                 await _enqueue(gate, log, "chat2")]
+    await asyncio.gather(*tasks)
+    assert log[-2:] == ["chat2", "agent2"]
+
+
+async def test_gpu_occupancy_counts_running_time_only_and_keeps_owners_private(clock, caplog):
+    gate = FairLocalGate()
+    log = []
+    caplog.set_level("INFO", logger="audrey.pipeline.fair_gate")
+    counter = gpu_slot_seconds.labels(workload="interactive", reason="chat")
+    before = counter._value.get()
+    async with gate.acquire("private-model", location="local", user_id="sensitive-holder"):
+        agent = await _enqueue(gate, log, "a", workload="background", user="sensitive-agent")
+        chat = await _enqueue(gate, log, "b", user="sensitive-chat", clock=clock, duration=7)
+        clock[0] = 12
+    await asyncio.gather(agent, chat)
+    assert counter._value.get() == before + 7
+    assert "workload=interactive reason=chat wait_s=12.000" in caplog.text
+    assert "sensitive" not in caplog.text and "private-model" not in caplog.text
+    assert all(set(s.labels) == {"workload", "reason"} for m in gpu_slot_seconds.collect() for s in m.samples)

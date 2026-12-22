@@ -22,6 +22,7 @@ class LocalSchedulingSettings(BaseModel):
     model_config = ConfigDict(strict=True)
 
     background_aging_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False)
+    background_gpu_share: float = Field(default=0.20, gt=0, lt=1, allow_inf_nan=False)
 
 
 def current_local_workload() -> LocalWorkload:

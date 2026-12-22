@@ -1272,19 +1272,19 @@ gpu:
   concurrency: 1                         # local-model semaphore; cloud bypasses
 
 # ─── Per-user fairness (Phase 20) ──────────────────────────────────────
-# Layer 1 (FairLocalGate): prefer interactive work, with round-robin across
-# eligible users at the local-GPU acquire point. Cloud calls bypass.
+# Layer 1 (FairLocalGate): prefer interactive work, sharing each class's
+# GPU time by owner. Cloud calls bypass. Either class can use all idle slots.
 # Layer 2 (in-flight cap): bounds how many concurrent pipeline requests
 # one user can hold across the whole pipeline. Soft — extra requests
 # wait, never error.
 # Agents/Watch model calls are background work. They release both queues between
 # calls; public tool reads do not occupy admission. Existing generations finish.
-# Aging promotes an older background waiter alongside interactive work at the next
-# free slot; this is a priority threshold, not an end-to-end latency guarantee.
+# Aging can advance an overdue background turn. No running call is interrupted.
 fairness:
   max_inflight_per_user: 3               # concurrent requests per user
   max_tracked_users: 1024                # LRU cap on the in-flight registry
   background_aging_seconds: 30           # shared priority aging, >0 and <=300 seconds
+  background_gpu_share: 0.20             # target when both classes queue, strictly between 0 and 1
 
 # ─── Response-time chat archive capture ──────────────────────────────
 # The response path commits only a compact SQLite source row. One lifecycle-

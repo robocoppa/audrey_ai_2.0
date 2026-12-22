@@ -52,6 +52,8 @@ def load_runtime(config: Path):
         raw = yaml.safe_load(config.read_text(encoding="utf-8"))
         fairness = raw.get("fairness", {}) or {}
         settings = LocalSchedulingSettings.model_validate(fairness)
+        if not hasattr(settings, "background_gpu_share"):
+            raise SmokeSetupError("Installed backend lacks GPU time sharing. Rebuild audrey.")
         capacity = raw.get("gpu", {}).get("concurrency", 1)
         per_user = fairness.get("max_inflight_per_user", 3)
         if any(type(value) is not int or not 1 <= value <= 32 for value in (capacity, per_user)):
@@ -61,7 +63,8 @@ def load_runtime(config: Path):
     return SimpleNamespace(
         gate=FairLocalGate, registry=UserInflightRegistry, adapter=BackgroundGenerationGate,
         workload=local_workload, current=current_local_workload, queued_at=current_background_queued_at,
-        aging=settings.background_aging_seconds, capacity=capacity, per_user=per_user,
+        aging=settings.background_aging_seconds, share=settings.background_gpu_share,
+        capacity=capacity, per_user=per_user,
     )
 
 
@@ -69,7 +72,10 @@ class Scenario:
     def __init__(self, runtime, *, configured=False, unaged_fixture=False):
         self.runtime = runtime
         aging = max(60.0, runtime.aging) if unaged_fixture else runtime.aging
-        self.gate = runtime.gate(concurrency=runtime.capacity if configured else 1, background_aging_seconds=aging)
+        self.gate = runtime.gate(
+            concurrency=runtime.capacity if configured else 1,
+            background_aging_seconds=aging, background_gpu_share=runtime.share,
+        )
         self.registry = runtime.registry(max_inflight_per_user=runtime.per_user if configured else 1, background_aging_seconds=aging)
         self.adapter = runtime.adapter(self.gate, self.registry)
         self.tasks = []
@@ -229,7 +235,10 @@ def main(argv=None):
     receipt = {"scope": "isolated installed scheduler; no models/network/accounts", "checks": []}
     try:
         runtime = load_runtime(args.config)
-        receipt["configured"] = {"gpu_concurrency": runtime.capacity, "max_inflight_per_user": runtime.per_user, "background_aging_seconds": runtime.aging}
+        receipt["configured"] = {
+            "gpu_concurrency": runtime.capacity, "max_inflight_per_user": runtime.per_user,
+            "background_aging_seconds": runtime.aging, "background_gpu_share": runtime.share,
+        }
         receipt["fixtures"] = {"contention_gpu_capacity": 1, "contention_user_capacity": 1,
                                "unaged_priority_aging_seconds": max(60.0, runtime.aging),
                                "gpu_aging": "backdated timestamp with configured threshold"}

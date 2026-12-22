@@ -5,8 +5,7 @@ running at once. When a user is at the cap, request N+1 *waits* — no
 429, no error. The user's request "takes longer to start" but
 eventually runs.
 
-Why this exists: layer 1 (`FairLocalGate`) gives round-robin fairness
-at the local-GPU level, but a user with a runaway client could still
+FairLocalGate shares local GPU time by owner, but a runaway client could still
 push hundreds of requests into the scheduler and bloat memory. This
 layer protects the scheduler itself.
 
