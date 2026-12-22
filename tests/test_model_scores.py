@@ -230,7 +230,7 @@ def test_advice_respects_access_and_matches_what_the_picker_says():
     private = models["private"]
     qwen = models["direct/qwen4:latest"]
     disabled = replace(qwen, id="direct/hidden:latest", enabled=False)
-    assert private.protocol_model == models["local"].protocol_model
+    assert private.protocol_model == models["fast"].protocol_model
     assert model_scorecard(private).location == "local"
     assert model_scorecard(private).scores == (_registry()["private"].scores if "private" in _registry() else {})
     advice = model_advice_message("Compare writing scores", [qwen, private, disabled])["content"]

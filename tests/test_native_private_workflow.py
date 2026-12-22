@@ -27,10 +27,8 @@ from audrey.routes.app.runs import NativeRunManager
 async def native(document_setup, tmp_path, monkeypatch):  # noqa: F811 - imported shared pytest fixture
     env = document_setup
     cfg = env.app.state.cfg
-    cfg.raw["private_processing"] = {"enabled": True}
-    cfg.raw["deep_panel_local"] = {
-        "general": {"workers": [CHAT], "synthesizer": CHAT, "fallback_synth": CHAT}
-    }
+    cfg.raw["private_processing"] = {"enabled": True, "chat_model": CHAT, "code_model": CHAT}
+    cfg.raw["fast_path"] = {"tool_capable_models": [CHAT]}
     cfg.raw["router"] = {"model": CHAT}
     store = ApplicationStore(tmp_path / "app.sqlite")
     owner = await store.resolve_external_identity(
@@ -59,6 +57,7 @@ async def native(document_setup, tmp_path, monkeypatch):  # noqa: F811 - importe
     monkeypatch.setattr("audrey.private_task_admission.prepare_native_private_runtime", prepare)
 
     async def stream(execution_app, _payload, messages, _options, *, event_context, **_kw):
+        assert _payload.model == "audrey_fast"
         captured.append(messages)
         emitter = event_context.emitter
         emitter.run_started()
@@ -135,6 +134,8 @@ async def test_private_document_chat_roundtrip_stays_local_and_out_of_ordinary_r
     assert run.status_code == 202, run.text
     await _settle(s, run.json()["id"])
     assert PRIVATE_TEXT in json.dumps(s.captured[-1])
+    assert "answer directly without tools" in json.dumps(s.captured[-1])
+    assert "one of several workers" not in json.dumps(s.captured[-1])
     saved = await s.client.get(f"/api/conversations/{conversation['id']}/messages")
     assert [message["role"] for message in saved.json()["items"]] == ["user", "assistant"]
     assert saved.json()["items"][-1]["content"]
@@ -227,7 +228,7 @@ async def test_private_run_outage_does_not_save_message_or_try_cloud(native, mon
     assert s.captured == [] and s.env.seen == []
 
 
-async def test_native_private_roster_comes_from_local_deployment_pools_and_profile(
+async def test_native_private_roster_comes_from_private_writers_and_profile(
     native, monkeypatch
 ):
     s = native

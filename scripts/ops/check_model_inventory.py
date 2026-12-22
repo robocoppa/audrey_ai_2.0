@@ -80,6 +80,8 @@ _MODEL_SECTIONS: tuple[tuple[str, ...], ...] = (
     ("router", "model"),
     ("title_generation", "model"),
     ("agent_tasks", "model"),
+    ("private_processing", "chat_model"),
+    ("private_processing", "code_model"),
     ("fast_path", "tool_capable_models"),
     ("passthrough", "allowed_models"),
     ("kb", "text_embedder"),  # legacy configs
@@ -96,6 +98,7 @@ _MODEL_SECTIONS: tuple[tuple[str, ...], ...] = (
 # `workers`. Anything unmatched lands at the bottom.
 _SEVERITY: tuple[tuple[str, str], ...] = (
     ("router.model", "CRITICAL"),          # every request classifies through it
+    ("private_processing.", "HIGH"),       # both writers are verified for Private
     ("workers[0]", "HIGH"),                # first-listed is the de facto primary
     ("researchers[0]", "HIGH"),
     ("tool_capable_models", "HIGH"),       # dead here = silent ungrounded answers

@@ -176,7 +176,7 @@ def model_version_changed(model: ServedModel) -> bool:
 
 def model_scorecard(model: ServedModel) -> ModelScorecard:
     # Workflow performance belongs to the entire route, never an individual
-    # participant. Private and Local share a protocol ID but have distinct IDs.
+    # participant. Private has its own identity even when it uses the Fast pipeline.
     if model.kind == "workflow":
         key = model.id
         location: Location = {

@@ -37,8 +37,6 @@ from audrey.pipeline.deep_panel import run_panel, select_researchers, select_wor
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.fast_path import pick_fast_model
 from audrey.pipeline.synthesize import synthesize
-from audrey.private_processing import private_configuration
-from audrey.processing_policy import ProcessingPolicy
 from audrey.routes.openai.routes import VIRTUAL_MODELS
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -169,25 +167,19 @@ def test_fast_code_and_review_take_distinct_routes(cfg):
     ("reasoning", "muse-glimmer-1.5:latest", "qwen4:latest"),
     ("code", "qwen3.8:latest", "qwen3.8:latest"),
 ])
-async def test_local_text_drafts_and_synthesis_with_private_fallback(cfg, task, lead, fallback):
+async def test_local_text_drafts_and_synthesis_with_local_fallback(cfg, task, lead, fallback):
     mistral = "mistral-5-nano:latest"
     runtime = Config(cfg, EnvOverrides.model_construct())
     registry = ModelRegistry(runtime)
     mixed = cfg["deep_panel"][task]
     assert mixed["workers"][1] == mixed["fallback_synth"] == (lead if task == "code" else mistral)
     assert mixed["synthesizer"] == "glm-5.4:cloud"
-    policy = ProcessingPolicy(
-        local_models={name: "a" * 64 for name in {lead, mistral, fallback}},
-        ollama_base_url="http://ollama:11434",
-    )
-    assert all(registry.location_of(name) == "local" for name in policy.local_models)
-    private = private_configuration(runtime, policy)
-    assert private.raw["deep_panel"] == runtime.raw["deep_panel_local"]
+    assert all(registry.location_of(name) == "local" for name in {lead, mistral, fallback})
     messages = [{"role": "user", "content": "Complete the task."}]
     calls = []
 
     async def chat(*, model, think, **kwargs):
-        policy.assert_model_allowed(model)
+        assert model in {lead, mistral, fallback}
         calls.append((model, think))
         return {"message": {"content": "draft or final answer"}}
 
@@ -206,7 +198,7 @@ async def test_local_text_drafts_and_synthesis_with_private_fallback(cfg, task, 
     assert result["synthesizer_model"] == mistral
     health.record_failure(mistral, "unavailable")
     result = await synthesize(
-        private, ollama, ModelRegistry(private), health, gate, pool_key="deep_panel", drafts=drafts, **common,
+        runtime, ollama, registry, health, gate, pool_key="deep_panel_local", drafts=drafts, **common,
     )
     assert calls[3:] == [(fallback, None)]
     assert result["synthesizer_model"] == fallback

@@ -19,12 +19,15 @@ conclusion. It is a small practical study, not a general leaderboard.
   median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
   unsupported conclusions in its synthesis that the automated checks missed.
 
-- **Mistral 5 Nano** combines the drafts for Local text answers, including
-  Private panels. It scored 35/36 on six synthesis replies. In one 681.7s
-  Private turn, five Mistral requests took 623.5s with repeated GPU loads
-  between embedding requests. Muse Glimmer
-  1.5 drafts general answers and code reviews. Qwen 3.8 drafts code and
-  handles Fast coding. Qwen 4 handles Fast general chat, Agents and Watches.
+- **Private** uses Qwen 4 for chat and reasoning, Qwen 3.8 for code
+  generation and the same writer for local tool follow-ups. This avoids
+  loading two large models for every answer. Live timing is pending.
+
+- **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
+  benchmark median excludes warm-up. In one 681.7s Private turn, five
+  Mistral requests took 623.5s. After moving embeddings to CPU, three
+  Mistral calls took 147.5s and one Muse Glimmer 1.5 call took 81.6s.
+  Loading both models can dominate the wait for a short answer.
 
 - **Qwen 3.8 combined good executable-code results with reliable tool selection
   in a narrow test.** It still made arithmetic, attribution, and source-handling
@@ -118,7 +121,7 @@ passed. Timing comparisons apply to the measured workload and setup.
 
 ### Mistral 5 Nano compared with local models, December 21
 
-**Mistral 5 Nano combines drafts for Local text answers.**
+**Mistral 5 Nano did best at synthesis, with a high load cost on Tower.**
 On both draws `mistral-5-nano:latest` kept the staging and debug measurements
 separate and proposed a matched retest. Qwen 3.8 assumed build and customer
 conditions on one draw despite a perfect automated score. Across six synthesis
@@ -126,24 +129,30 @@ answers Mistral scored 35/36, Muse 29/36 and both Qwens 28/36. Mistral and
 Qwen 3.8 passed all 12 short Python cases. Mistral also preserved exceptions
 returned as data in both async fixes. Qwen 3.8 discarded them both times.
 
-| Local model | Original checks | Blind review | Median | p95 |
-|---|---:|---:|---:|---:|
-| Mistral 5 Nano | 53/56 | 116/120 | 8.80s | 103.45s |
-| Muse Glimmer 1.5 | 49/56 | 107/120 | 15.34s | 33.39s |
-| Qwen 3.8 | 56/56 | 101/120 | 6.30s | 38.11s |
-| Qwen 4 | 51/56 | 99/120 | 5.64s | 56.22s |
+| Local model | Original checks | Blind review | Median | p95 | First request load |
+|---|---:|---:|---:|---:|---:|
+| Mistral 5 Nano | 53/56 | 116/120 | 8.80s | 103.45s | 91.43s |
+| Muse Glimmer 1.5 | 49/56 | 107/120 | 15.34s | 33.39s | 64.79s |
+| Qwen 3.8 | 56/56 | 101/120 | 6.30s | 38.11s | 26.64s |
+| Qwen 4 | 51/56 | 99/120 | 5.64s | 56.22s | 23.61s |
 
 Tower ran 28 prompts twice per model with Ollama defaults. AI reviewers
 scored 20 matched attempts across 11 prompts, excluding four sets with
-incomplete replies. Times cover completed single requests after warm-up.
+incomplete replies. Median and p95 cover completed requests after warm-up.
 Ollama reported four Mistral loads of 74–115s. Mistral invented experience
 in one email and kept jargon in one rewrite for a child. Qwen 4 was fastest
 at the median.
 
-**Private chat on Tower, December 21.** In one 681.7s turn with five tool
+**Former Private panel on Tower, December 21.** In one 681.7s turn with five tool
 calls, Mistral took 623.5s across five requests (124.7s average, 91.5%).
 All five exceeded its benchmark p95. Each showed a 42-layer GPU load.
 Muse took 38.2s once. Embedding requests overlapped some chat calls.
+
+After CPU embedding deployment, Audrey's cumulative counters showed
+147.5s across three Mistral calls (49.2s average), 81.6s in one Muse
+call and 14.0s across two Qwen 3.5 4B calls. Mistral took the most time
+in total and Muse had the highest average. The counters include auxiliary
+calls and cannot establish the elapsed time of one turn or its load times.
 
 The original 209/224 includes two missed acknowledgments of missing evidence.
 Offline rescoring raised Mistral to 54 and Muse to 50. Muse's two context
@@ -159,7 +168,12 @@ Fast uses Qwen 4 for general chat, Qwen 3.8 for code generation, DeepSeek
 V4.1 Flash 1214 for reasoning and Qwen3-VL for images. Code review counts
 as reasoning. Agents and Watches stay on local Qwen 4.
 
-Local and Private text panels pair Mistral 5 Nano with Muse Glimmer 1.5
+Private uses Qwen 4 for chat, reasoning and code review. Qwen 3.8 writes
+code. One verified local model handles each answer and its tools. Qwen 3.5
+4B can classify the request and title the conversation. Tax review keeps
+its separate Qwen 4 tool loop. Live Private timing is pending.
+
+The Local text panels pair Mistral 5 Nano with Muse Glimmer 1.5
 for general work and reasoning, or Qwen 3.8 for code. Mistral drafts last
 to reduce reloads, then combines the answers. Qwen 4 backs up general
 and reasoning synthesis. Qwen 3.8 backs up code synthesis.
@@ -171,7 +185,7 @@ GLM 5.4 to verify and write, DeepSeek to fact-check and Qwen 3.8 as its
 local code researcher.
 
 On December 21, Audrey's counters and Ollama's log agreed on six successful
-chat calls for one Private turn. Only Mistral had tools enabled. Its five
+chat calls for one turn on the former Private panel. Only Mistral had tools enabled. Its five
 calls fit three rounds of tool requests, a separate draft and final
 synthesis. Each took roughly 110–140s. About 20s fell outside chat calls.
 
@@ -184,8 +198,10 @@ lines and cannot establish the cause of each eviction or time spent
 loading. Overlapping embedding durations cannot be added to chat time.
 
 The benchmark grouped requests by model and excluded the initial warm-up
-and tool cases from latency statistics. Compare matched complete turns
-with the same tool access and track reloads before ranking Private speed.
+and tool cases from latency statistics. Tower listed Mistral at 53 GB, Muse at 19 GB and
+Qwen 4 at 36 GB. These are package sizes. GPU residency also depends
+on the runtime and context. Compare matched complete turns with the
+same tool access and track reloads before ranking Private speed.
 
 ### Muse Glimmer 1.5 compared with local models, December 20
 
@@ -1055,10 +1071,16 @@ a 10 GiB memory limit. Times include model identity and vector checks.
 | Qwen3 Embedding 4B (`df5bd2e3c74c`) | 3.33s | 0.42s | 0.71s / 0.50s | 6.58s | 1.42s |
 | Nomic Embed Text (`0a109f422b47`) | 0.51s | 0.20s | 0.30s / 0.31s | 1.10s | 6.90s |
 
-The Qwen batch came closest to the search deadline. Test related matches
-while Private chat is generating before making the change permanent.
-These synthetic samples establish neither full-length passage latency
-nor a speedup over the 681.7s Private turn.
+After the live trial started, `ollama ps` showed both pinned models at
+100% CPU with 24-hour keep-alives. Qwen reported 3.5 GB and a 4,096-token
+context. Nomic reported 389 MB and a 2,048-token context. These sizes
+describe the loaded models, excluding other container overhead.
+
+The Qwen batch came closest to the search deadline. During the live
+trial, related search fell back to exact matches. CPU Ollama logged an
+HTTP 400 on `/api/embed` after 7.9s. That line alone cannot identify the
+model, the reason for rejection or a client timeout. Full-length passage
+latency and the effect on matched Private turns remain unverified.
 
 ### Nomic text embeddings
 
@@ -1464,8 +1486,8 @@ covers its intended use according to Ollama.
 | `llava:34b` | Image descriptions | Image-description fallback in Audrey workflows. Limited standalone measurements. |
 | `medgemma:27b` | Medical text and images | Local specialist for medical text and images. Limited Audrey measurements. |
 | `minimax-m3.1-flash:cloud` | Quick Python answers | Fast replies in cloud tests. Passed the Python checks but missed one arithmetic step. |
-| `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Some long loads. Check personal details in drafts. |
-| `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Passed both Python tasks. Verify factual details. |
+| `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Loading took over a minute on several requests. |
+| `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Loading took over a minute on the first request. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
 | `nemotron-3-super:cloud` | Multi-step reasoning | Got the seat and cost decisions right. Missed a requested regression test. |
 | `nemotron-3.5-lightning:latest` | Quick answers on short texts | Fast on short passages with thinking off. Verify numbers and missing facts. |

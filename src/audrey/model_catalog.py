@@ -172,8 +172,8 @@ def configured_models(cfg: Config) -> tuple[ServedModel, ...]:
         )
         models.insert(private_position, ServedModel(
             id="private", label="Private",
-            description="Local model processing for text documents; no web or shared memory.",
-            kind="workflow", mode="local", protocol_model="audrey_local", concrete_model="",
+            description="One local model with private document and calculation tools. No web or shared memory.",
+            kind="workflow", mode="local", protocol_model="audrey_fast", concrete_model="",
             presentation="local", capabilities=("text", "files", "tools", "private"),
             enabled=True, audience="users",
         ))

@@ -310,6 +310,10 @@ def build_graph(
         return {"memory_hits": hits, "messages": new_messages}
 
     async def node_classify(state: PipelineState) -> dict[str, Any]:
+        # The streaming route can already have classified this exact request
+        # to select the tool loop. Keep that decision through dispatch.
+        if "task_type" in state and "classify_reason" in state and "classify_confidence" in state:
+            return {}
         # The shared helper passes current tool names into `classify(...)`
         # so prompts that explicitly name a tool (e.g. "use kb_image_search
         # …") route through the tool-capable fast path instead of getting

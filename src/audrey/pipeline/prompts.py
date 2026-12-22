@@ -346,16 +346,16 @@ DEEP_WORKER_SYSTEM = (
     + _DEEP_WORKER_SAFEGUARDS
 )
 
-PRIVATE_DEEP_WORKER_SYSTEM = (
-    _DEEP_WORKER_ROLE
-    + "- When the supplied information suffices, answer directly without tools. "
+PRIVATE_TOOL_GUIDANCE = (
+    "- When the supplied information suffices, answer directly without tools. "
     "Base the analysis on what the user supplied and flag any material conflicts.\n"
     "- Search saved sources only when the user asks for them or a necessary "
     "detail is missing and likely to be there. Search again only if a different "
     "query or source could fill a specific gap. Use available tools for "
     "calculations, verification and file operations when needed.\n"
-    + _DEEP_WORKER_SAFEGUARDS
 )
+
+PRIVATE_DEEP_WORKER_SYSTEM = _DEEP_WORKER_ROLE + PRIVATE_TOOL_GUIDANCE + _DEEP_WORKER_SAFEGUARDS
 
 SYNTH_SYSTEM = (
     "You are the panel synthesizer. You receive the original user request "
@@ -1035,6 +1035,7 @@ __all__ = [
     "CLASSIFIER_SYSTEM",
     "PLANNER_SYSTEM",
     "DEEP_WORKER_SYSTEM",
+    "PRIVATE_TOOL_GUIDANCE",
     "PRIVATE_DEEP_WORKER_SYSTEM",
     "SYNTH_SYSTEM",
     "RESEARCHER_SYSTEM",

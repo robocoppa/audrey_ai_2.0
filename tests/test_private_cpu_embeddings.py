@@ -80,10 +80,8 @@ async def test_native_private_upload_search_and_references_use_configured_host(
     monkeypatch.setenv("AUDREY_CPU_EMBEDDINGS", "1" if cpu_enabled else "0")
     monkeypatch.setenv("OLLAMA_HOST", MAIN)
     app = _app(title=False)
-    app.state.cfg.raw["private_processing"] = {"enabled": True}
-    app.state.cfg.raw["deep_panel_local"] = {
-        "general": {"workers": [CHAT], "synthesizer": CHAT, "fallback_synth": CHAT},
-    }
+    app.state.cfg.raw["private_processing"] = {"enabled": True, "chat_model": CHAT, "code_model": CHAT}
+    app.state.cfg.raw["fast_path"]["tool_capable_models"] = [CHAT]
     app.state.cfg.raw["text_embedding"] = {
         "model": EMBED, "digest": PINS[EMBED], "dimensions": 2,
         "document_prefix": "", "query_prefix": QWEN_QUERY_PREFIX,

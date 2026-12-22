@@ -8,6 +8,10 @@ version: "7.0.0"
 # Unsupported media and OCR are refused rather than sent elsewhere; Private Projects are supported.
 private_processing:
   enabled: true
+  # One verified writer per Private turn, including its local tool calls.
+  # The Local panel is a separate workflow with a much higher cold-load cost.
+  chat_model: "qwen4:latest"
+  code_model: "qwen3.8:latest"
 
 router:
   # ⚠️⚠️ THIS SLOT MUST STAY TINY, AND NOT FOR THE REASON IT LOOKS LIKE.
@@ -372,7 +376,7 @@ deep_panel_cloud:
 deep_panel_local:
   # The December 21 blind review favored Mistral for combining evidence.
   # Schedule it last in the GPU queue so synthesis can reuse loaded weights.
-  # Private deep requests reuse these pools after verifying every local tag.
+  # Native Private chat selects its own writer under private_processing.
   code:
     workers: ["qwen3.8:latest", "mistral-5-nano:latest"]
     synthesizer: "mistral-5-nano:latest"

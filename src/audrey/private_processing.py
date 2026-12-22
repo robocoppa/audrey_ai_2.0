@@ -134,25 +134,46 @@ async def prepare_processing_policy(
         await ollama.aclose()
 
 
+def _private_writers(raw: Mapping[str, Any]) -> dict[str, str]:
+    """Resolve server-selected text writers before sending any Private content."""
+    settings = raw["private_processing"]
+    chat = _model_name(settings.get("chat_model"))
+    code = _model_name(settings.get("code_model"))
+    capable = (raw.get("fast_path") or {}).get("tool_capable_models") or []
+    if not isinstance(capable, list) or chat not in capable or code not in capable:
+        raise ProcessingPolicyError("private_processing_unavailable")
+    return {"general": chat, "reasoning": chat, "code": code}
+
+
 def private_configuration(cfg: Any, policy: ProcessingPolicy) -> Any:
     """Copy routing configuration, removing every unverified generation target."""
     isolated = copy(cfg)
     raw = deepcopy(cfg.raw)
-    registry = raw.get("model_registry", {})
-    def permitted(entry):
-        try:
-            return _model_name(entry["name"]) in policy.local_models
-        except ProcessingPolicyError:
-            return False
+    if (raw.get("private_processing") or {}).get("enabled") is True:
+        writers = _private_writers(raw)
+        for model in set(writers.values()):
+            policy.assert_model_allowed(model)
+        # A cooling writer must never send the turn to a different model.
+        # Router, title and embedding pins grant no answer-writing roles.
+        raw["model_registry"] = {
+            task: [{"name": model, "location": "local"}] for task, model in writers.items()
+        }
+        for key in ("deep_panel", "deep_panel_local", "deep_panel_cloud", "deep_panel_research"):
+            raw.pop(key, None)
+    else:
+        # Explicitly scoped runtimes can also be used without native chat.
+        def permitted(entry):
+            try:
+                return _model_name(entry["name"]) in policy.local_models
+            except ProcessingPolicyError:
+                return False
 
-    raw["model_registry"] = {
-        task: [{**entry, "location": "local"} for entry in entries if permitted(entry)]
-        for task, entries in registry.items()
-    }
-    # Local's panel is the source of truth for protected deep work. The generic
-    # pool also covers fast-path escalation; no cloud pool can become a fallback.
-    if "deep_panel_local" in raw:
-        raw["deep_panel"] = deepcopy(raw["deep_panel_local"])
+        raw["model_registry"] = {
+            task: [{**entry, "location": "local"} for entry in entries if permitted(entry)]
+            for task, entries in raw.get("model_registry", {}).items()
+        }
+        if "deep_panel_local" in raw:
+            raw["deep_panel"] = deepcopy(raw["deep_panel_local"])
     agentic = raw.setdefault("agentic", {})
     agentic.setdefault("memory", {})["enabled"] = False
     for key in ("debug_context_trace", "debug_research_trace", "debug_panel_drafts"):
@@ -194,15 +215,12 @@ async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) 
     titles = cfg.raw.get("title_generation") or {}
     if titles.get("enabled", True):
         names.add(str(titles.get("model") or cfg.router.get("model") or ""))
-    pools = cfg.raw.get("deep_panel_local") or {}
-    for pool in pools.values():
-        names.update(pool.get("workers") or [])
-        names.update(str(pool.get(key) or "") for key in ("synthesizer", "fallback_synth"))
+    names.update(_private_writers(cfg.raw).values())
     summary = ((cfg.raw.get("kb") or {}).get("video") or {}).get("summarise_model")
     if summary:
         names.add(str(summary))
     profile = cfg.raw.get("text_embedding") or {}
-    if not pools or not profile.get("model") or not profile.get("digest"):
+    if not profile.get("model") or not profile.get("digest"):
         raise ProcessingPolicyError("private_processing_unavailable")
     names.add(profile["model"])
     names.discard("")

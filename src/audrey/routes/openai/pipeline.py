@@ -88,6 +88,7 @@ from audrey.pipeline.streaming import (
 )
 from audrey.pipeline.synthesize import synthesize_stream
 from audrey.pipeline.vision import describe_enabled, describe_for_text_model
+from audrey.processing_policy import current_processing_policy
 from audrey.routes.openai.responses import _to_openai_response
 from audrey.routes.openai.schemas import ChatCompletionRequest
 from audrey.routes.openai.streaming import (
@@ -499,6 +500,10 @@ async def _stream_via_pipeline(
                     "user_id": user_id,
                     "tool_observer": tool_observer,
                 }
+                if current_processing_policy() is not None:
+                    # Private selects its sole writer from this decision. Calling
+                    # the router again adds latency and could switch writers.
+                    state.update(task_type=task, classify_reason=reason, classify_confidence=conf)
                 banner_q: StreamSignalQueue[str | None] = StreamSignalQueue(maxsize=128)
 
                 async def _banner_emit(text: str) -> None:
