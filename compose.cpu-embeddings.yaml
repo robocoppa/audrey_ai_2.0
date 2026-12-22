@@ -27,6 +27,9 @@ services:
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=512m
       - /root/.ollama:rw,nosuid,nodev,noexec,size=16m
+      # Ollama enumerates both manifest layouts, creating missing directories
+      # even for "ollama list". Keep this sibling separate from the host binds.
+      - /models/manifests-v2:rw,nosuid,nodev,noexec,size=16m
     environment:
       OLLAMA_HOST: "0.0.0.0:11434"
       OLLAMA_MODELS: "/models"
@@ -55,7 +58,7 @@ services:
         read_only: true
         bind: {create_host_path: false}
     healthcheck:
-      test: ["CMD", "ollama", "list"]
+      test: ["CMD", "env", "OLLAMA_HOST=127.0.0.1:11434", "ollama", "list"]
       interval: 10s
       timeout: 5s
       start_period: 5s
