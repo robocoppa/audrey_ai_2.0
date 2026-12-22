@@ -67,6 +67,50 @@ it("keeps creation and view controls before Projects and search while switching 
   expect(requests.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
 });
 
+const projects = ["Garden", "Workshop", "Travel", "Recipes", "Station"].map((name) => ({
+  id: name.toLowerCase(), name, instructions: "", created_at: timestamp, updated_at: timestamp,
+}));
+const limits = { max_name_chars: 100, max_instructions_chars: 4000, max_files: 20 };
+
+it("shows three chat sidebar projects and keeps the current chat's project visible when collapsed", async () => {
+  mockApi();
+  const list = vi.spyOn(api, "listProjects")
+    .mockResolvedValueOnce({ items: projects.slice(0, 4), next_cursor: "next", limits })
+    .mockResolvedValueOnce({ items: projects.slice(4), next_cursor: null, limits });
+  const base = props();
+  const { rerender } = render(<ChatWorkspace {...base} />);
+  const sidebar = within(screen.getByRole("region", { name: "Projects" }));
+  const toggle = await sidebar.findByRole("button", { name: "Show more" });
+  const names = () => sidebar.getAllByRole("listitem").map((row) => within(row).getByTitle(/.+/).title);
+  expect(names()).toEqual(["Garden", "Workshop", "Travel"]);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(sidebar.queryByRole("button", { name: "Load more projects" })).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(names()).toEqual(["Garden", "Workshop", "Travel", "Recipes"]);
+  expect(list).toHaveBeenCalledTimes(1);
+  fireEvent.click(sidebar.getByRole("button", { name: "Load more projects" }));
+  await sidebar.findByRole("button", { name: "Station" });
+  rerender(<ChatWorkspace {...base} conversationOpenRequest={{ conversation: { ...saved, project_id: "station" }, serial: 1 }} />);
+  await sidebar.findByRole("button", { name: "Collapse project Station" });
+  fireEvent.click(sidebar.getByRole("button", { name: "Show less" }));
+  expect(names()).toEqual(["Garden", "Workshop", "Station"]);
+  fireEvent.click(sidebar.getByRole("button", { name: "Show more" }));
+  expect(names()).toEqual(projects.map(({ name }) => name));
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it("omits Show more when all three projects fit in the mobile chat menu", async () => {
+  mockApi();
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  vi.spyOn(api, "listProjects").mockResolvedValue({ items: projects.slice(0, 3), next_cursor: null, limits });
+  render(<ChatWorkspace {...props()} navigationOpen />);
+  const menu = within(screen.getByRole("dialog", { name: "Conversations" }));
+  fireEvent.click(menu.getByRole("button", { name: "My projects" }));
+  expect(await menu.findByRole("button", { name: "Travel" })).toBeVisible();
+  expect(menu.queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
 it("keeps history selection, title editing and delete confirmation separate", async () => {
   const { requests } = mockApi({ history: [{ ...saved, id: "other", title: "Another saved conversation" }, saved] });
   render(<ChatWorkspace {...props()} />);

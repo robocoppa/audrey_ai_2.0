@@ -1,4 +1,4 @@
-"""Fit coding tool history alongside the next reply without changing saved files."""
+"""Fit Agent tool history alongside the next reply and summarize coding evidence."""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ _PROMPT_TARGET = 14_000
 _RETRY_TARGET = 9_000
 AGENT_TOOL_RESULT_CHARS = 6000
 _NOTICE = (
-    "Earlier tool inputs or source pages were shortened to fit. Tool results record "
-    "which operations succeeded. Read the current workspace for exact text before "
-    "editing. Never copy an omission marker into a file."
+    "Earlier material was shortened to fit. Use the available sources to recheck "
+    "omitted details before relying on them. State any remaining gaps. Read the "
+    "current text before editing. Never copy an omission marker into a file."
 )
 
 
@@ -155,9 +155,10 @@ def coding_checkpoint_summary(report: str) -> str:
 
 
 def coding_handoff(
-    context: dict, current: dict, *, revision: int, edited_revision: int | None,
+    context: dict, current: dict, *, snapshot: dict, edited_revision: int | None,
 ) -> AgentWorkCheckpoint | None:
     """Use changes made during this pass only. Repeating a test or export is not new work."""
+    revision = snapshot["revision"]
     initial = context["current_workspace"]
     if revision != (edited_revision if edited_revision is not None else initial["revision"]):
         return None
@@ -182,7 +183,7 @@ def coding_handoff(
                 facts.append("The separate acceptance run passed.")
             else:
                 facts.append("The ZIP still needs verification.")
-                next_step = repair_advice(receipt, replay)
+                next_step = repair_advice(receipt, replay, snapshot=snapshot)
         elif status != "passed":
             next_step = (
                 "Check the recorded test result against the saved source. "
@@ -269,12 +270,12 @@ def _short_work(message: dict) -> dict:
     if not isinstance(report, str) or len(report) <= 6000:
         return message
     task["saved_work"]["research"] = (
-        report[:3000] + "\n[Work report shortened for space. Inspect saved source for details.]\n" + report[-3000:]
+        report[:3000] + "\n[Work report shortened for space.]\n" + report[-3000:]
     )
     return {**message, "content": json.dumps(task, ensure_ascii=False)}
 
 
-def coding_messages(messages: list[dict], tools: list[dict] | None, *, retry: bool) -> list[dict]:
+def stage_messages(messages: list[dict], tools: list[dict] | None, *, retry: bool) -> list[dict]:
     """Shorten only the transport copy. Preserve instructions, IDs and tool pairing."""
     costs = [_cost(item) for item in messages]
     excess = sum(costs) + _cost(tools) - (_RETRY_TARGET if retry else _PROMPT_TARGET)

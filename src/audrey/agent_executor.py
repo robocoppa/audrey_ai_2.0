@@ -34,8 +34,8 @@ from audrey.agent_coding_context import (
     coding_checkpoint_summary,
     coding_context_size,
     coding_handoff,
-    coding_messages,
     coding_stop_detail,
+    stage_messages,
     syntax_followup,
     test_result_context,
     workspace_evidence,
@@ -169,7 +169,7 @@ class _IncompleteAgentOutputError(AgentDispatchStoppedError):
 
 
 class _RetryableAgentOutputError(_IncompleteAgentOutputError):
-    """A fresh concise coding reply can recover without replaying tools."""
+    """A fresh concise reply can recover without replaying tools."""
 
     detail: str
 
@@ -825,7 +825,7 @@ class _LocalOnlyClient:
         except BaseException as exc:
             # Count once per rejected response, even if a later retry succeeds.
             if isinstance(exc, _IncompleteAgentOutputError):
-                agent_discarded_replies.labels(reason=exc.metric_reason).inc()
+                agent_discarded_replies.labels(reason=exc.metric_reason, stage=self.step_id).inc()
             with suppress(Exception):
                 await self._finish_event(call, "failed")
             raise
@@ -903,7 +903,7 @@ class _LocalOnlyClient:
 
 @dataclass(slots=True)
 class _StageClient:
-    """Stream Work and Review turns. Only coding turns can retry incomplete replies."""
+    """Stream Work and Review turns, yielding the GPU before any retry."""
 
     local: _LocalOnlyClient
     gate: BackgroundGenerationGate
@@ -912,10 +912,30 @@ class _StageClient:
     concise: bool = False
     finish_export: Callable[[], Awaitable[dict | None]] | None = None
 
+    def _recovery_prompt(self, stage: str) -> str:
+        guidance = (
+            f"A previous {stage} reply was incomplete. It was discarded. "
+            "Continue from the completed tool results. "
+        )
+        if self.coding_workspace:
+            return guidance + (
+                "Do not repeat saved edits. "
+                "Keep each edit small. Use replace for a single change or append for the next section. "
+                "To export a saved workspace ZIP send only format, filename and workspace_revision. "
+                "Finish with a brief report. Omit source listings and identify any missing work and unexecuted tests."
+            )
+        guidance += (
+            "Keep the reply concise. Reuse successful actions and saved files. "
+            "Preserve required details, omit repetition and identify any unfinished work. "
+        )
+        if stage == "Work":
+            guidance += (
+                "If a meaningful part is complete and more work is needed, use the work_checkpoint "
+                "format when the remaining allowance permits it."
+            )
+        return guidance
+
     async def chat(self, *, model, messages, **kwargs):
-        if not self.coding_workspace:
-            # ReAct has already acquired admission for this turn.
-            return await self.local.chat(model=model, messages=messages, stream_stage=True, **kwargs)
         stage = "Work" if self.local.step_id == "research" else "Review"
         # ReAct's last round offers no tools. Reconcile before the model
         # writes its report and before holding a generation slot.
@@ -933,31 +953,30 @@ class _StageClient:
         # its search/round limits or include partially generated tool arguments.
         retry = False
         while True:
-            prompt = await asyncio.to_thread(coding_messages, messages, kwargs.get("tools"), retry=retry)
+            prompt = messages
+            if self.coding_workspace or self.concise:
+                prompt = await asyncio.to_thread(stage_messages, messages, kwargs.get("tools"), retry=retry)
             if prompt is not messages:
-                logger.info("Shortened coding history task=%s stage=%s retry=%s", self.local.task_id, stage, retry)
+                logger.info("Shortened agent history task=%s stage=%s retry=%s", self.local.task_id, stage, retry)
             if self.concise:
                 # The discarded response, including partial tool arguments,
                 # was never added to messages. Stay concise on later rounds.
                 kwargs["think"] = False
-                prompt = [{"role": "system", "content": (
-                    f"A previous {stage} reply was incomplete. It was discarded. "
-                    "Continue from the completed tool results. Do not repeat saved edits. "
-                    "Keep each edit small. Use replace for a single change or append for the next section. "
-                    "To export a saved workspace ZIP send only format, filename and workspace_revision. "
-                    "Finish with a brief report. Omit source listings and identify any missing work and unexecuted tests."
-                )}, *prompt]
+                prompt = [{"role": "system", "content": self._recovery_prompt(stage)}, *prompt]
             try:
                 # Return the GPU and user slot between attempts. The local client
                 # rechecks authority, charges usage and records a separate event.
                 async with self.gate.acquire(model, location="local", user_id=self.user_id):
                     return await self.local.chat(model=model, messages=prompt, stream_stage=True, **kwargs)
             except _RetryableAgentOutputError as error:
+                if not self.coding_workspace and not isinstance(error, _AgentOutputLimitError):
+                    raise
                 if retry:
-                    saved = "The Plan and saved edits are retained." if stage == "Work" else "Plan and Work are saved."
-                    raise type(error)(f"{stage} {error.detail} on retry. {saved} Use Run again to retry {stage}.") from None
+                    saved = "The Plan and saved progress are retained." if stage == "Work" else "Plan and Work are saved."
+                    detail = error.detail if self.coding_workspace else "reached the local model's output limit"
+                    raise type(error)(f"{stage} {detail} on retry. {saved} Use Run again to retry {stage}.") from None
                 retry = self.concise = True
-                logger.info("Retrying incomplete coding %s call task=%s", stage, self.local.task_id)
+                logger.info("Retrying incomplete agent %s call task=%s", stage, self.local.task_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1334,7 +1353,9 @@ class ResearchAgentExecutor:
                     if acceptance := check.get("acceptance"):
                         task_context["acceptance_run"] = test_result_context(snapshot, {**acceptance, "current": True})
                     if not verified_digest(current, starting_revision):
-                        task_context["next_work_step"] = repair_advice(current["test_result"], check.get("acceptance"))
+                        task_context["next_work_step"] = repair_advice(
+                            current["test_result"], check.get("acceptance"), snapshot=snapshot,
+                        )
                 task_context["current_workspace"] = evidence
                 # A fresh continuation may already have identified a more
                 # relevant target than an unrelated or deliberately invalid file.
@@ -1744,7 +1765,7 @@ class ResearchAgentExecutor:
             if not check:
                 raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
             if not verified_digest(live, revision):
-                return repair_advice(live["test_result"], check.get("acceptance"))
+                return repair_advice(live["test_result"], check.get("acceptance"), snapshot=snapshot)
             return None
 
         async def deliver_release(revision: int, report_text: str) -> str:
@@ -1796,7 +1817,7 @@ class ResearchAgentExecutor:
                     user_id=live["user_id"], project_id=live["project_context"]["project_id"],
                 )
                 return coding_handoff(
-                    task_context, live, revision=head["revision"], edited_revision=workspace.edited_revision,
+                    task_context, live, snapshot=head, edited_revision=workspace.edited_revision,
                 )
 
         handoff = None
@@ -1919,7 +1940,7 @@ class ResearchAgentExecutor:
                     evidence["test_result"] = view
                     messages[-1]["content"] = json.dumps(task_context, ensure_ascii=False)
                 if native_step:
-                    # Coding acquires admission for every transport, including
+                    # The stage client acquires admission for every transport, including
                     # a retry. Never acquire a second slot around the same call.
                     stage_client = _StageClient(
                         local, generation_gate, principal.storage_namespace, coding_workspace=native_workspace,
@@ -1948,7 +1969,7 @@ class ResearchAgentExecutor:
                             max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,
                             tool_dispatch_timeout_s=30,
                             user_id=principal.storage_namespace,
-                            gate=None if native_workspace else generation_gate,
+                            gate=None,
                             location="local",
                             max_web_searches=4,
                         )

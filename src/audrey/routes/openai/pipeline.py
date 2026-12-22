@@ -88,7 +88,7 @@ from audrey.pipeline.streaming import (
 )
 from audrey.pipeline.synthesize import synthesize_stream
 from audrey.pipeline.vision import describe_enabled, describe_for_text_model
-from audrey.processing_policy import current_processing_policy
+from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
 from audrey.routes.openai.responses import _to_openai_response
 from audrey.routes.openai.schemas import ChatCompletionRequest
 from audrey.routes.openai.streaming import (
@@ -376,12 +376,11 @@ async def _stream_via_pipeline(
                 )
 
             if use_deep:
-                # Deep classification still needs the router LLM (the panel
-                # pools are task-keyed). Deep emits its own banner stream, so
-                # classify here and hand the task type down.
+                # Select the panel before starting the deep stream. Classification
+                # uses keyword routing when the GPU is busy.
                 task, reason, conf = await classify_with_registry(
                     ollama, user_text=user_text, messages=decision_messages, router_cfg=router_cfg,
-                    cfg=cfg, registry=model_tools,
+                    cfg=cfg, registry=model_tools, gate=app.state.gate, user_id=user_id,
                 )
                 log.info(
                     "chat.completions (stream) model=%s task=%s(%s, conf=%.2f) tokens=%d mode=deep%s",
@@ -449,7 +448,7 @@ async def _stream_via_pipeline(
             else:
                 task, reason, conf = await classify_with_registry(
                     ollama, user_text=user_text, messages=decision_messages, router_cfg=router_cfg,
-                    cfg=cfg, registry=model_tools,
+                    cfg=cfg, registry=model_tools, gate=app.state.gate, user_id=user_id,
                 )
             log.info(
                 "chat.completions (stream) model=%s task=%s(%s, conf=%.2f) tokens=%d mode=fast%s",
@@ -1100,7 +1099,14 @@ async def _stream_deep_with_banners(
                 completion_tokens=int(synth_done.get("eval_count", 0) or 0),
             )
 
-            runner.terminal.finish(outcome, finish_reason="stop")
+            # Only send server-defined codes to the native conversation history.
+            # Raw worker errors and partial drafts can contain private data.
+            error_code = {
+                "no_drafts": "no_usable_drafts",
+                "all_synth_failed": "synthesis_failed",
+                "stream_truncated": "stream_truncated",
+            }.get(synth_done.get("synth_error"), "")
+            runner.terminal.finish(outcome, finish_reason="stop", error_code=error_code)
             session.set_concrete_model(synth_model)
             yield session.terminal_frame()
             yield session.done_frame()
@@ -1112,6 +1118,11 @@ async def _stream_deep_with_banners(
         # are both client-abandoned streams. No more frames may be yielded.
         runner.terminal.finish_if_unset(StreamOutcome.CANCELLED)
         raise
+    except ProcessingPolicyError as exc:
+        runner.terminal.finish_if_unset(StreamOutcome.ERROR, finish_reason="stop", error_code=exc.code)
+        yield session.status_frame("\n\n[local processing unavailable]")
+        yield session.terminal_frame()
+        yield session.done_frame()
     except OllamaError as e:
         runner.terminal.finish_if_unset(StreamOutcome.ERROR, finish_reason="stop")
         log.warning("stream deep: ollama error: %s", e)

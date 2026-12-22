@@ -35,7 +35,7 @@ _FILES = {
 }
 
 
-async def _create(s, *, private=False):
+async def _create(s, *, private=False, files=None):
     if private:
         s.app.state.cfg.raw["private_processing"] = {"enabled": True}
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Library", private_required=private)
@@ -46,7 +46,7 @@ async def _create(s, *, private=False):
     s.responses.extend([
         _answer("Build the library, check the behavior and deliver."),
         _coding_call(action="apply", expected_revision=0, changes=[
-            {"path": path, "content": content} for path, content in _FILES.items()
+            {"path": path, "content": content} for path, content in (files or _FILES).items()
         ]),
     ])
     return {"user_id": s.owner.user_id, "task_id": task["id"]}
@@ -80,10 +80,96 @@ def test_checkpoint_after_an_acceptance_failure_points_to_the_replay():
         "acceptance_result": _receipt(preset="python-acceptance", status="failed", exit_code=1, skipped=0, failures=1),
     }
     context = {"current_workspace": {"revision": 1}, "current_output_files": []}
-    checkpoint = coding_handoff(context, current, revision=1, edited_revision=None)
+    checkpoint = coding_handoff(context, current, snapshot={"revision": 1, "files": _FILES}, edited_revision=None)
     assert "still needs verification" in checkpoint.summary
     assert "Separate acceptance run" in checkpoint.next_step
     assert "retest" in checkpoint.next_step
+
+
+@pytest.mark.parametrize("root, skipped, expected", [
+    (None, 0, "Create the missing test_acceptance.py"),
+    ("   \n", 0, "empty test_acceptance.py"),
+    ("# private source", 0, "fix test discovery"),
+    ("# private source", 2, "skipped 2 checks"),
+])
+@pytest.mark.parametrize("acceptance", [True, False])
+def test_zero_runnable_cases_explain_the_exact_failed_check(root, skipped, expected, acceptance):
+    from audrey.agent_dispatch import WORK_CHECKPOINT_NEXT_STEP_BYTES
+    from audrey.agent_python_release import repair_advice
+
+    files = {"pkg/test_acceptance.py": "private nested source"}
+    if root is not None:
+        files["test_acceptance.py"] = root
+    result = _receipt(status="no_tests", tests_run=skipped, skipped=skipped, exit_code=5,
+                      preset="python-acceptance" if acceptance else "python-unittest", output="private output")
+    advice = repair_advice(_receipt(skipped=0) if acceptance else result, result if acceptance else None,
+                           snapshot={"revision": 1, "files": files})
+    assert advice.startswith("Separate acceptance run" if acceptance else "Python suite")
+    assert expected in advice and "private" not in advice
+    assert ("test_*" in advice) == (skipped == 0)
+    assert len(f"Revision {2**63-1} needs repair. {advice}".encode()) <= WORK_CHECKPOINT_NEXT_STEP_BYTES
+
+
+@pytest.mark.parametrize(("nested_tests", "rerun"), [(False, False), (True, False), (False, True)],
+                         ids=["empty-suite", "missing-root", "failed-then-rerun"])
+async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
+    file_state, tmp_path, monkeypatch, nested_tests, rerun,
+):
+    s = file_state
+    files = {"counter.py": "def count(items): return len(items)\n"}
+    if nested_tests:
+        files["pkg/tests.py"] = _FILES["test_acceptance.py"]
+    owner = await _create(s, files=files)
+    s.responses.extend([
+        _coding_call(action="test", revision=1),
+        _answer("The suite passed."),  # Only the worker result counts.
+    ])
+    if rerun:
+        s.responses.append(_answer("No edits needed."))
+    s.responses.extend([
+        _coding_call(action="apply", expected_revision=1, changes=[
+            {"path": "test_acceptance.py", "content": _FILES["test_acceptance.py"]},
+        ]),
+        _answer("Saved root acceptance tests."), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if "test_acceptance.py" not in job["files"] and (not nested_tests or job["preset"] == "python-acceptance"):
+            return _receipt(preset=job["preset"], status="no_tests", tests_run=0, skipped=0, exit_code=5)
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        runtime = AgentRuntime(s.store.agents, s.executor)
+        assert await runtime.run_once()
+        if rerun:
+            stopped = await s.store.agents.get(**owner)
+            assert stopped["status"] == "failed" and not stopped.get("outputs")
+            assert stopped["test_result"]["status"] == "no_tests" and "acceptance_result" not in stopped
+            queued = await s.store.agents.control(**owner, action="rerun", expected_revision=stopped["revision"])
+            assert queued["steps"][0] == stopped["steps"][0]
+            restart = len(_content_requests(s))
+            assert await runtime.run_once()
+            resumed = _task_context(_content_requests(s)[restart])
+            assert resumed["current_stage"] == "Work"
+            assert "Create the missing test_acceptance.py" in resumed["next_work_step"]
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed", (saved["error"], s.responses)
+    requests = _content_requests(s)
+    diagnostic = next(json.loads(m["content"]) for request in requests for m in request["messages"]
+                      if m["role"] == "tool" and "release_next_step" in m["content"])
+    repair = next(context for context in map(_task_context, requests)
+                  if "Create the missing test_acceptance.py" in context.get("next_work_step", ""))
+    assert repair["current_stage"] == "Work"
+    assert ("acceptance_run" in repair) == nested_tests
+    assert ("Separate acceptance run" if nested_tests else "Python suite") in repair["next_work_step"]
+    assert diagnostic["release_verified"] is False
+    assert diagnostic["release_next_step"] == repair["next_work_step"]
+    assert [(job["revision"], job["preset"]) for job in jobs] == [
+        (1, "python-unittest"), *([(1, "python-acceptance")] if nested_tests else []),
+        (2, "python-unittest"), (2, "python-acceptance"),
+    ]
+    assert [item["workspace_revision"] for item in saved["outputs"]] == [2]
+    assert not s.responses
 
 
 @pytest.mark.parametrize("private", [False, True])

@@ -169,10 +169,30 @@ def test_failed_tool_and_terminal_do_not_expose_private_error_text() -> None:
     assert terminal == {
         "type": "RUN_ERROR",
         "timestamp": terminal["timestamp"],
-        "message": "Run failed.",
+        "message": "Audrey could not finish this response. Please try again.",
         "code": "pipeline_error",
     }
     assert "private provider detail" not in json.dumps(wire)
+
+
+@pytest.mark.parametrize(("code", "message"), [
+    ("private_model_unavailable", "local model was unavailable"),
+    ("local_model_digest_mismatch", "local model changed"),
+    ("no_usable_drafts", "usable draft"),
+    ("synthesis_failed", "could not combine"),
+    ("stream_truncated", "before the answer was complete"),
+    ("project_context_changed", "Project changed"),
+    ("server_restart", "Audrey restarted"),
+    ("tax_review_budget_exhausted", "Continue review"),
+])
+def test_native_failure_reports_a_safe_reason_when_reconnecting(code, message):
+    adapter = AgUiRunEventAdapter(thread_id="con_test", run_id="run_test", assistant_message_id="msg_assistant")
+    failed = _events(terminal="failed")[-1].model_copy(update={
+        "error_code": code, "finish_reason": "sensitive provider response",
+    })
+    event = dump_agui_event(adapter.adapt(failed)[0])
+    assert event["code"] == code and message in event["message"]
+    assert "sensitive provider response" not in json.dumps(event)
 
 
 def test_cancelled_run_uses_stable_run_error() -> None:

@@ -33,6 +33,7 @@ class StreamTerminal:
 
     _outcome: StreamOutcome | None = None
     _finish_reason: str | None = None
+    error_code: str = ""
 
     @property
     def is_final(self) -> bool:
@@ -55,6 +56,7 @@ class StreamTerminal:
         outcome: StreamOutcome,
         *,
         finish_reason: str | None = None,
+        error_code: str = "",
     ) -> None:
         """Report the terminal result once; duplicate ownership is a bug."""
         if self._outcome is not None:
@@ -64,16 +66,18 @@ class StreamTerminal:
             )
         self._outcome = outcome
         self._finish_reason = finish_reason
+        self.error_code = error_code
 
     def finish_if_unset(
         self,
         outcome: StreamOutcome,
         *,
         finish_reason: str | None = None,
+        error_code: str = "",
     ) -> None:
         """Outer-owner fallback for cancellation or an escaping exception."""
         if self._outcome is None:
-            self.finish(outcome, finish_reason=finish_reason)
+            self.finish(outcome, finish_reason=finish_reason, error_code=error_code)
 
 
 @dataclass(frozen=True, slots=True)

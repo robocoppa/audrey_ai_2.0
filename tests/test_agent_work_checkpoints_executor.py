@@ -145,9 +145,31 @@ async def test_other_stages_cannot_save_a_checkpoint(state, stage):
 
 async def test_incomplete_generation_never_returns_a_work_checkpoint(state):
     task = await _step(state, "research")
-    state.responses.append(_answer(envelope(), done_reason="length"))
+    state.responses.extend(_answer(envelope(), done_reason="length") for _ in range(2))
     with pytest.raises(AgentDispatchStoppedError, match="Work reached the local model's output limit"):
         await state.executor(task, "research")
+
+
+async def test_cutoff_can_recover_to_a_fresh_work_pass_without_replaying_completed_actions(state):
+    task = await state.store.agents.create(
+        user_id=state.owner.user_id, objective="Check batches.", request_id="checkpoint-after-cutoff",
+    )
+    state.responses.extend([
+        _answer("Check the batches in order."), _calculate_call(expression="7*3"),
+        _answer(envelope(summary="DISCARDED"), done_reason="length"),
+        _answer(envelope(summary="First batch is 21.", next_step="Check the second batch.")),
+        _answer("Both batches checked."), _answer("Checks complete."),
+    ])
+    assert await AgentRuntime(state.store.agents, state.executor, max_attempts=1).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not state.responses
+    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    assert checkpoint["summary"] == "First batch is 21."
+    _, _, interrupted, retry, resumed, _ = _content_requests(state)
+    assert retry["messages"][-1] == interrupted["messages"][-1]
+    assert retry["think"] is False and "think" not in resumed
+    assert _task_context(resumed)["next_work_step"] == "Check the second batch."
+    assert "DISCARDED" not in json.dumps([saved, retry, resumed])
 
 
 async def test_work_round_boundary_offers_a_continuation_when_progress_is_possible(state):

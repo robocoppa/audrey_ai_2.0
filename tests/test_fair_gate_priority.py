@@ -9,6 +9,7 @@ import pytest
 
 from audrey.metrics import (
     gpu_background_block_seconds,
+    gpu_background_wait_seconds,
     gpu_contested_streak_max,
     gpu_gate_wait_seconds,
     gpu_slot_seconds,
@@ -426,10 +427,46 @@ async def test_chat_block_ends_at_first_release_even_when_other_chats_go_first(c
     assert samples == [10, 6]
 
 
+async def test_aged_agent_running_after_chat_arrival_counts_for_each_waiting_call(clock, monkeypatch):
+    gate = FairLocalGate()
+    log, initial, total = [], [], []
+    monkeypatch.setattr(gpu_background_block_seconds, "observe", initial.append)
+    monkeypatch.setattr(gpu_background_wait_seconds, "observe", total.append)
+    async with gate.acquire("running", location="local"):
+        agent = await _enqueue(gate, log, "agent", workload="background", clock=clock, duration=267)
+        clock[0] = 29
+        first = await _enqueue(gate, log, "first", clock=clock, duration=15)
+        second = await _enqueue(gate, log, "second")
+        clock[0] = 30
+    await asyncio.gather(agent, first, second)
+    assert log == ["agent", "first", "second"]
+    assert initial == []
+    assert total == [267, 267]
+
+
+async def test_background_wait_includes_initial_delay_and_later_grants_once(clock, monkeypatch):
+    gate = FairLocalGate()
+    log, initial, total = [], [], []
+    monkeypatch.setattr(gpu_background_block_seconds, "observe", initial.append)
+    monkeypatch.setattr(gpu_background_wait_seconds, "observe", total.append)
+    with local_workload("background"):
+        async with gate.acquire("running", location="local"):
+            first = await _enqueue(gate, log, "first", clock=clock, duration=3)
+            clock[0] = 2
+            second = await _enqueue(gate, log, "second")
+            agent = await _enqueue(gate, log, "agent", workload="background", clock=clock, duration=5)
+            clock[0] = 10
+    await asyncio.gather(first, second, agent)
+    assert log == ["first", "agent", "second"]
+    assert initial == [10, 8]
+    assert total == [10, 13]
+
+
 async def test_chat_block_requires_all_gpu_slots_running_background(clock, monkeypatch):
     gate = FairLocalGate(concurrency=2)
-    log, samples = [], []
+    log, samples, total = [], [], []
     monkeypatch.setattr(gpu_background_block_seconds, "observe", samples.append)
+    monkeypatch.setattr(gpu_background_wait_seconds, "observe", total.append)
     with local_workload("background"):
         async with gate.acquire("agent", location="local"):
             with local_workload("interactive"):
@@ -444,12 +481,14 @@ async def test_chat_block_requires_all_gpu_slots_running_background(clock, monke
             clock[0] = 20
     assert log == ["mixed", "blocked"]
     assert samples == [7]
+    assert total == [7]
 
 
 async def test_cancelled_grant_and_cpu_work_count_no_gpu_turn_or_block(clock, monkeypatch):
     gate = FairLocalGate()
     log, samples = [], []
     monkeypatch.setattr(gpu_background_block_seconds, "observe", samples.append)
+    monkeypatch.setattr(gpu_background_wait_seconds, "observe", samples.append)
     turns = gpu_slot_turns.labels(workload="interactive", reason="alone")
     before = turns._value.get()
     granted = asyncio.Event()

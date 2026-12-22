@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 measurement ready**
+**December 22, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -363,6 +363,15 @@ Each milestone ends with an observable result.
     time by workload, consecutive contested turns and provider load time.
   - [x] Report verified ZIP timings, unchanged writes, rejected actions,
     repeated tests, discarded replies and suppressed questions.
+  - [x] Review the first Tower run. Nine interactive calls averaged 112.63
+    seconds in the GPU queue. One background turn began with both queues
+    waiting and lasted 267.4 seconds. Two cutoffs were optional titles and
+    one was an 8,192-token Work reply.
+  - [x] Exercise Private chat recovery, a Work retry after releasing the
+    GPU and Python test discovery repair with simulated replies. Track
+    later delays behind agents and break down output limits by stage.
+  - [ ] Retry both failed agents with a Private chat on Tower. Check that
+    both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
   - [ ] Compare latency, load time and progress before changing policy.
@@ -421,8 +430,9 @@ The scheduler clears its accounting when the GPU goes idle or Audrey restarts.
 only while the gate stays busy. `audrey_gpu_slot_seconds_total` records time
 by workload and reason. The reasons `chat`, `share` and `aging` indicate a
 choice between workloads. `free` and `alone` indicate no such choice. The
-CPU embedding queue, cloud calls and lightweight router are outside this
-GPU policy.
+CPU embedding queue and cloud calls are outside this GPU policy. The
+optional local classifier runs only when a slot is immediately available.
+If the GPU is busy, Audrey uses keyword routing.
 
 ### Reading the performance report
 
@@ -435,11 +445,15 @@ excludes names, task IDs, prompts, answers, code and file contents.
   seconds for released turns that began with both queues waiting. A short
   sequence says little about sustained demand. Idle capacity remains free
   for either workload.
-- Interactive wait is per local call. The initial delay is a subset for calls
-  that arrived while every GPU slot was running background work. It stops
-  at the first release and excludes later queueing. Ollama's load duration
-  includes warm calls. A slow load alone cannot prove a model was evicted.
+- Interactive wait is per admitted local call. Background wait includes
+  every interval when all GPU slots ran background work while a chat
+  waited. Initial wait counts only the interval from arrival to the first
+  release. Both summaries average over affected calls. Concurrent callers
+  can count the same seconds. Ollama's load duration includes warm calls.
+  A slow load alone cannot prove a model was evicted.
 - Discarded replies count incomplete model responses even if retries succeed.
+  A title cutoff leaves the prompt as the title and allows work to continue.
+  Work and Review can retry a truncated reply once after releasing the GPU.
   Suppressed questions distinguish matches to saved answers from a local
   reviewer's judgment. Ordinary questions can still be necessary.
 - History covers the 20 most recently updated saved assignments across

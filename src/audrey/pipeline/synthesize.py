@@ -33,6 +33,7 @@ from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.messages import last_user_text
 from audrey.pipeline.prompts import SYNTH_SYSTEM, prompt_from_config
 from audrey.pipeline.state import TaskType, WorkerDraft
+from audrey.processing_policy import ProcessingPolicyError, current_processing_policy
 
 log = logging.getLogger(__name__)
 
@@ -428,7 +429,16 @@ async def synthesize_stream(
                 }
                 return
             log.warning("synth: %s returned empty content (attempt %d)", model, attempt)
-        except OllamaError as e:
+        except (OllamaError, ProcessingPolicyError) as e:
+            # Private transport errors are redacted. Only retry before the first
+            # token, with the already-authorized peer, and never replay tools.
+            if isinstance(e, ProcessingPolicyError):
+                policy = current_processing_policy()
+                if (e.code != "private_model_unavailable" or attempt_started_tokens
+                        or attempt >= len(candidates) or policy is None
+                        or not health.is_healthy(fallback) or registry.location_of(fallback) != "local"):
+                    raise
+                policy.assert_model_allowed(fallback)
             health.record_failure(model, str(e))
             log.warning("synth: %s failed in %.2fs (attempt %d, streamed=%s): %s",
                         model, time.monotonic() - start, attempt, attempt_started_tokens, e)

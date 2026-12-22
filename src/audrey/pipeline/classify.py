@@ -6,8 +6,8 @@ Two-stage:
      task directly. Weak signals are held in reserve as a router-failure
      fallback — they do not influence the router call itself.
   2. **Router model** — the configured small model produces a JSON verdict.
-     On two strikes (timeout, parse error, unknown label) we fall back to the best keyword
-     signal (strong or weak), or "general" if nothing matched.
+     If the GPU is busy, the router is unavailable or retries run out,
+     use the best keyword signal, or "general" if nothing matched.
 
 **Review override:** "review this code" / "analyze this snippet" → reasoning,
 even though the message contains code. Reviewing code is an analytical task,
@@ -16,16 +16,20 @@ not a code-generation one.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from audrey.models.ollama import OllamaClient, OllamaError
+from audrey.pipeline.fair_gate import FairLocalGate, GateBusyError
 from audrey.pipeline.messages import conversation_has_image
 from audrey.pipeline.prompts import CLASSIFIER_SYSTEM, prompt_from_config
 from audrey.pipeline.state import TaskType
+from audrey.processing_policy import ProcessingPolicyError
 
 log = logging.getLogger(__name__)
 
@@ -274,6 +278,8 @@ async def classify(
     cfg: Any = None,
     no_thinking: bool = False,
     pin_schema: bool = False,
+    gate: FairLocalGate | None = None,
+    user_id: str | None = None,
 ) -> tuple[TaskType, str, float]:
     """Classify with keyword short-circuit + router fallback.
 
@@ -284,7 +290,8 @@ async def classify(
       2. Short prompt + no strong keyword → skip the router LLM, route by
          the weak-keyword signal if any, else "general". (Gated by
          `skip_llm_under_tokens`; 0 disables.)
-      3. Run router up to `max_router_strikes` times.
+      3. On an idle slot, try the router up to `max_router_strikes` times
+         within one shared deadline. Skip the router if it would queue.
       4. If router still failed, use weak-keyword signal if any.
       5. Default: "general", confidence 0.25.
 
@@ -310,25 +317,35 @@ async def classify(
             return signal.task, f"short_skip_keyword:{signal.reason}", 0.6
         return "general", "short_skip:general", 0.5
 
-    strikes = 0
-    last_err = ""
-    while strikes < max_router_strikes:
-        task, conf, info = await router_classify(
-            ollama, router_model=router_model, user_text=user_text,
-            timeout_s=router_timeout_s, cfg=cfg,
-            no_thinking=no_thinking,
-            response_format=ROUTER_SCHEMA if pin_schema else None,
-        )
-        if task is not None:
-            return task, f"router:{task}", conf
-        strikes += 1
-        last_err = info
-        log.warning("router classify strike %d/%d: %s", strikes, max_router_strikes, info[:120])
+    try:
+        async with asyncio.timeout(router_timeout_s):
+            for attempt in range(1, max_router_strikes + 1):
+                # Release between strikes so actual answer generation takes precedence.
+                async with (gate.acquire(router_model, location="local", user_id=user_id, wait=False)
+                            if gate is not None else nullcontext()):
+                    task, conf, info = await router_classify(
+                        ollama, router_model=router_model, user_text=user_text,
+                        timeout_s=router_timeout_s, cfg=cfg,
+                        no_thinking=no_thinking,
+                        response_format=ROUTER_SCHEMA if pin_schema else None,
+                    )
+                if task is not None:
+                    return task, f"router:{task}", conf
+                log.warning("router classify strike %d/%d: %s", attempt, max_router_strikes, info.partition(":")[0])
+    except GateBusyError:
+        log.info("classify: GPU busy, using keyword routing")
+    except TimeoutError:
+        log.warning("classify: router deadline reached, using keyword routing")
+    except ProcessingPolicyError as exc:
+        # Like optional planning, the protected client redacts transport errors.
+        # Keep the same verified panel. Other policy refusals must propagate.
+        if exc.code != "private_model_unavailable":
+            raise
+        log.warning("classify: local router unavailable, using keyword routing")
 
     if signal is not None:
         return signal.task, f"fallback_keyword:{signal.reason}", 0.6
 
-    log.warning("classify fell all the way through; defaulting to general. last=%s", last_err[:120])
     return "general", "fallback:general", 0.25
 
 
@@ -340,6 +357,8 @@ async def classify_with_registry(
     router_cfg: dict[str, Any],
     cfg: Any = None,
     registry: Any = None,
+    gate: FairLocalGate | None = None,
+    user_id: str | None = None,
 ) -> tuple[TaskType, str, float]:
     """Run `classify(...)` with tool names threaded in and a `vl` sanity check.
 
@@ -370,6 +389,8 @@ async def classify_with_registry(
         tool_names=tool_names,
         skip_llm_under_tokens=int(router_cfg.get("skip_llm_under_tokens", 0)),
         cfg=cfg,
+        gate=gate,
+        user_id=user_id,
         # Both default TRUE in `config.yaml` but FALSE here, so a caller that
         # forgets to pass `router_cfg` gets the old, slower, always-worked
         # behaviour rather than a silently different one.

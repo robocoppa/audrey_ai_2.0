@@ -40,7 +40,7 @@ async def agent_reply(client: OllamaClient, *, step_id: str, **kwargs) -> tuple[
             tools = msg.get("tool_calls", [])
             if not isinstance(text, str):
                 # An invalid frame never reaches the completed-reply validator.
-                agent_discarded_replies.labels(reason="invalid").inc()
+                agent_discarded_replies.labels(reason="invalid", stage=step_id).inc()
                 label = "Work" if step_id == "research" else "Review"
                 raise AgentDispatchStoppedError(f"{label} returned invalid report text.")
             if not isinstance(thinking, str) or not isinstance(tools, list):

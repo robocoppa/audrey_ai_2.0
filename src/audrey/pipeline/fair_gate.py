@@ -23,6 +23,7 @@ from typing import Literal
 
 from audrey.metrics import (
     gpu_background_block_seconds,
+    gpu_background_wait_seconds,
     gpu_contested_streak_max,
     gpu_gate_wait_seconds,
     gpu_slot_seconds,
@@ -39,12 +40,17 @@ from audrey.scheduling import (
 log = logging.getLogger(__name__)
 
 
+class GateBusyError(RuntimeError):
+    """An optional call would have to queue for a compute slot."""
+
+
 @dataclass(eq=False, slots=True)
 class _Waiter(Turn):
     future: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     owner_slot: int = 0
     blocked_at: float | None = None
     first_release: float | None = None
+    background_wait: float = 0.0
 
 
 class FairLocalGate:
@@ -64,6 +70,7 @@ class FairLocalGate:
         self._concurrency = concurrency
         self._available = concurrency
         self._running_background = 0
+        self._background_full_since: float | None = None
         self._contested_streak = 0
         self._longest_streak = 0
         self._background_aging_seconds = background_aging_seconds
@@ -78,8 +85,10 @@ class FairLocalGate:
         return self._concurrency
 
     @asynccontextmanager
-    async def acquire(self, model: str, *, location: str, user_id: str | None = None):
-        """Acquire the gate iff `location == 'local'`. Cloud is a no-op."""
+    async def acquire(
+        self, model: str, *, location: str, user_id: str | None = None, wait: bool = True,
+    ):
+        """Acquire a local slot. With wait=False, raise GateBusyError instead of queueing."""
         if location != "local":
             yield
             return
@@ -97,6 +106,8 @@ class FairLocalGate:
                 self._available -= 1
                 self._reserve(turn)
                 queued = False
+            elif not wait:
+                raise GateBusyError
             else:
                 # Only attribute a chat's initial wait when every slot is
                 # already running background work. A pending grant can cancel.
@@ -133,8 +144,13 @@ class FairLocalGate:
         if self._stage == "gpu":
             if workload == "background":
                 self._running_background += 1
-            elif turn.blocked_at is not None and turn.first_release is not None:
-                gpu_background_block_seconds.observe(turn.first_release - turn.blocked_at)
+                if self._running_background == self._concurrency:
+                    self._background_full_since = turn.started
+            else:
+                if turn.blocked_at is not None and turn.first_release is not None:
+                    gpu_background_block_seconds.observe(turn.first_release - turn.blocked_at)
+                if turn.background_wait > 0:
+                    gpu_background_wait_seconds.observe(turn.background_wait)
             if queued:
                 log.info(
                     "GPU handoff owner_slot=%d workload=%s reason=%s wait_s=%.3f",
@@ -168,6 +184,7 @@ class FairLocalGate:
                     self._waiters[bucket] = dq
 
             now = time.monotonic()
+            full_since = self._background_full_since
             if self._sharing:
                 self._sharing.finish(
                     turn, now, idle=not self._waiters and self._available + 1 == self._concurrency,
@@ -175,6 +192,7 @@ class FairLocalGate:
                 if turn.started is not None:
                     if turn.workload == "background":
                         self._running_background -= 1
+                        self._background_full_since = None
                     gpu_slot_seconds.labels(workload=turn.workload, reason=turn.reason).inc(turn.elapsed(now))
                     gpu_slot_turns.labels(workload=turn.workload, reason=turn.reason).inc()
                     # Distinguish isolated choices from sustained contention.
@@ -197,6 +215,10 @@ class FairLocalGate:
                         # after admission so cancelled waiters add no sample.
                         if waiter.blocked_at is not None and waiter.first_release is None:
                             waiter.first_release = now
+                        # Include background turns granted after a chat enqueued.
+                        # With multiple slots, count only the shared interval once.
+                        if full_since is not None and waiter.workload == "interactive":
+                            waiter.background_wait += now - max(full_since, waiter.enqueued_at)
                         heads.setdefault((bucket, waiter.workload), waiter)
                 chosen = self._sharing.choose(
                     list(heads.values()), now, self._last_granted, turn.model if turn.started is not None else None,
@@ -256,4 +278,4 @@ class FairLocalGate:
         }
 
 
-__all__ = ["FairLocalGate", "ANON_USER_BUCKET"]
+__all__ = ["FairLocalGate", "GateBusyError", "ANON_USER_BUCKET"]

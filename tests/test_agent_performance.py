@@ -29,6 +29,7 @@ def test_contested_report_uses_seconds_not_grant_count_or_idle_capacity():
     wait.labels("cpu_embeddings", "interactive").observe(150)
     wait.labels("gpu", "background").observe(180)
     Histogram("audrey_gpu_background_block_seconds", "", registry=registry).observe(6)
+    Histogram("audrey_gpu_background_wait_seconds", "", registry=registry).observe(8)
     loads = Histogram("audrey_model_load_seconds", "", ("model", "workload"), registry=registry)
     loads.labels("qwen4:latest", "interactive").observe(0)
     loads.labels("qwen4:latest", "background").observe(12)
@@ -40,11 +41,24 @@ def test_contested_report_uses_seconds_not_grant_count_or_idle_capacity():
     assert "4 finished · longest sequence 4 · 1 due to aging" in output
     assert "25.0% (25.0s of 100.0s) · target 25.0%" in output
     assert "2 calls · 7.00s mean · 14.00s total · 1 over 5s" in output
-    assert "1 call · 6.00s mean" in output
+    assert "All time waiting behind background work · 1 call · 8.00s mean" in output
+    assert "Of that, initial wait on arrival · 1 call · 6.00s mean" in output
     assert "qwen4:latest · background · 1 call · 12.00s mean" in output
     assert "qwen4:latest · interactive · 1 call · 0.00s mean" in output
     assert "invalid\nlabel" not in output
     assert "3 hit output limit" in output and "2 already answered" in output
+
+
+def test_report_separates_optional_titles_from_work_cutoffs():
+    text = (
+        'audrey_gpu_background_share_target 0.2\n'
+        'audrey_agent_discarded_replies_total{reason="length",stage="title"} 2\n'
+        'audrey_agent_discarded_replies_total{reason="length",stage="research"} 1\n'
+        'audrey_agent_discarded_replies_total{reason="invalid",stage="review"} 1\n'
+    )
+    output = "\n".join(report.runtime_lines(text))
+    assert "3 hit output limit · 0 empty · 0 oversized · 1 invalid" in output
+    assert "Output limits by stage · optional title 2 · Work 1" in output
 
 
 def test_idle_and_isolated_handoffs_are_not_evidence_of_sustained_contention():

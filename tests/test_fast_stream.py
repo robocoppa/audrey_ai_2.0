@@ -672,6 +672,8 @@ async def test_route_uses_one_id_one_role_and_the_configured_thinking_policy(
     })
 
     async def classify(*args, **kwargs):
+        assert kwargs["gate"] is app.state.gate
+        assert kwargs["user_id"] == "alice@example.com"
         return "general", "test", 1.0
 
     archive = _RecordingArchive()
@@ -1129,6 +1131,8 @@ async def test_stream_task_header_obeys_the_requested_deep_mode(monkeypatch, nat
     user_text = "### Task:\nWrite a detailed migration plan"
 
     async def classify(*args, **kwargs):
+        assert kwargs["gate"] is app.state.gate
+        assert kwargs["user_id"] == "alice@example.com"
         return "general", "test", 1.0
 
     deep_calls: list[dict[str, Any]] = []

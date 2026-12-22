@@ -13,8 +13,9 @@ Each metric is tied to a specific operational question:
   audrey_gpu_slot_seconds_total    — occupied GPU slot time by workload and handoff reason
   audrey_gpu_slot_turns_total      — released GPU turns by workload and handoff reason
   audrey_gpu_background_block_seconds — initial chat wait behind fully occupied background slots
+  audrey_gpu_background_wait_seconds — total chat wait during full background occupancy, including later turns
   audrey_gpu_contested_streak_max — longest sequence of GPU releases with contested starts
-  audrey_agent_discarded_replies_total — incomplete agent model replies by cause
+  audrey_agent_discarded_replies_total — incomplete agent model replies by stage and cause
   audrey_agent_skipped_questions_total — proposed questions blocked by saved answers or review
   audrey_kb_search_seconds         — KB query latency (text/image; merged or not)
   audrey_kb_search_hits            — hits returned per query (zero = retrieval miss)
@@ -163,6 +164,12 @@ gpu_background_block_seconds = Histogram(
     buckets=(*_GATE_BUCKETS, 60.0, 120.0, 300.0),
 )
 
+gpu_background_wait_seconds = Histogram(
+    "audrey_gpu_background_wait_seconds",
+    "Time each affected interactive call waited with every GPU slot running background work, across all turns.",
+    buckets=(*_GATE_BUCKETS, 60.0, 120.0, 300.0),
+)
+
 gpu_background_share_target = Gauge(
     "audrey_gpu_background_share_target",
     "Configured target fraction of contested GPU slot time for background work.",
@@ -176,7 +183,7 @@ gpu_contested_streak_max = Gauge(
 agent_discarded_replies = Counter(
     "audrey_agent_discarded_replies_total",
     "Agent model replies discarded at generation validation, including recovered attempts.",
-    labelnames=("reason",),
+    labelnames=("reason", "stage"),
 )
 
 agent_skipped_questions = Counter(
@@ -551,6 +558,7 @@ __all__ = [
     "gpu_slot_seconds",
     "gpu_slot_turns",
     "gpu_background_block_seconds",
+    "gpu_background_wait_seconds",
     "gpu_background_share_target",
     "gpu_contested_streak_max",
     "agent_discarded_replies",

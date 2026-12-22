@@ -204,6 +204,7 @@ const IDLE_ACTIVITY: RunActivity = {
   tools: [],
 };
 
+const SIDEBAR_PROJECT_LIMIT = 3;
 const DEFAULT_PROJECT_LIMITS: ProjectLimits = {
   max_name_chars: 100,
   max_instructions_chars: 4_000,
@@ -260,6 +261,7 @@ export function ChatWorkspace({
   const [compactNavigation, setCompactNavigation] = useState(() =>
     window.matchMedia?.("(max-width: 1100px)").matches ?? false);
   const [projectsExpanded, setProjectsExpanded] = useState(false);
+  const [showAllProjects, setShowAllProjects] = useState(false);
   const navigationRef = useRef<HTMLElement>(null);
   const navigationToggleRef = useRef<HTMLButtonElement>(null);
   const lastFocusedRef = useRef<HTMLElement | null>(null);
@@ -971,6 +973,13 @@ export function ChatWorkspace({
     }
   }
 
+  const compactProjects = projects.slice(0, SIDEBAR_PROJECT_LIMIT);
+  // Keep the current chat's project visible without adding a fourth row.
+  if (selectedProject && !compactProjects.includes(selectedProject)) {
+    compactProjects[SIDEBAR_PROJECT_LIMIT - 1] = selectedProject;
+  }
+  const sidebarProjects = showAllProjects ? projects : compactProjects;
+
   const projectNavigation = (
     <section className="projects-sidebar" aria-labelledby="projects-sidebar-title">
       <header>
@@ -1002,8 +1011,8 @@ export function ChatWorkspace({
           <p className="sidebar-status">No projects yet.</p>
         ) : null}
         {projects.length ? (
-          <ul className="project-sidebar-list">
-            {projects.map((project) => {
+          <ul id="sidebar-project-list" className="project-sidebar-list">
+            {sidebarProjects.map((project) => {
               const expanded = expandedProjectId === project.id;
               const current = selectedProjectId === project.id;
               return (
@@ -1085,7 +1094,21 @@ export function ChatWorkspace({
             })}
           </ul>
         ) : null}
-        {projectsNextCursor ? (
+        {projects.length > SIDEBAR_PROJECT_LIMIT || projectsNextCursor ? (
+          <button
+            className="project-load-more"
+            type="button"
+            aria-expanded={showAllProjects}
+            aria-controls="sidebar-project-list"
+            onClick={() => {
+              if (!showAllProjects && projects.length <= SIDEBAR_PROJECT_LIMIT) void loadMoreProjects();
+              setShowAllProjects(!showAllProjects);
+            }}
+          >
+            {showAllProjects ? "Show less" : "Show more"}
+          </button>
+        ) : null}
+        {showAllProjects && projectsNextCursor ? (
           <button className="project-load-more" type="button" onClick={() => void loadMoreProjects()} disabled={projectsLoadingMore}>
             {projectsLoadingMore ? "Loading…" : "Load more projects"}
           </button>

@@ -327,6 +327,8 @@ def build_graph(
             router_cfg=router_cfg,
             cfg=cfg,
             registry=_model_tools(state),
+            gate=gate,
+            user_id=state.get("user_id") or None,
         )
         log.info("classify: %s (%s, conf=%.2f)", task, reason, conf)
         return {"task_type": task, "classify_reason": reason, "classify_confidence": conf}

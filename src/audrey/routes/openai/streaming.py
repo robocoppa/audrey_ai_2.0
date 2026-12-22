@@ -219,7 +219,7 @@ class OpenAIStreamSession:
         error_code = {
             StreamOutcome.OK: "",
             StreamOutcome.CANCELLED: "cancelled",
-            StreamOutcome.ERROR: "pipeline_error",
+            StreamOutcome.ERROR: self.terminal.error_code or "pipeline_error",
             StreamOutcome.TRUNCATED: "stream_truncated",
         }[outcome]
         event = self._events.run_finished(

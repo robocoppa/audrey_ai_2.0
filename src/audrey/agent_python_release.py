@@ -80,16 +80,31 @@ def publishable_digest(record: dict, revision: int) -> str | None:
     return verified_digest(record, revision)
 
 
-def repair_advice(suite: dict, acceptance: dict | None) -> str:
+def repair_advice(suite: dict, acceptance: dict | None, *, snapshot: dict) -> str:
     """Trusted checkpoint text, with no guest messages or generated instructions."""
     is_suite = not passed(suite)
     result = suite if is_suite else acceptance
     label = "Python suite" if is_suite else "Separate acceptance run"
-    if not result or result["status"] == "no_tests":
-        return ("Add runnable unittest cases, including test_acceptance.py at the workspace root. "
-                "Exercise the requested behavior from a clean start with explicit assertions.")
+    if not result:
+        return "The separate acceptance run has no result. Run the release checks on the current revision."
+    # The runner returns no_tests both for zero discoveries and for an
+    # entirely skipped run. Only the first case needs test discovery guidance.
     if result["skipped"]:
-        return f"{label} skipped {result['skipped']} tests. Resolve the skips and run every required check."
+        return (f"{label} skipped {result['skipped']} {'check' if result['skipped'] == 1 else 'checks'}. "
+                "Resolve skip and expected-failure conditions without removing assertions. Retest the changed revision.")
+    if result["status"] == "no_tests":
+        if snapshot["revision"] != result["revision"]:
+            return "The workspace changed after test discovery. Check the current revision before editing."
+        root = snapshot["files"].get("test_acceptance.py")
+        if root is None:
+            action = "Create the missing test_acceptance.py at the workspace root."
+        elif not root.strip():
+            action = "Fill in the empty test_acceptance.py at the workspace root."
+        else:
+            action = "Read the existing root test_acceptance.py and fix test discovery."
+        return (f"{label} found no tests. {action} "
+                "Define a module-level unittest.TestCase subclass with test_* methods that assert the requested behavior "
+                "from a clean start. Save the edit and retest the changed revision.")
     if result["status"] == "failed":
         return (f"{label} recorded {result['failures']} failures and {result['errors']} errors. "
                 "Read the failure locations and the relevant source. Fix the first shared cause, preserve "

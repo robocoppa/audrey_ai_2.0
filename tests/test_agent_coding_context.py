@@ -2,7 +2,7 @@
 
 import json
 
-from audrey.agent_coding_context import coding_messages, coding_stop_detail, failure_locations
+from audrey.agent_coding_context import coding_stop_detail, failure_locations, stage_messages
 from audrey.app_state.agent_projects import token_count
 
 
@@ -58,8 +58,8 @@ def test_read_heavy_context_preserves_latest_page_pairs_and_final_instruction():
         messages.extend(_read(i))
     messages.append({"role": "user", "content": "Finish without more tools."})
     original = json.dumps(messages)
-    prompt = coding_messages(messages, None, retry=False)
-    retry = coding_messages(messages, None, retry=True)
+    prompt = stage_messages(messages, None, retry=False)
+    retry = stage_messages(messages, None, retry=True)
     assert token_count(json.dumps(retry)) < token_count(json.dumps(prompt)) < 16_384
     assert json.dumps(messages) == original
     for compact in (prompt, retry):
@@ -74,7 +74,7 @@ def test_read_heavy_context_preserves_latest_page_pairs_and_final_instruction():
 
 def test_retry_keeps_the_only_source_even_when_pinned_input_is_large():
     messages = [{"role": "system", "content": "Project guidance. " * 2500}, *_read(1)]
-    assert coding_messages(messages, [], retry=True)[-2:] == messages[-2:]
+    assert stage_messages(messages, [], retry=True)[-2:] == messages[-2:]
 
 
 def test_review_compacts_generated_work_without_changing_user_answers_or_plan():
@@ -84,7 +84,7 @@ def test_review_compacts_generated_work_without_changing_user_answers_or_plan():
         "saved_work": {"plan": "Read and compare.", "research": "First. " + "foo=1\n" * 9000 + "Last."},
     }
     message = {"role": "user", "content": json.dumps(task)}
-    compact = coding_messages([message], [], retry=False)
+    compact = stage_messages([message], [], retry=False)
     saved = json.loads(compact[-1]["content"])
     report = saved["saved_work"].pop("research")
     assert report.startswith("First.") and report.endswith("Last.") and "shortened" in report

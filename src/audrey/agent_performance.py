@@ -75,7 +75,8 @@ def runtime_lines(text: str) -> list[str]:
 
     queue = timing("audrey_local_admission_wait_seconds", stage="gpu", workload="interactive")
     lines.append(f"Interactive GPU queue wait · {queue}")
-    lines.append(f"  Initial wait behind background work · {timing('audrey_gpu_background_block_seconds')}")
+    lines.append(f"  All time waiting behind background work · {timing('audrey_gpu_background_wait_seconds')}")
+    lines.append(f"    Of that, initial wait on arrival · {timing('audrey_gpu_background_block_seconds')}")
     lines.append("Local Ollama load time (includes warm calls)" if models else "Local Ollama load time · no samples")
     for model in sorted(models):
         label = model if re.fullmatch(r"[a-zA-Z0-9._:/-]{1,160}", model) else "other"
@@ -84,11 +85,21 @@ def runtime_lines(text: str) -> list[str]:
                 duration = timing("audrey_model_load_seconds", model=model, workload=workload)
                 lines.append(f"  {label} · {workload} · {duration}")
     reasons = {"length": "hit output limit", "empty": "empty", "oversized": "oversized", "invalid": "invalid"}
-    discarded = " · ".join(f"{read('audrey_agent_discarded_replies_total', reason=kind):.0f} {label}"
-                           for kind, label in reasons.items())
+    stages = {"title": "optional title", "plan": "Plan", "research": "Work", "review": "Review"}
+    metric = "audrey_agent_discarded_replies_total"
+
+    def total(reason: str) -> float:
+        # Older backends only reported a reason.
+        return read(metric, reason=reason) + sum(read(metric, reason=reason, stage=key) for key in stages)
+
+    discarded = " · ".join(f"{total(kind):.0f} {label}" for kind, label in reasons.items())
     answered = read("audrey_agent_skipped_questions_total", reason="answered")
     reviewed = read("audrey_agent_skipped_questions_total", reason="review")
     lines.append(f"Discarded agent replies · {discarded}")
+    limits = [f"{label} {count:.0f}" for key, label in stages.items()
+              if (count := read(metric, reason="length", stage=key))]
+    if limits:
+        lines.append("  Output limits by stage · " + " · ".join(limits))
     lines.append(f"Questions suppressed · {answered:.0f} already answered · {reviewed:.0f} skipped by local review")
     return lines
 

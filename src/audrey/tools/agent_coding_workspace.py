@@ -236,7 +236,7 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
     if digest:
         saved["release_verified"] = passed(saved) and passed(acceptance)
         if not saved["release_verified"]:
-            saved["release_next_step"] = repair_advice(saved, acceptance)
+            saved["release_next_step"] = repair_advice(saved, acceptance, snapshot=snapshot)
         if acceptance is not None:
             saved["acceptance_status"] = acceptance["status"]
             if not passed(acceptance):

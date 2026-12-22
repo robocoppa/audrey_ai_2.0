@@ -35,6 +35,20 @@ from audrey.pipeline.run_events import (
 _CURSOR_RE = re.compile(r"^(0|[1-9][0-9]*)(?:\.([1-9][0-9]*))?$")
 _MAX_CURSOR_COMPONENT = 2**63 - 1
 
+# Only fixed, content-free text is safe to surface on failed runs.
+_RUN_ERRORS = {
+    "private_model_unavailable": "A local model was unavailable during this Private chat. Please try again.",
+    "private_processing_unavailable": "Audrey could not complete this request in Private mode. Please try again.",
+    "local_model_digest_mismatch": "A local model changed during this chat. Audrey stopped to protect your data.",
+    "no_usable_drafts": "None of the models returned a usable draft. Please try again.",
+    "synthesis_failed": "Audrey could not combine the drafts. Any text shown is an unverified draft.",
+    "stream_truncated": "The model stopped before the answer was complete. Please retry the request.",
+    "project_context_changed": "The Project changed during this chat. Refresh and try again.",
+    "server_restart": "Audrey restarted before the answer was complete. Please try again.",
+    "missing_terminal_event": "The response ended without confirmation that it was complete. Please try again.",
+    "tax_review_budget_exhausted": "Tax review reached its time limit. Saved case entries are retained. Choose Continue review to carry on.",
+}
+
 
 def _to_camel(name: str) -> str:
     head, *tail = name.split("_")
@@ -246,6 +260,7 @@ class AgUiRunEventAdapter:
         self.run_id = run_id
         self.assistant_message_id = assistant_message_id
         self._latest_usage = latest_usage
+        self._failed_stage = ""
 
     def adapt(self, event: RunEvent) -> tuple[AgUiEvent, ...]:
         if event.run_id != self.run_id:
@@ -282,6 +297,8 @@ class AgUiRunEventAdapter:
                 ),
             )
         if isinstance(event, StageFinishedEvent):
+            if event.status == "failed":
+                self._failed_stage = event.stage
             return (
                 AgUiStepFinishedEvent(timestamp=timestamp, step_name=event.stage),
             )
@@ -380,9 +397,14 @@ class AgUiRunEventAdapter:
                         usage=usage,
                     ),
                 )
-            message = "Run was cancelled." if event.status == "cancelled" else "Run failed."
-            if event.error_code == "tax_review_budget_exhausted":
-                message = "Tax review reached its time limit. Saved case entries are retained; choose Continue review to carry on."
+            message = "Run was cancelled." if event.status == "cancelled" else _RUN_ERRORS.get(
+                event.error_code, "Audrey could not finish this response. Please try again.",
+            )
+            if event.status == "failed" and event.error_code == "private_model_unavailable":
+                if self._failed_stage == "synthesizing":
+                    message = "Audrey lost access to a local model while combining the drafts. Any answer shown may be incomplete."
+                elif self._failed_stage == "dispatching":
+                    message = "A local model was unavailable while preparing the drafts. Please try again."
             return (
                 AgUiRunErrorEvent(
                     timestamp=timestamp,

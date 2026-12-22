@@ -1,6 +1,8 @@
 """Exercise the shipped Private chat routes with only Ollama's HTTP replies simulated."""
 
+import asyncio
 import json
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,13 +16,20 @@ from audrey.identity import Principal
 from audrey.model_catalog import configured_models
 from audrey.models.health import HealthTracker
 from audrey.models.ollama import OllamaClient
+from audrey.pipeline.agui import AgUiRunEventAdapter
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.prompts import PRIVATE_EVIDENCE_GUIDANCE
-from audrey.pipeline.run_events import RunEventContext, RunFinishedEvent, ToolCallFinishedEvent
+from audrey.pipeline.run_events import (
+    RunEventContext,
+    RunFinishedEvent,
+    StageFinishedEvent,
+    ToolCallFinishedEvent,
+)
 from audrey.processing_policy import ProcessingPolicyError
 from audrey.routes.inflight import UserInflightRegistry
 from audrey.routes.openai.pipeline import _stream_via_pipeline
 from audrey.routes.openai.schemas import ChatCompletionRequest
+from audrey.scheduling import local_workload
 from audrey.tools.calculator import CalculateRequest
 from audrey.tools.discovery import ToolRegistry, ToolSpec
 from audrey.tools.private_dispatch import private_tool_scope
@@ -45,14 +54,22 @@ async def test_private_invalid_writer_refused_before_transport(private_cfg, writ
 
 @pytest.mark.parametrize(("question", "calculator", "fault", "expected"), [
     ("How many tickets are in 23 boxes of 17 tickets each?", True, None, [ROUTER, CODE, CHAT, CHAT, CHAT]),
+    ("How many tickets are in 23 boxes of 17 tickets each?", True, "router-timeout", [ROUTER, CODE, CHAT, CHAT, CHAT]),
+    ("How many tickets are in 23 boxes of 17 tickets each?", True, "busy", [CODE, CHAT, CHAT, CHAT]),
     ("Compare staging measurements with results from a debug build.", False, None, [CODE, CHAT, CHAT]),
     ("Complete this function:\ndef double(n):\n    pass", False, None, [CHAT, CODE, CODE]),
     ("Review this function:\ndef double(n):\n    return n + n", False, None, [CODE, CHAT, CHAT]),
     ("How many tickets are in 23 boxes of 17 tickets each?", True, "cooldown", [ROUTER, CODE, CODE, CODE]),
     ("Compare these measurements.", False, "changed-pin", [CODE]),
-], ids=["general-with-calculator", "reasoning", "code", "review", "verified-fallback", "changed-pin"])
+    ("Compare these measurements.", False, "synth-timeout", [CODE, CHAT, CHAT, CODE]),
+    ("Compare these measurements.", False, "both-timeout", [CODE, CHAT, CHAT, CODE]),
+    ("Compare these measurements.", False, "synth-pin", [CODE, CHAT]),
+    ("Compare these measurements.", False, "synth-interrupted", [CODE, CHAT, CHAT]),
+    ("Compare these measurements.", False, "empty-drafts", [CODE, CHAT]),
+], ids=["general-with-calculator", "router-timeout", "busy", "reasoning", "code", "review", "verified-fallback", "changed-pin",
+        "synth-timeout", "both-timeout", "synth-pin", "synth-interrupted", "empty-drafts"])
 async def test_private_chat_synthesizes_verified_local_drafts(
-    private_cfg, monkeypatch, question, calculator, fault, expected,
+    private_cfg, monkeypatch, caplog, question, calculator, fault, expected,
 ):
     cfg = private_cfg
     raw = cfg.raw
@@ -79,6 +96,16 @@ async def test_private_chat_synthesizes_verified_local_drafts(
         assert request.url.path == "/api/chat"
         body = json.loads(request.content)
         calls.append(body)
+        if fault == "router-timeout" and body["model"] == ROUTER:
+            raise httpx.ReadTimeout("router unavailable", request=request)
+        if body["stream"] and (fault == "both-timeout" or (fault == "synth-timeout" and body["model"] == CHAT)):
+            raise httpx.ReadTimeout("sensitive provider response", request=request)
+        if body["stream"] and fault == "synth-interrupted":
+            return httpx.Response(200, text='{"message":{"content":"Partial answer"}}\n{"error":"sensitive provider response"}\n')
+        if fault == "empty-drafts":
+            return httpx.Response(200, json={"message": {"content": ""}, "done": True})
+        if fault == "synth-pin" and body["model"] == CHAT:
+            pins[CHAT] = "f" * 64
         if fault == "changed-pin" and body["model"] == CODE:
             # Swap the second draft's tag after the initial roster verification.
             pins[CHAT] = "f" * 64
@@ -139,23 +166,52 @@ async def test_private_chat_synthesizes_verified_local_drafts(
             view.state.health.record_failure(CHAT, "in cooldown")
         handlers = make_private_tool_handlers(view, owner)
         with private_tool_scope(user_id=owner.storage_namespace, handlers=handlers):
-            frames = [frame async for frame in _stream_via_pipeline(
+            stream = _stream_via_pipeline(
                 view, payload, messages, {}, user_id=owner.storage_namespace,
                 conversation_id=context.conversation_id, user_turn_text=question,
                 event_context=context, model_tools=view.state.tools,
-            )]
+            )
+            frames = []
+            async with aclosing(stream):
+                if fault == "busy":
+                    # Private picks its panel before emitting the first frame.
+                    # Hold the GPU through that decision, then let both writers run.
+                    with local_workload("background"):
+                        async with app.state.gate.acquire(CHAT, location="local", user_id="agent"):
+                            with local_workload("interactive"):
+                                async with asyncio.timeout(2):
+                                    frames.append(await anext(stream))
+                            assert not calls
+                frames.extend([frame async for frame in stream])
 
     assert [call["model"] for call in calls] == expected
-    if fault == "changed-pin":
+    failure_codes = {
+        "changed-pin": "local_model_digest_mismatch", "synth-pin": "local_model_digest_mismatch",
+        "both-timeout": "private_model_unavailable", "synth-interrupted": "private_model_unavailable",
+        "empty-drafts": "no_usable_drafts",
+    }
+    if fault in failure_codes:
         assert isinstance(events[-1], RunFinishedEvent) and events[-1].status == "failed"
+        assert events[-1].error_code == failure_codes[fault]
+        assert "sensitive provider response" not in "".join(frames)
         assert "Independent answer" not in "".join(frames)
+        if fault in {"both-timeout", "synth-pin", "synth-interrupted", "changed-pin"}:
+            stage = "dispatching" if fault == "changed-pin" else "synthesizing"
+            assert [e.stage for e in events if isinstance(e, StageFinishedEvent) and e.status == "failed"] == [stage]
+            assert "sensitive provider response" not in caplog.text
+            if fault in {"both-timeout", "synth-interrupted"}:
+                adapter = AgUiRunEventAdapter(thread_id="con_test", run_id="run_test", assistant_message_id="msg_test")
+                error = [item for event in events for item in adapter.adapt(event)][-1]
+                assert "combining the drafts" in error.message
         return
-    drafts = [call for call in calls[:-1] if call["model"] != ROUTER]
+    drafts = [call for call in calls if not call["stream"] and call["model"] != ROUTER]
+    if fault == "synth-timeout":
+        assert calls[-2]["messages"] == calls[-1]["messages"]
     for call in drafts:
         assert not call["stream"]
         assert question in [msg["content"] for msg in call["messages"] if msg["role"] == "user"]
         tools = {tool["function"]["name"] for tool in call.get("tools", [])}
-        if call["model"] == expected[-1]:
+        if call["model"] == drafts[-1]["model"]:
             assert tools == {"calculate", "create_file"}
             assert "answer directly without tools" in str(call["messages"])
         else:

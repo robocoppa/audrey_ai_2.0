@@ -6,14 +6,11 @@ WHY
 `router.model` is the most constrained slot in the config and the least
 forgiving:
 
-  - It runs on the HOT PATH of every non-skipped turn, before the Thinking
-    banner reaches the user.
-  - ⚠️ **It is NOT GPU-gated.** `classify_with_registry` takes no gate
-    argument and calls Ollama directly on both the graph and streaming paths,
-    so `FairLocalGate` — which serialises deep workers IN-PROCESS — never sees
-    it. Under `GPU_CONCURRENCY=1` a large router does not queue behind the
-    worker, it EVICTS it. That is why `qwen3:4b` being tiny is load-bearing
-    rather than incidental, and why "use the new big model" is the wrong move.
+  - It runs on the hot path before model selection on non-skipped turns.
+  - Audrey only calls the router on a free GPU slot. If the GPU is busy,
+    both graph and streaming requests use the available keyword signals.
+    This standalone probe calls Ollama directly, outside Audrey's gate.
+    Run it during a quiet period to avoid competing with live work.
   - Its output must parse. `_parse_router_output` wants a `{...}` block with a
     `task` in {code, reasoning, general, vl} and a numeric `confidence`. A
     small model that chats instead of answering JSON fails EVERY call, and the
@@ -274,9 +271,8 @@ async def amain() -> int:
 
     print("⚠️ Accuracy here is a SMOKE TEST against ten hand-labelled prompts, "
           "not a benchmark.\n   It answers 'can this model do the job at all'.")
-    print("⚠️ The router is NOT GPU-gated — a candidate that passes on quality "
-          "can still\n   evict the deep worker under GPU_CONCURRENCY=1. Size is "
-          "a separate check.")
+    print("This probe calls Ollama directly. Audrey skips the optional router "
+          "when the GPU is busy.")
     return 0 if worst_ok else 1
 
 

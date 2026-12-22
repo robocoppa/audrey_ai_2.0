@@ -1,8 +1,7 @@
 """`router_probe` measures whether a candidate can hold the router slot.
 
-The router is the least forgiving slot in the config: hot path, ungated against
-the GPU, and its output has to parse or `classify` falls through to
-`("general", "fallback:general", 0.25)` — served, silently misrouted.
+The probe calls the router directly. Production skips this optional
+classification when the GPU is busy and falls back to keyword routing.
 
 Two properties are pinned harder than the arithmetic:
 
@@ -450,18 +449,24 @@ class TestEntryPoint:
         assert rp._PARSE_FLOOR >= 0.9
 
 
-class TestGpuGatingIsDocumentedNotAssumed:
-    def test_classify_with_registry_still_takes_no_gate(self):
-        # The probe's central warning rests on this. If a gate parameter is
-        # ever added, the warning becomes wrong and this test says so.
-        import inspect
+async def test_production_skips_the_router_on_a_busy_gpu_but_probe_still_measures_it(monkeypatch):
+    from unittest.mock import AsyncMock
 
-        from audrey.pipeline.classify import classify_with_registry
-        params = inspect.signature(classify_with_registry).parameters
-        assert "gate" not in params, (
-            "classify is now gated — update router_probe's warning about the "
-            "router evicting the deep worker"
+    import audrey.pipeline.classify as classify
+    from audrey.pipeline.fair_gate import FairLocalGate
+
+    router = AsyncMock(return_value=("general", 0.98, "{}"))
+    monkeypatch.setattr(classify, "router_classify", router)
+    gate = FairLocalGate()
+    async with gate.acquire("worker", location="local", user_id="alice"):
+        result = await classify.classify_with_registry(
+            None, user_text="Tell me about Iceland.", messages=[], router_cfg={},
+            gate=gate, user_id="bob",
         )
+        assert result == ("general", "fallback:general", 0.25)
+        router.assert_not_awaited()
+        await rp.probe_model(None, "m:1b", 1, 20.0, None)
+        assert router.await_count == len(rp.CASES)
 
 
 @pytest.mark.parametrize("raw,want", [

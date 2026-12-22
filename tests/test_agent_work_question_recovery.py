@@ -436,7 +436,9 @@ async def test_prose_recovery_preserves_existing_output_and_question_limits(stat
     current = await _step(state, "research", objective=OBJECTIVE)
     if failure == "question-limit":
         current["input_requests"] = [{"question": f"Earlier question {number}?", "answer": "Answered"} for number in range(3)]
-    state.responses.append(_answer(REPORTED_BLOCKER, **({"done_reason": "length"} if failure == "output-limit" else {})))
+        state.responses.append(_answer(REPORTED_BLOCKER))
+    else:
+        state.responses.extend(_answer(REPORTED_BLOCKER, done_reason="length") for _ in range(2))
     with pytest.raises(AgentDispatchStoppedError, match="output limit" if failure == "output-limit" else "three-question"):
         await state.executor(current, "research")
     assert not state.tool_requests
