@@ -172,6 +172,63 @@ async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
     assert not s.responses
 
 
+async def test_failed_module_load_keeps_exact_source_for_repair_on_rerun(file_state, tmp_path, monkeypatch):
+    s = file_state
+    broken = "setting = missing_default\n" + _FILES["test_acceptance.py"]
+    owner = await _create(s, files={
+        "counter.py": "def count(items): return len(items)\n", "test_acceptance.py": broken,
+    })
+    s.responses.extend([
+        _coding_call(action="test", revision=1), _answer("Done."), _answer("No change."),
+    ])
+
+    async def answer(job):
+        if job["revision"] == 1:
+            return _receipt(
+                status="failed", tests_run=0, skipped=0, errors=1, exit_code=1, omitted_issues=0,
+                issues=[{"kind": "error", "test_id": "test_acceptance.py::discovery", "exception": "NameError",
+                         "message": "name 'missing_default' is not defined", "path": "test_acceptance.py", "line": 1}],
+                output="Untrusted console text",
+            )
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        failed = await s.store.agents.get(**owner)
+        assert failed["status"] == "failed" and not failed.get("outputs")
+        assert "1 error before any tests ran" in failed["error"]
+        assert "left the source unchanged" in failed["error"]
+        assert "Check module loading" not in failed["error"]
+        assert "Check module loading" in failed["steps"][1]["work_checkpoints"][-1]["next_step"]
+        assert "repair_source" not in failed["test_result"]
+        for value in (failed["error"], str(failed["steps"][1]["work_checkpoints"])):
+            assert "missing_default" not in value and "Untrusted console" not in value
+        calls = _content_requests(s)
+        direct = next(json.loads(m["content"]) for req in calls for m in req["messages"]
+                      if m["role"] == "tool" and "release_next_step" in m["content"])
+        source = direct["repair_source"]
+        assert source["revision"] == 1 and source["path"] == "test_acceptance.py"
+        assert source["line"] == 1 and source["text"] == broken
+        assert _task_context(calls[-1])["repair_source"] == source
+        await s.store.agents.control(**owner, action="rerun", expected_revision=failed["revision"])
+        s.responses.extend([
+            _coding_call(action="replace", expected_revision=1, path="test_acceptance.py",
+                         old_text="setting = missing_default", new_text="setting = 1"),
+            _answer("Fixed the module."), _answer("Reviewed."), _coding_status(),
+        ])
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    requests = _content_requests(s)
+    assert _task_context(requests[len(calls)])["repair_source"] == source
+    assert "repair_source" not in _task_context(requests[-2])
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+    assert [(job["revision"], job["preset"]) for job in jobs] == [
+        (1, "python-unittest"), (2, "python-unittest"), (2, "python-acceptance"),
+    ]
+    assert jobs[-1]["files"]["test_acceptance.py"] == "setting = 1\n" + _FILES["test_acceptance.py"]
+
+
 @pytest.mark.parametrize("private", [False, True])
 async def test_failed_test_overrides_success_claim_then_retests_and_publishes_exact_bytes(
     file_state, tmp_path, monkeypatch, private,

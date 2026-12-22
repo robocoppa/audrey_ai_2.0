@@ -96,12 +96,38 @@ def failure_locations(snapshot: dict, receipt: dict) -> list[dict]:
     return locations
 
 
+def release_repair_source(snapshot: dict, suite: dict, acceptance: dict | None) -> dict | None:
+    """Quote the primary failure site from the exact tested tree, only for the local repair turn."""
+    if not suite.get("current") or suite["revision"] != snapshot["revision"]:
+        return None
+    receipt = suite
+    if passed(suite):
+        if not acceptance or acceptance.get("current") is False:
+            return None
+        receipt = {**acceptance, "current": True}
+    locations = failure_locations(snapshot, receipt)
+    if not locations:
+        return None
+    path, line = locations[0]["path"], locations[0]["line"]
+    text = snapshot["files"][path]
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", text))]
+    offset = starts[line - 1]
+    # Keep the failure in the excerpt even with a very long preceding line.
+    start = max(starts[max(0, line - 5)], offset - 320)
+    end = min(starts[line + 6] if line + 6 < len(starts) else len(text), offset + 880)
+    return {
+        "revision": snapshot["revision"], "preset": receipt["preset"], "path": path, "line": line,
+        "line_offset": offset, "start": start, "end": end, "eof": end == len(text), "text": text[start:end],
+    }
+
+
 def test_result_context(snapshot: dict, receipt: dict) -> dict:
     """Fit a transport copy without losing the stored diagnostics or cutting JSON."""
     result = dict(receipt)
     if not receipt["current"] or receipt["revision"] != snapshot["revision"]:
         # A concurrent edit can invalidate both the failure and its offsets.
-        return {key: value for key, value in result.items() if key not in ("issues", "output", "omitted_issues")}
+        return {key: value for key, value in result.items()
+                if key not in ("issues", "output", "omitted_issues", "repair_source")}
     if locations := failure_locations(snapshot, receipt):
         result["failure_locations"] = locations
     if "issues" in receipt:
@@ -119,6 +145,8 @@ def test_result_context(snapshot: dict, receipt: dict) -> dict:
         if result["output"]:
             result["truncated"] = True
             result["output"] = result["output"][512:]
+        elif "repair_source" in result and len(result.get("issues", ())) <= 1:
+            del result["repair_source"]
         elif result.get("issues"):
             result["issues"].pop()
             result["omitted_issues"] += 1
@@ -246,7 +274,7 @@ def _short_result(message: dict) -> dict:
     if message.get("name") == "coding_workspace":
         if isinstance(result, dict) and result.get("preset") == "python-unittest":
             content = json.dumps({k: v for k, v in result.items()
-                                  if k not in {"issues", "output", "failure_locations", "omitted_issues"}})
+                                  if k not in {"issues", "output", "failure_locations", "omitted_issues", "repair_source"}})
             return {**message, "content": content}
         # Retain list and edit receipts. A shortened read still identifies
         # precisely which path and revision were inspected.

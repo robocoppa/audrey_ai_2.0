@@ -80,18 +80,43 @@ def publishable_digest(record: dict, revision: int) -> str | None:
     return verified_digest(record, revision)
 
 
-def repair_advice(suite: dict, acceptance: dict | None, *, snapshot: dict) -> str:
-    """Trusted checkpoint text, with no guest messages or generated instructions."""
+def release_problem(suite: dict, acceptance: dict | None) -> str:
+    """Describe the check that blocked publication without copying guest output."""
     is_suite = not passed(suite)
     result = suite if is_suite else acceptance
     label = "Python suite" if is_suite else "Separate acceptance run"
     if not result:
-        return "The separate acceptance run has no result. Run the release checks on the current revision."
+        return "The separate acceptance run has no result."
+    if result["status"] == "failed" and (result["failures"] or result["errors"]):
+        counts = " and ".join(
+            f"{count} {word}{'s' if count != 1 else ''}"
+            for word, count in (("failure", result["failures"]), ("error", result["errors"])) if count
+        )
+        timing = " before any tests ran" if not result["tests_run"] else ""
+        return f"{label} reported {counts}{timing}."
+    if result["skipped"]:
+        return f"{label} skipped {result['skipped']} {'check' if result['skipped'] == 1 else 'checks'}."
+    if result["status"] == "no_tests":
+        return f"{label} found no tests."
+    return f"{label} ended with status {result['status']}."
+
+
+def repair_advice(suite: dict, acceptance: dict | None, *, snapshot: dict) -> str:
+    """Trusted checkpoint text, with no guest messages or generated instructions."""
+    problem = release_problem(suite, acceptance)
+    result = suite if not passed(suite) else acceptance
+    if not result:
+        return f"{problem} Run the release checks on the current revision."
+    if result["status"] == "failed":
+        focus = ("Check module loading, imports and setup before changing test cases."
+                 if not result["tests_run"] else "Trace the first error or failed assertion to its cause.")
+        return (f"{problem} {focus} Inspect the reported line and its dependencies in this revision. "
+                "Save a targeted fix, preserve the required assertions and retest the changed revision.")
     # The runner returns no_tests both for zero discoveries and for an
     # entirely skipped run. Only the first case needs test discovery guidance.
     if result["skipped"]:
-        return (f"{label} skipped {result['skipped']} {'check' if result['skipped'] == 1 else 'checks'}. "
-                "Resolve skip and expected-failure conditions without removing assertions. Retest the changed revision.")
+        return (f"{problem} Resolve skip and expected-failure conditions without removing assertions. "
+                "Retest the changed revision.")
     if result["status"] == "no_tests":
         if snapshot["revision"] != result["revision"]:
             return "The workspace changed after test discovery. Check the current revision before editing."
@@ -102,14 +127,10 @@ def repair_advice(suite: dict, acceptance: dict | None, *, snapshot: dict) -> st
             action = "Fill in the empty test_acceptance.py at the workspace root."
         else:
             action = "Read the existing root test_acceptance.py and fix test discovery."
-        return (f"{label} found no tests. {action} "
+        return (f"{problem} {action} "
                 "Define a module-level unittest.TestCase subclass with test_* methods that assert the requested behavior "
                 "from a clean start. Save the edit and retest the changed revision.")
-    if result["status"] == "failed":
-        return (f"{label} recorded {result['failures']} failures and {result['errors']} errors. "
-                "Read the failure locations and the relevant source. Fix the first shared cause, preserve "
-                "the required assertions and retest the changed revision.")
-    return f"{label} ended with status {result['status']}. Check the runner diagnostics and correct the cause."
+    return f"{problem} Check the runner diagnostics and correct the cause."
 
 
 def verification_report(record: dict, revision: int, report: str) -> str:
@@ -120,8 +141,9 @@ def verification_report(record: dict, revision: int, report: str) -> str:
               f"{record['test_result']['tests_run']} tests passed in the full suite · "
               f"{acceptance['tests_run']} passed in a separate acceptance run · No skips")
     if failed := check.get("failure"):
+        errors = failed["errors"]
         counts += (f"\n\nChecks failed at revision {failed['revision']} "
-                   f"({failed['failures']} failed, {failed['errors']} errors) before passing at revision {revision}.")
+                   f"({failed['failures']} failed, {errors} error{'s' if errors != 1 else ''}) before passing at revision {revision}.")
     output = acceptance["output"].strip()
     if output:
         # Never let a guest close the Markdown code fence or supply a link.

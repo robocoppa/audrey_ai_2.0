@@ -12,7 +12,11 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
-from audrey.agent_coding_context import AGENT_TOOL_RESULT_CHARS, test_result_context
+from audrey.agent_coding_context import (
+    AGENT_TOOL_RESULT_CHARS,
+    release_repair_source,
+    test_result_context,
+)
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_python_release import archive_snapshot, passed, repair_advice
 from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
@@ -237,6 +241,8 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
         saved["release_verified"] = passed(saved) and passed(acceptance)
         if not saved["release_verified"]:
             saved["release_next_step"] = repair_advice(saved, acceptance, snapshot=snapshot)
+            if source := release_repair_source(snapshot, saved, acceptance):
+                saved["repair_source"] = source
         if acceptance is not None:
             saved["acceptance_status"] = acceptance["status"]
             if not passed(acceptance):

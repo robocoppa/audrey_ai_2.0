@@ -370,7 +370,13 @@ Each milestone ends with an observable result.
   - [x] Exercise Private chat recovery, a Work retry after releasing the
     GPU and Python test discovery repair with simulated replies. Track
     later delays behind agents and break down output limits by stage.
-  - [ ] Retry both failed agents with a Private chat on Tower. Check that
+  - [x] Retry both failed agents with a Private chat on Tower. Chat and
+    the ordinary agent finished. The coding agent advanced from no tests
+    at revision 5 to a `NameError` at `test_acceptance.py:1` at revision 7.
+  - [x] Give the repair pass the failing source lines from the tested
+    revision. Exercise a stalled repair, restart and verified delivery
+    with simulated worker and model replies.
+  - [ ] Confirm the coding agent repairs the error on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
