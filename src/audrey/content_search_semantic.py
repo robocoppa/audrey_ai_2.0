@@ -102,7 +102,7 @@ class SemanticSearchRanker:
     async def embed_passages(
         self, owner_id: str, passages: Sequence[str], *, authorize: Callable[[], bool],
     ) -> list[list[float]]:
-        """Embed one document-only batch under background GPU admission."""
+        """Embed one document-only batch under background admission for its device."""
         if not passages:
             return []
         _validate_passages(passages)

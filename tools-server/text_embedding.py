@@ -9,19 +9,32 @@ import httpx
 from qdrant_client.http import models as qm
 
 try:
-    from embedding_profile import EmbeddingProfile, load_settings, profile_from_mapping
+    from embedding_profile import (
+        CPU_EMBEDDING_URL,
+        EmbeddingProfile,
+        load_settings,
+        profile_from_mapping,
+    )
 except ModuleNotFoundError as error:
     if error.name != "embedding_profile":
         raise
     # Laptop tests import the same source that the image copies to /app.
-    from audrey.embedding_profile import EmbeddingProfile, load_settings, profile_from_mapping
+    from audrey.embedding_profile import (
+        CPU_EMBEDDING_URL,
+        EmbeddingProfile,
+        load_settings,
+        profile_from_mapping,
+    )
 
 
 class TextEmbeddingError(RuntimeError):
     """The configured vector space cannot be used safely."""
 
 
-async def verify_digest(http: httpx.AsyncClient, profile: EmbeddingProfile) -> None:
+async def verify_digest(http: httpx.AsyncClient, profile: EmbeddingProfile | None) -> None:
+    """Check the pinned model on this endpoint without loading it for inference."""
+    if profile is None:
+        raise TextEmbeddingError("Embedding model identity is not configured")
     response = await http.get("/api/tags")
     response.raise_for_status()
     body = response.json()
@@ -77,5 +90,5 @@ def validate_collection(info, profile: EmbeddingProfile) -> None:
         )
 
 
-__all__ = ["EmbeddingProfile", "TextEmbeddingError", "embed_text", "load_settings",
-           "profile_from_mapping", "validate_collection"]
+__all__ = ["CPU_EMBEDDING_URL", "EmbeddingProfile", "TextEmbeddingError", "embed_text", "load_settings",
+           "profile_from_mapping", "validate_collection", "verify_digest"]

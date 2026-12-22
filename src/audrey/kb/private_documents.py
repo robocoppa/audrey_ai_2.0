@@ -17,7 +17,6 @@ from typing import Any
 import magic
 
 from audrey.kb.chunk import chunk_text
-from audrey.kb.embed import text_embedder
 from audrey.kb.extract import SUFFIX_MIMES
 from audrey.kb.qdrant import build_text_point, normalize_source
 from audrey.kb.user_store import sanitize_user
@@ -179,7 +178,9 @@ async def prepare_private_document(
     policy = current_processing_policy()
     if policy is None:
         raise ProcessingPolicyError("private_processing_unavailable")
-    embedder = text_embedder(app.state.ollama, app.state.cfg.raw)
+    embedder = app.state.text_embedder
+    if embedder is None:
+        raise ProcessingPolicyError("private_processing_unavailable")
     policy.assert_model_allowed(embedder.model)
     if policy.local_models[embedder.model] != embedder.profile.digest:
         raise ProcessingPolicyError("local_model_digest_mismatch")

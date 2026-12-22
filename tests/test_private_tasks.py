@@ -484,6 +484,7 @@ async def test_budget_exhaustion_preserves_last_checkpoint_and_rejects_more_work
 
 async def test_schema23_upgrade_preserves_case_and_creates_empty_task_repository(state):
     path = state.store.path
+    current_version = state.store.schema_version
     case = state.case
     state.store.close()
     with sqlite3.connect(path) as db:
@@ -491,7 +492,8 @@ async def test_schema23_upgrade_preserves_case_and_creates_empty_task_repository
         db.execute("DELETE FROM app_schema_migrations WHERE version=24")
     upgraded = ApplicationStore(path)
     try:
-        assert upgraded.schema_version == 43
+        assert upgraded.schema_version == current_version
+        assert upgraded._conn.execute("SELECT 1 FROM app_schema_migrations WHERE version=24").fetchone()
         assert await upgraded.tax_cases.get(
             user_id=state.owner.user_id, conversation_id=state.conversation.conversation_id,
         ) == case
@@ -591,7 +593,7 @@ async def test_online_backup_restores_exact_task_and_checkpoint_without_source_c
     assert restored_path.stat().st_mode & 0o777 == 0o600
     restored = ApplicationStore(restored_path)
     try:
-        assert restored.schema_version == 43
+        assert restored.schema_version == state.store.schema_version
         assert await restored.private_tasks.get(
             user_id=state.owner.user_id, task_id=saved["id"],
         ) == saved

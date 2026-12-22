@@ -311,14 +311,13 @@ PLANNER_SYSTEM = (
 # the worker that wrote a full draft held 6,719. The evidence was there; the
 # disposition was the problem, and there was nowhere to address it.
 #
-# Overridable via `agentic.prompts.deep_worker`.
-DEEP_WORKER_SYSTEM = (
+# Both defaults are overridable via `agentic.prompts.deep_worker`.
+_DEEP_WORKER_ROLE = (
     "You are one of several workers answering the same request in parallel. "
     "Your output is a DRAFT — a later pass merges the drafts into the user's "
     "final answer. Write the draft as a direct answer to the request.\n"
-    "- Ground checkable claims with the tools available, then write. Thin "
-    "search results do not mean you know nothing: state what you know reliably "
-    "as plain fact, and let retrieval sharpen the dates, names, and specifics.\n"
+)
+_DEEP_WORKER_SAFEGUARDS = (
     "- Do NOT withhold the whole answer because one part is unverified. Write "
     "what your evidence and knowledge support, and mark a specific gap in one "
     "line where it falls. Declining to answer contributes nothing to the merge; "
@@ -337,6 +336,25 @@ DEEP_WORKER_SYSTEM = (
     # run firing 2–3 `web_fetch` calls that failed as unknown_tool, where the
     # prior prompt-less run made zero. A reassurance about a nonexistent tool
     # manufactures the very dead calls it reassures about.
+)
+
+DEEP_WORKER_SYSTEM = (
+    _DEEP_WORKER_ROLE
+    + "- Ground checkable claims with the tools available, then write. Thin "
+    "search results do not mean you know nothing: state what you know reliably "
+    "as plain fact, and let retrieval sharpen the dates, names, and specifics.\n"
+    + _DEEP_WORKER_SAFEGUARDS
+)
+
+PRIVATE_DEEP_WORKER_SYSTEM = (
+    _DEEP_WORKER_ROLE
+    + "- When the supplied information suffices, answer directly without tools. "
+    "Base the analysis on what the user supplied and flag any material conflicts.\n"
+    "- Search saved sources only when the user asks for them or a necessary "
+    "detail is missing and likely to be there. Search again only if a different "
+    "query or source could fill a specific gap. Use available tools for "
+    "calculations, verification and file operations when needed.\n"
+    + _DEEP_WORKER_SAFEGUARDS
 )
 
 SYNTH_SYSTEM = (
@@ -1017,6 +1035,7 @@ __all__ = [
     "CLASSIFIER_SYSTEM",
     "PLANNER_SYSTEM",
     "DEEP_WORKER_SYSTEM",
+    "PRIVATE_DEEP_WORKER_SYSTEM",
     "SYNTH_SYSTEM",
     "RESEARCHER_SYSTEM",
     "VERIFIER_SYSTEM",

@@ -264,6 +264,8 @@ def runtime_task_pins(runtime: Any) -> dict:
         "tools": sorted(policy.allowed_tools),
         "servers": sorted(policy.tool_servers),
     }
+    if policy.cpu_embedding_model is not None:
+        payload["cpu_embedding_model"] = policy.cpu_embedding_model
     return {
         "model_digests": dict(policy.local_models),
         "policy_digest": hashlib.sha256(

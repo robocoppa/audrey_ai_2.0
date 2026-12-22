@@ -37,15 +37,17 @@ class _Waiter:
 
 
 class FairLocalGate:
-    """Per-user fair gate around local GPU slots with background aging."""
+    """Per-user fair gate around local compute slots with background aging."""
 
     def __init__(
         self, *, concurrency: int = 1, background_aging_seconds: float = 30.0,
+        stage: Literal["gpu", "cpu_embeddings"] = "gpu",
     ) -> None:
         if concurrency < 1:
             concurrency = 1
         if not math.isfinite(background_aging_seconds) or background_aging_seconds < 0:
             raise ValueError("background_aging_seconds must be finite and nonnegative")
+        self._stage = stage
         self._concurrency = concurrency
         self._available = concurrency
         self._background_aging_seconds = background_aging_seconds
@@ -113,8 +115,9 @@ class FairLocalGate:
                 raise
 
         waited = time.perf_counter() - t0
-        gpu_gate_wait_seconds.observe(waited)
-        local_admission_wait_seconds.labels(stage="gpu", workload=workload).observe(waited)
+        if self._stage == "gpu":
+            gpu_gate_wait_seconds.observe(waited)
+        local_admission_wait_seconds.labels(stage=self._stage, workload=workload).observe(waited)
         try:
             yield
         finally:

@@ -16,6 +16,10 @@ from pathlib import Path
 
 import yaml
 
+# Fixed Compose service on the isolated embedding network. Request parameters
+# and model names never select a destination.
+CPU_EMBEDDING_URL = "http://audrey-embeddings:11434"
+
 QWEN_QUERY_PREFIX = (
     "Instruct: Given a web search query, retrieve relevant passages that answer the query\n"
     "Query: "

@@ -26,7 +26,7 @@ from audrey.references.releases import ReleaseError, ReleaseStore, validate_extr
 
 
 async def _run(args, cfg, registry, releases):
-    ollama = OllamaClient(cfg.env.ollama_host)
+    ollama = OllamaClient(cfg.env.embedding_host, trust_env=not cfg.env.cpu_embeddings)
     qdrant = QdrantKB(cfg.env.qdrant_host, cfg.env.qdrant_port, embedding_profile=profile_from_mapping(cfg.raw["text_embedding"]))
     embedder = reference_embedder(ollama, cfg.raw)
     task = asyncio.current_task()

@@ -149,16 +149,23 @@ def test_report_refuses_symlink_target(tmp_path):
     assert target.read_text() == "retained"
 
 
-async def test_index_job_uses_the_same_reference_factory_as_runtime(monkeypatch):
+@pytest.mark.parametrize("cpu", [True, False])
+async def test_index_job_uses_the_same_reference_factory_as_runtime(monkeypatch, cpu):
     import yaml
+
+    from audrey.config import EnvOverrides
+    from audrey.embedding_profile import CPU_EMBEDDING_URL
+
     config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
-    cfg = SimpleNamespace(raw=config,
-                          env=SimpleNamespace(ollama_host="http://local", qdrant_host="local", qdrant_port=6333))
+    cfg = SimpleNamespace(raw=config, env=EnvOverrides(
+        _env_file=None, OLLAMA_HOST="http://local", AUDREY_CPU_EMBEDDINGS=cpu,
+    ))
     ollama = SimpleNamespace(aclose=AsyncMock())
     qdrant = SimpleNamespace(close=Mock())
     embedder = object()
     factory = Mock(return_value=embedder)
-    monkeypatch.setattr(module, "OllamaClient", lambda _: ollama)
+    client = Mock(return_value=ollama)
+    monkeypatch.setattr(module, "OllamaClient", client)
     monkeypatch.setattr(module, "QdrantKB", lambda *_, **kw: qdrant)
     monkeypatch.setattr(module, "reference_embedder", factory)
     build = AsyncMock(return_value={"status": "published"})
@@ -166,6 +173,7 @@ async def test_index_job_uses_the_same_reference_factory_as_runtime(monkeypatch)
     args = SimpleNamespace(library="irs-federal", catalog="current", max_documents=None,
                            product_number=[], release_id=None, rebuild=False, allow_extraction_gap=())
     assert await module._run(args, cfg, object(), object()) == {"status": "published"}
+    client.assert_called_once_with(CPU_EMBEDDING_URL if cpu else "http://local", trust_env=not cpu)
     factory.assert_called_once_with(ollama, config)
     assert build.await_args.args[3] is embedder
     ollama.aclose.assert_awaited_once()

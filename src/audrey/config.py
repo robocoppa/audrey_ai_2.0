@@ -20,6 +20,8 @@ import yaml
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from audrey.embedding_profile import CPU_EMBEDDING_URL
+
 
 class EnvOverrides(BaseSettings):
     """Env-driven settings. These override `config.yaml` where they overlap."""
@@ -30,6 +32,11 @@ class EnvOverrides(BaseSettings):
 
     # Ollama
     ollama_host: str = Field(default="http://ollama:11434", alias="OLLAMA_HOST")
+    cpu_embeddings: bool = Field(default=False, alias="AUDREY_CPU_EMBEDDINGS")
+
+    @property
+    def embedding_host(self) -> str:
+        return CPU_EMBEDDING_URL if self.cpu_embeddings else self.ollama_host
 
     # Qdrant
     qdrant_host: str = Field(default="qdrant", alias="QDRANT_HOST")

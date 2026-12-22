@@ -36,7 +36,13 @@ import aiosqlite
 import httpx
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http import models as qm
-from text_embedding import EmbeddingProfile, TextEmbeddingError, embed_text, validate_collection
+from text_embedding import (
+    EmbeddingProfile,
+    TextEmbeddingError,
+    embed_text,
+    validate_collection,
+    verify_digest,
+)
 
 log = logging.getLogger(__name__)
 
@@ -162,7 +168,7 @@ class MemoryStore:
         embedding_profile: EmbeddingProfile | None = None,
     ) -> None:
         self._qdrant = AsyncQdrantClient(url=qdrant_url)
-        self._http = httpx.AsyncClient(base_url=ollama_url, timeout=embed_timeout_s)
+        self._http = httpx.AsyncClient(base_url=ollama_url, timeout=embed_timeout_s, trust_env=False)
         self._collection = collection
         self._embedding_profile = embedding_profile
         self._embed_model = embedding_profile.model if embedding_profile else embed_model
@@ -198,6 +204,9 @@ class MemoryStore:
         await self._ensure_collection()
         await self._migrate_sqlite_if_present()
 
+    async def verify_embedder(self) -> None:
+        await verify_digest(self._http, self._embedding_profile)
+
     async def warm_embedder(self) -> bool:
         """Pay the embedder's cold load at startup instead of on a request.
 
@@ -217,8 +226,8 @@ class MemoryStore:
             # the deadline that exists to avoid paying for one.
             await self._embed("warm", timeout_s=_WARM_TIMEOUT_S)
         except Exception as e:  # noqa: BLE001 — best-effort warm-up
-            log.warning("memory: embedder warm-up failed in %.2fs: %s",
-                        _time.monotonic() - started, e)
+            log.warning("memory: embedder warm-up failed in %.2fs (%s)",
+                        _time.monotonic() - started, type(e).__name__)
             return False
         log.info("memory: embedder warm in %.2fs (keep_alive=%s)",
                  _time.monotonic() - started, self._embed_keep_alive or "ollama default")

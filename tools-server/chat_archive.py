@@ -50,7 +50,13 @@ import aiosqlite
 import httpx
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http import models as qm
-from text_embedding import EmbeddingProfile, TextEmbeddingError, embed_text, validate_collection
+from text_embedding import (
+    EmbeddingProfile,
+    TextEmbeddingError,
+    embed_text,
+    validate_collection,
+    verify_digest,
+)
 
 log = logging.getLogger(__name__)
 
@@ -515,7 +521,7 @@ class ChatArchiveStore:
             raise ValueError("CHAT_ARCHIVE_MAX_BYTES is not implemented; it must be 0")
         self._sqlite_path = sqlite_path
         self._qdrant = AsyncQdrantClient(url=qdrant_url)
-        self._http = httpx.AsyncClient(base_url=ollama_url, timeout=embed_timeout_s)
+        self._http = httpx.AsyncClient(base_url=ollama_url, timeout=embed_timeout_s, trust_env=False)
         self._collection = collection
         self._embedding_profile = embedding_profile
         self._embed_model = embedding_profile.model if embedding_profile else embed_model
@@ -592,6 +598,9 @@ class ChatArchiveStore:
             "chat_archive: index ready collection=%s dim=%d retention_days=%d",
             self._collection, self._embed_dim, self._retention_days,
         )
+
+    async def verify_embedder(self) -> None:
+        await verify_digest(self._http, self._embedding_profile)
 
     async def warm_embedder(self) -> bool:
         """Verify and warm this archive's own model without failing other tools."""

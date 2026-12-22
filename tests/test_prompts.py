@@ -33,6 +33,7 @@ from audrey.pipeline.prompts import (
     FACTCHECK_SYSTEM,
     MEMORY_STORE_HINT,
     PLANNER_SYSTEM,
+    PRIVATE_DEEP_WORKER_SYSTEM,
     REACT_FINAL_ANSWER_USER,
     RESEARCH_STRUCTURE_SYSTEM,
     RESEARCHER_SYSTEM,
@@ -300,22 +301,32 @@ def test_research_role_override_keys_resolve():
     assert prompt_from_config(_cfg_with({}), "researcher", RESEARCHER_SYSTEM) == RESEARCHER_SYSTEM
 
 
-def test_deep_worker_override_key_resolves():
+@pytest.mark.parametrize("default", [DEEP_WORKER_SYSTEM, PRIVATE_DEEP_WORKER_SYSTEM])
+def test_deep_worker_override_key_resolves(default):
     # The deep-panel worker role must be overridable like every other role.
     # An unregistered key silently falls back to the default with a warning,
     # which would make `agentic.prompts.deep_worker` look wired but do nothing.
     cfg = _cfg_with({"deep_worker": "DW_OVERRIDE"})
-    assert prompt_from_config(cfg, "deep_worker", DEEP_WORKER_SYSTEM) == "DW_OVERRIDE"
-    assert prompt_from_config(_cfg_with({}), "deep_worker", DEEP_WORKER_SYSTEM) == DEEP_WORKER_SYSTEM
+    assert prompt_from_config(cfg, "deep_worker", default) == "DW_OVERRIDE"
+    assert prompt_from_config(_cfg_with({}), "deep_worker", default) == default
 
 
-def test_deep_worker_system_forbids_fabrication_and_process_narration():
+def test_private_worker_limits_saved_source_searches_to_relevant_gaps():
+    assert "answer directly without tools" in PRIVATE_DEEP_WORKER_SYSTEM
+    assert "Search saved sources only when the user asks" in PRIVATE_DEEP_WORKER_SYSTEM
+    assert "Search again only if" in PRIVATE_DEEP_WORKER_SYSTEM
+    assert "Ground checkable claims with the tools available" not in PRIVATE_DEEP_WORKER_SYSTEM
+    assert "Ground checkable claims with the tools available" in DEEP_WORKER_SYSTEM
+
+
+@pytest.mark.parametrize("prompt", [DEEP_WORKER_SYSTEM, PRIVATE_DEEP_WORKER_SYSTEM])
+def test_deep_worker_system_forbids_fabrication_and_process_narration(prompt):
     # Two clauses this prompt cannot lose. It exists to make workers write MORE,
     # so the anti-fabrication rule is the counterweight that keeps "write more"
     # from becoming "invent more"; the process-narration ban targets the exact
     # output the refusing workers produced instead of a draft.
-    assert "Do NOT invent facts, sources, dates, or URLs" in DEEP_WORKER_SYSTEM
-    assert "Do NOT write about your own search process" in DEEP_WORKER_SYSTEM
+    assert "Do NOT invent facts, sources, dates, or URLs" in prompt
+    assert "Do NOT write about your own search process" in prompt
 
 
 def test_tool_prompts_do_not_inject_a_page_opener():
@@ -327,7 +338,7 @@ def test_tool_prompts_do_not_inject_a_page_opener():
     # toward web_fetch is a deliberate, separately-measured prompt change — not an
     # accident that slips in here. Ship the tool, let discovery surface it, measure
     # organic use first.
-    for prompt in (DEEP_WORKER_SYSTEM, RESEARCHER_SYSTEM):
+    for prompt in (DEEP_WORKER_SYSTEM, PRIVATE_DEEP_WORKER_SYSTEM, RESEARCHER_SYSTEM):
         assert "web_fetch" not in prompt
         assert "read_url" not in prompt
 

@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from audrey.conversation_titles import ConversationTitleGenerator
+from audrey.embedding_profile import CPU_EMBEDDING_URL
 from audrey.kb.embed import text_embedder
 from audrey.models.ollama import OllamaClient
 from audrey.models.registry import ModelRegistry
@@ -53,6 +54,7 @@ async def prepare_processing_policy(
     expected_digests: Mapping[str, str] | None = None,
     allowed_tools: frozenset[str] = frozenset(),
     tool_servers: frozenset[str] = frozenset(),
+    cpu_embedding_model: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ProcessingPolicy:
     """Verify a server-selected roster and snapshot its installed model digests.
@@ -72,6 +74,7 @@ async def prepare_processing_policy(
         ollama_base_url=ollama_base_url,
         allowed_tools=allowed_tools,
         tool_servers=tool_servers,
+        cpu_embedding_model=cpu_embedding_model,
     )
     if len(seed.local_models) != len(model_names):
         raise ProcessingPolicyError("invalid_processing_policy")
@@ -112,6 +115,7 @@ async def prepare_processing_policy(
             policy = ProcessingPolicy(
                 local_models=digests, ollama_base_url=seed.ollama_base_url,
                 allowed_tools=seed.allowed_tools, tool_servers=seed.tool_servers,
+                cpu_embedding_model=seed.cpu_embedding_model,
             )
             if any(policy.local_models[name] != digest for name, digest in pins.items()):
                 raise ProcessingPolicyError("local_model_digest_mismatch")
@@ -212,6 +216,7 @@ async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) 
     policy = await prepare_processing_policy(
         ollama_base_url=cfg.env.ollama_host,
         model_names=sorted(names), expected_digests={profile["model"]: profile["digest"]},
+        cpu_embedding_model=profile["model"] if cfg.env.cpu_embeddings else None,
         allowed_tools=available, tool_servers=(frozenset(spec.server_url for spec in specs)
                                               | {cfg.env.ollama_host}),
     )
@@ -328,13 +333,23 @@ class PrivateProcessingRuntime:
                             max_tokens=int(title_cfg.get("max_tokens", 32)),
                             no_thinking=bool(title_cfg.get("no_thinking", True)),
                         )
-                embedder = text_embedder(ollama, cfg.raw) if "text_embedding" in cfg.raw else None
+                # Both servers read the same installed weights. Before any private
+                # text leaves for embedding, the destination itself must also
+                # satisfy the scoped tag, digest and local-weight checks.
+                embedding_client = ollama
+                if self.policy.cpu_embedding_model is not None:
+                    embedding_client = OllamaClient(
+                        CPU_EMBEDDING_URL, default_timeout_s=timeout,
+                        trust_env=False, transport=self.ollama_transport,
+                    )
+                    stack.push_async_callback(embedding_client.aclose)
+                embedder = text_embedder(embedding_client, cfg.raw) if "text_embedding" in cfg.raw else None
                 reference_search = None
                 original_search = getattr(app.state, "reference_search", None)
                 if original_search is not None and embedder is not None:
                     reference_search = ReferenceSearchService(
                         original_search.registry, original_search.releases, original_search.qdrant,
-                        reference_embedder(ollama, cfg.raw),
+                        reference_embedder(embedding_client, cfg.raw),
                         config={"min_dense_score": original_search.min_dense_score,
                                 "min_term_overlap": original_search.min_term_overlap},
                     )

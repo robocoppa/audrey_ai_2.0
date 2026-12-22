@@ -252,21 +252,22 @@ async def test_release_between_admission_and_wait_cannot_strand_a_generation():
     assert gate._available == 1
 
 
-async def test_gpu_wait_observes_workload_and_preserves_legacy_histogram():
+@pytest.mark.parametrize("stage", ["gpu", "cpu_embeddings"])
+async def test_local_wait_observes_workload_and_preserves_gpu_histogram(stage):
     def observations(histogram):
         return next(
             sample.value for metric in histogram.collect() for sample in metric.samples
             if sample.name.endswith("_count")
         )
 
-    labeled = local_admission_wait_seconds.labels(stage="gpu", workload="background")
+    labeled = local_admission_wait_seconds.labels(stage=stage, workload="background")
     legacy_before = observations(gpu_gate_wait_seconds)
     workload_before = observations(labeled)
-    gate = FairLocalGate()
+    gate = FairLocalGate(stage=stage)
     with local_workload("background"):
         async with gate.acquire("local", location="local", user_id="alice"):
             pass
         async with gate.acquire("cloud", location="cloud", user_id="alice"):
             pass
-    assert observations(gpu_gate_wait_seconds) == legacy_before + 1
+    assert observations(gpu_gate_wait_seconds) == legacy_before + (stage == "gpu")
     assert observations(labeled) == workload_before + 1

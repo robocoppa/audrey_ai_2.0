@@ -20,7 +20,9 @@ conclusion. It is a small practical study, not a general leaderboard.
   unsupported conclusions in its synthesis that the automated checks missed.
 
 - **Mistral 5 Nano** combines the drafts for Local text answers, including
-  Private panels. It scored 35/36 on six synthesis replies. Muse Glimmer
+  Private panels. It scored 35/36 on six synthesis replies. In one 681.7s
+  Private turn, five Mistral requests took 623.5s with repeated GPU loads
+  between embedding requests. Muse Glimmer
   1.5 drafts general answers and code reviews. Qwen 3.8 drafts code and
   handles Fast coding. Qwen 4 handles Fast general chat, Agents and Watches.
 
@@ -57,7 +59,10 @@ conclusion. It is a small practical study, not a general leaderboard.
 
 ## Test setup and terms
 
-Local tests used a host with **two RTX 3090 Ti GPUs, 24 GB each**. Runtime memory
+Local tests used a host with **two RTX 3090 Ti GPUs, 24 GB each**. Tower has
+a 32-core Threadripper 7970X, 62 GiB of visible RAM and no swap. On December 21
+Ollama allowed three resident models and one parallel request per model.
+The resident model count is a ceiling. Runtime memory
 needs exceeding the combined 48 GB require slower main memory or cause failure.
 Even models that fit can compete with other loaded models. Hosted-model timings
 also include network and provider conditions. Earlier September–October decision
@@ -133,8 +138,12 @@ scored 20 matched attempts across 11 prompts, excluding four sets with
 incomplete replies. Times cover completed single requests after warm-up.
 Ollama reported four Mistral loads of 74–115s. Mistral invented experience
 in one email and kept jargon in one rewrite for a child. Qwen 4 was fastest
-at the median. These were individual models. Agent and panel performance
-remain untested here.
+at the median.
+
+**Private chat on Tower, December 21.** In one 681.7s turn with five tool
+calls, Mistral took 623.5s across five requests (124.7s average, 91.5%).
+All five exceeded its benchmark p95. Each showed a 42-layer GPU load.
+Muse took 38.2s once. Embedding requests overlapped some chat calls.
 
 The original 209/224 includes two missed acknowledgments of missing evidence.
 Offline rescoring raised Mistral to 54 and Muse to 50. Muse's two context
@@ -159,8 +168,24 @@ Mixed Deep uses the local draft model as backup for GLM 5.4 synthesis.
 That local draft comes from Mistral for general and reasoning tasks or
 Qwen 3.8 for code. Cloud uses Kimi K3.1 Pro for synthesis. Research uses
 GLM 5.4 to verify and write, DeepSeek to fact-check and Qwen 3.8 as its
-local code researcher. The December 21 comparison measured individual
-models. The revised panels still need live verification.
+local code researcher.
+
+On December 21, Audrey's counters and Ollama's log agreed on six successful
+chat calls for one Private turn. Only Mistral had tools enabled. Its five
+calls fit three rounds of tool requests, a separate draft and final
+synthesis. Each took roughly 110–140s. About 20s fell outside chat calls.
+
+Ollama logged a 42-layer GPU load during each Mistral call and a 37-layer
+load with embedding traffic in all four gaps. Two clients issued eight
+embedding requests. One client's timing fits the five-minute memory and
+history warm-ups in that deployment. The pattern
+strongly suggests repeated reloads. The log omits model names on load
+lines and cannot establish the cause of each eviction or time spent
+loading. Overlapping embedding durations cannot be added to chat time.
+
+The benchmark grouped requests by model and excluded the initial warm-up
+and tool cases from latency statistics. Compare matched complete turns
+with the same tool access and track reloads before ranking Private speed.
 
 ### Muse Glimmer 1.5 compared with local models, December 20
 

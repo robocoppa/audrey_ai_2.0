@@ -16,6 +16,7 @@ from audrey.models.health import HealthTracker
 from audrey.models.registry import ModelRegistry
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.planner import plan
+from audrey.pipeline.prompts import PRIVATE_DEEP_WORKER_SYSTEM
 from audrey.pipeline.run_events import RunEventContext, RunFinishedEvent, ToolCallFinishedEvent
 from audrey.private_processing import PrivateProcessingRuntime
 from audrey.processing_policy import ProcessingPolicy, ProcessingPolicyError
@@ -134,6 +135,12 @@ async def test_native_private_deep_stream_reads_owned_irs_after_optional_planner
             )]
     assert len(planner_calls) == 1
     assert {call["model"] for call in calls} == {ROUTER, WORKER}
+    for call in calls:
+        has_private_role = any(
+            PRIVATE_DEEP_WORKER_SYSTEM in message["content"]
+            for message in call["messages"] if message["role"] == "system"
+        )
+        assert has_private_role == bool(call.get("tools"))
     finished = [event for event in events if isinstance(event, ToolCallFinishedEvent)]
     assert [event.status for event in finished] == ["succeeded", "succeeded"]
     assert isinstance(events[-1], RunFinishedEvent) and events[-1].status == "succeeded"

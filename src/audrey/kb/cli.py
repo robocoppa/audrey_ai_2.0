@@ -76,7 +76,10 @@ async def _run(args: argparse.Namespace) -> int:
         qdrant.close()
         return 0
 
-    ollama = OllamaClient(cfg.env.ollama_host, default_timeout_s=float(cfg.timeouts.get("medium", 180)))
+    ollama = OllamaClient(
+        cfg.env.embedding_host, default_timeout_s=float(cfg.timeouts.get("medium", 180)),
+        trust_env=not cfg.env.cpu_embeddings,
+    )
     text_embedder = build_text_embedder(ollama, cfg.raw)
     image_embedder: ImageEmbedder | None = None
     if not args.no_images:

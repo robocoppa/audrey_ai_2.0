@@ -64,6 +64,7 @@ from audrey.pipeline.prompts import (
     DEEP_WORKER_SYSTEM,
     FACTCHECK_STRUCTURE_SYSTEM,
     FACTCHECK_SYSTEM,
+    PRIVATE_DEEP_WORKER_SYSTEM,
     RESEARCH_STRUCTURE_SYSTEM,
     RESEARCHER_SYSTEM,
     VERIFIER_SYSTEM,
@@ -73,6 +74,7 @@ from audrey.pipeline.prompts import (
 from audrey.pipeline.react import ReactResult, run_react
 from audrey.pipeline.run_observations import RunEventToolObserver
 from audrey.pipeline.state import TaskType, WorkerDraft
+from audrey.processing_policy import current_processing_policy
 from audrey.tools.discovery import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -619,7 +621,10 @@ def _prepare_panel(
 
     capable = tool_capable_models or set()
     have_tools = bool(tools is not None and tools.by_name)
-    worker_role = prompt_from_config(cfg, "deep_worker", DEEP_WORKER_SYSTEM)
+    # Private and ordinary Local share a pool. Only the protected scope
+    # restricts retrieval to owned sources.
+    default_role = PRIVATE_DEEP_WORKER_SYSTEM if current_processing_policy() is not None else DEEP_WORKER_SYSTEM
+    worker_role = prompt_from_config(cfg, "deep_worker", default_role)
 
     # Only TOOL-CAPABLE workers get the role prompt. A worker running a plain
     # one-shot chat has no evidence to reason about and no search process to

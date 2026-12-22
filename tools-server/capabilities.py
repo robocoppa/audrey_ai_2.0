@@ -108,10 +108,10 @@ class CapabilityRegistry:
 class CapabilitySupervisor:
     """Initialize, revalidate and recover independent stateful components.
 
-    Healthy collections and embedders are rechecked on a slow timer; the fast
-    recovery loop still probes Qdrant and retries failed components. This keeps
-    startup readiness from becoming permanent without warming GPU models on
-    every recovery pass.
+    Healthy collections and embedding model digests are checked on a slow
+    timer. The fast recovery loop probes Qdrant and retries failed components.
+    Real embedding probes run on startup and recovery only. A periodic model
+    load can displace a chat model under memory pressure.
 
     ``memory`` and ``archive`` are intentionally duck-typed.  Keeping this
     coordinator independent of their concrete implementations makes the
@@ -204,7 +204,9 @@ class CapabilitySupervisor:
             if self._memory_ready and (
                 not self._embedding_ready or self._clock() >= self._next_embedding_check
             ):
-                self._embedding_ready = await self._warm_embedder("text_embedding", self._memory)
+                self._embedding_ready = await self._check_embedder(
+                    "text_embedding", self._memory, ready=self._embedding_ready,
+                )
                 self._next_embedding_check = self._clock() + self._recheck_interval_s
 
             if self._archive_source_ready and (
@@ -229,22 +231,27 @@ class CapabilitySupervisor:
                 not self._history_embedding_ready
                 or self._clock() >= self._next_history_embedding_check
             ):
-                self._history_embedding_ready = await self._warm_embedder(
-                    "history_embedding", self._archive,
+                self._history_embedding_ready = await self._check_embedder(
+                    "history_embedding", self._archive, ready=self._history_embedding_ready,
                 )
                 self._next_history_embedding_check = self._clock() + self._recheck_interval_s
 
-    async def _warm_embedder(self, name: str, store: Any) -> bool:
+    async def _check_embedder(self, name: str, store: Any, *, ready: bool) -> bool:
         try:
-            warmed = await store.warm_embedder()
+            if ready:
+                async with asyncio.timeout(self._probe_timeout_s):
+                    await store.verify_embedder()
+                available = True
+            else:
+                available = await store.warm_embedder()
         except Exception as exc:  # noqa: BLE001 — isolate each embedding model
-            log.warning("%s warm-up failed (%s)", name, type(exc).__name__)
-            warmed = False
-        if warmed:
+            log.warning("%s readiness check failed (%s)", name, type(exc).__name__)
+            available = False
+        if available:
             self.registry.set_available(name)
         else:
-            self.registry.set_unavailable(name, "warmup_failed")
-        return warmed
+            self.registry.set_unavailable(name, "identity_check_failed" if ready else "warmup_failed")
+        return available
 
     async def _ensure_archive_source(self) -> None:
         if self._archive_source_ready:

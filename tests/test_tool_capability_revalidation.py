@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,9 @@ if str(_TOOLS_SERVER) not in sys.path:
 
 import app as tools_app  # noqa: E402
 from capabilities import CapabilityRegistry, CapabilitySupervisor  # noqa: E402
+from chat_archive import ChatArchiveStore  # noqa: E402
+from db import MemoryStore  # noqa: E402
+from text_embedding import EmbeddingProfile  # noqa: E402
 
 
 class _Clock:
@@ -33,11 +37,11 @@ def _parts():
     registry = CapabilityRegistry()
     memory = SimpleNamespace(
         probe_qdrant=AsyncMock(), init_qdrant=AsyncMock(),
-        warm_embedder=AsyncMock(return_value=True),
+        warm_embedder=AsyncMock(return_value=True), verify_embedder=AsyncMock(),
     )
     archive = SimpleNamespace(
         init_source=AsyncMock(), init_index=AsyncMock(),
-        warm_embedder=AsyncMock(return_value=True),
+        warm_embedder=AsyncMock(return_value=True), verify_embedder=AsyncMock(),
     )
     maintainer = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
     supervisor = CapabilitySupervisor(
@@ -48,7 +52,7 @@ def _parts():
     return supervisor, registry, memory, archive, maintainer, clock
 
 
-async def test_fast_recovery_polls_do_not_rewarm_healthy_models():
+async def test_healthy_models_only_recheck_identity_on_the_slow_timer():
     supervisor, registry, memory, archive, maintainer, clock = _parts()
     await supervisor.refresh()
 
@@ -60,6 +64,8 @@ async def test_fast_recovery_polls_do_not_rewarm_healthy_models():
     archive.init_index.assert_awaited_once()
     memory.warm_embedder.assert_awaited_once()
     archive.warm_embedder.assert_awaited_once()
+    memory.verify_embedder.assert_not_awaited()
+    archive.verify_embedder.assert_not_awaited()
     assert memory.probe_qdrant.await_count == 4
 
     clock.now = 300
@@ -67,8 +73,10 @@ async def test_fast_recovery_polls_do_not_rewarm_healthy_models():
 
     assert memory.init_qdrant.await_count == 2
     assert archive.init_index.await_count == 2
-    assert memory.warm_embedder.await_count == 2
-    assert archive.warm_embedder.await_count == 2
+    memory.warm_embedder.assert_awaited_once()
+    archive.warm_embedder.assert_awaited_once()
+    memory.verify_embedder.assert_awaited_once()
+    archive.verify_embedder.assert_awaited_once()
     assert all(state.available for state in registry.snapshot().values())
     archive.init_source.assert_awaited_once()
     maintainer.start.assert_awaited_once()
@@ -79,8 +87,8 @@ async def test_fast_recovery_polls_do_not_rewarm_healthy_models():
     [
         ("memory", "memory", "init_qdrant", {"memory_recall", "memory_search", "memory_store"}, "chat_history_search"),
         ("chat_archive", "archive", "init_index", {"chat_history_search"}, "memory_search"),
-        ("text_embedding", "memory", "warm_embedder", {"kb_search", "memory_search", "memory_store", "reference_search"}, "chat_history_search"),
-        ("history_embedding", "archive", "warm_embedder", {"chat_history_search"}, "memory_search"),
+        ("text_embedding", "memory", "verify_embedder", {"kb_search", "memory_search", "memory_store", "reference_search"}, "chat_history_search"),
+        ("history_embedding", "archive", "verify_embedder", {"chat_history_search"}, "memory_search"),
     ],
 )
 async def test_ready_component_failure_hides_its_tools_and_recovers(
@@ -126,6 +134,90 @@ async def test_ready_component_failure_hides_its_tools_and_recovers(
     assert unavailable_tools.issubset(recovered.names())
     assert set(recovered.by_name) == set(recovered.names())
     assert tools_app.app.openapi()["x-audrey-capabilities"][component]["available"] is True
+
+
+@pytest.mark.parametrize(
+    "store_cls, component, model",
+    [
+        (MemoryStore, "text_embedding", "qwen3-embedding:4b"),
+        (ChatArchiveStore, "history_embedding", "nomic-embed-text:latest"),
+    ],
+)
+async def test_configured_endpoint_rechecks_only_tags_and_requires_real_recovery(
+    store_cls, component, model,
+):
+    supervisor, registry, memory, archive, _maintainer, clock = _parts()
+    backend = memory if store_cls is MemoryStore else archive
+    profile = EmbeddingProfile(model, "b" * 64, 3, "", "")
+    installed = {"name": model, "digest": profile.digest}
+    paths = []
+    embeddings = [[1., 0., 0.]]
+
+    def transport(request):
+        assert request.url.host == "embedder.invalid"
+        paths.append((request.method, request.url.path))
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [installed]})
+        return httpx.Response(200, json={"embeddings": embeddings})
+
+    async with httpx.AsyncClient(
+        base_url="http://embedder.invalid", transport=httpx.MockTransport(transport),
+    ) as http:
+        store = store_cls.__new__(store_cls)
+        store._http = http
+        store._embedding_profile = profile
+        store._embed_model = profile.model
+        store._embed_keep_alive = "24h"
+        backend.verify_embedder = store.verify_embedder
+        backend.warm_embedder = store.warm_embedder
+        get_tags = ("GET", "/api/tags")
+        warm = [get_tags, ("POST", "/api/embed"), get_tags]
+
+        await supervisor.refresh()
+        assert paths == warm
+        paths.clear()
+        clock.now = 300
+        await supervisor.refresh()
+        assert paths == [get_tags]
+        assert registry.snapshot()[component].available
+
+        installed["digest"] = "a" * 64
+        clock.now = 600
+        await supervisor.refresh()
+        assert paths == [get_tags, get_tags]
+        assert registry.snapshot()[component].reason == "identity_check_failed"
+
+        # A restored tag alone cannot bring the tool back. Its vectors must
+        # pass the same dimension and normalization checks used at startup.
+        installed["digest"] = profile.digest
+        embeddings[0] = [1.]
+        clock.now = 605
+        await supervisor.refresh()
+        assert registry.snapshot()[component].reason == "warmup_failed"
+        paths.clear()
+        embeddings[0] = [1., 0., 0.]
+        clock.now = 610
+        await supervisor.refresh()
+        assert paths == warm
+        assert registry.snapshot()[component].available
+
+
+async def test_metadata_check_bounds_stalls_and_propagates_cancellation():
+    supervisor, registry, memory, archive, _maintainer, clock = _parts()
+    await supervisor.refresh()
+
+    clock.now = 300
+    supervisor._probe_timeout_s = 0.01
+    memory.verify_embedder.side_effect = asyncio.Event().wait
+    await supervisor.refresh()
+    assert registry.snapshot()["text_embedding"].reason == "identity_check_failed"
+    assert registry.snapshot()["history_embedding"].available
+    memory.warm_embedder.assert_awaited_once()
+
+    clock.now = 600
+    archive.verify_embedder.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await supervisor.refresh()
 
 
 async def test_qdrant_outage_forces_collection_identity_revalidation_on_recovery():

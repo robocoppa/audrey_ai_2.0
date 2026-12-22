@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -61,7 +62,8 @@ class _WebClient:
 
 
 @pytest.mark.parametrize("backup_enabled", [False, True])
-async def test_lifespan_yields_with_qdrant_down(monkeypatch, backup_enabled):
+@pytest.mark.parametrize("cpu", [False, True])
+async def test_lifespan_yields_with_qdrant_down(monkeypatch, backup_enabled, cpu):
     memory = _DeadQdrantMemory()
     archive = _ArchiveSource()
     maintainer = _Maintainer()
@@ -80,8 +82,11 @@ async def test_lifespan_yields_with_qdrant_down(monkeypatch, backup_enabled):
 
     monkeypatch.setattr(tools_app, "MemoryBackup", lambda **_kwargs: _BlockedBackup())
 
-    monkeypatch.setattr(tools_app, "MemoryStore", lambda **_kwargs: memory)
-    monkeypatch.setattr(tools_app, "ChatArchiveStore", lambda **_kwargs: archive)
+    memory_factory, archive_factory = Mock(return_value=memory), Mock(return_value=archive)
+    monkeypatch.setattr(tools_app, "MemoryStore", memory_factory)
+    monkeypatch.setattr(tools_app, "ChatArchiveStore", archive_factory)
+    monkeypatch.setattr(tools_app.settings, "cpu_embeddings", cpu)
+    monkeypatch.setattr(tools_app.settings, "ollama_url", "http://original")
     monkeypatch.setattr(
         tools_app,
         "ChatArchiveMaintainer",
@@ -97,6 +102,10 @@ async def test_lifespan_yields_with_qdrant_down(monkeypatch, backup_enabled):
     monkeypatch.setattr(tools_app.settings, "capability_probe_timeout_s", 0.5)
 
     async with tools_app.lifespan(tools_app.app):
+        for factory in (memory_factory, archive_factory):
+            assert factory.call_args.kwargs["ollama_url"] == (
+                "http://audrey-embeddings:11434" if cpu else "http://original"
+            )
         if backup_enabled:
             await asyncio.wait_for(backup_started.wait(), timeout=1)
         states = tools_app.app.state.capabilities.snapshot()

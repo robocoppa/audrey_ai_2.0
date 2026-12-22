@@ -71,7 +71,7 @@ from pydantic import BaseModel, Field
 from reference_tools import router as reference_tools_router
 from searxng import SearxngClient, SearxngError
 from settings import settings
-from text_embedding import load_settings, profile_from_mapping
+from text_embedding import CPU_EMBEDDING_URL, load_settings, profile_from_mapping
 
 log = logging.getLogger("custom-tools")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -90,6 +90,7 @@ async def lifespan(app: FastAPI):
     embed_keep_alive = str(embedding_settings.get("keep_alive", "24h"))
     history_settings = load_settings(settings.embedding_config_path, role="history")
     history_profile = profile_from_mapping(history_settings)
+    embedding_url = CPU_EMBEDDING_URL if settings.cpu_embeddings else settings.ollama_url
     capabilities = CapabilityRegistry()
     brave_key = settings.brave_api_key.strip()
     searxng_url = settings.searxng_url.strip()
@@ -102,7 +103,7 @@ async def lifespan(app: FastAPI):
         capabilities.set_unavailable("web_search", "not_configured")
     memory = MemoryStore(
         qdrant_url=settings.qdrant_url,
-        ollama_url=settings.ollama_url,
+        ollama_url=embedding_url,
         collection=settings.memory_collection,
         embed_model=embedding_profile.model,
         embed_dim=embedding_profile.dimensions,
@@ -120,7 +121,7 @@ async def lifespan(app: FastAPI):
     chat_archive = ChatArchiveStore(
         sqlite_path=settings.chat_archive_db_path,
         qdrant_url=settings.qdrant_url,
-        ollama_url=settings.ollama_url,
+        ollama_url=embedding_url,
         collection=settings.chat_archive_collection,
         embed_model=history_profile.model,
         embed_dim=history_profile.dimensions,

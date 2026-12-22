@@ -235,7 +235,18 @@ async def lifespan(app: FastAPI):
             fetch_recovery.restored_pending,
             fetch_recovery.released_stranded,
         )
-    text_embedder = build_text_embedder(ollama, cfg.raw)
+    embedding_client = ollama
+    embedding_gate = gate
+    if cfg.env.cpu_embeddings:
+        embedding_client = OllamaClient(
+            cfg.env.embedding_host, default_timeout_s=default_timeout, trust_env=False,
+        )
+        # A long generation must not consume a CPU search's admission deadline.
+        embedding_gate = FairLocalGate(
+            concurrency=1, background_aging_seconds=scheduling.background_aging_seconds, stage="cpu_embeddings",
+        )
+        log.info("CPU embeddings enabled on %s for documents, references and search", cfg.env.embedding_host)
+    text_embedder = build_text_embedder(embedding_client, cfg.raw)
     image_embedder = ImageEmbedder(
         model_name=kb_cfg.get("image_model", "clip-ViT-B-32"),
         cache_folder=kb_cfg.get("image_cache_folder", "/home/audrey/.cache/clip"),
@@ -300,7 +311,7 @@ async def lifespan(app: FastAPI):
             releases = ReleaseStore(Path(reference_cfg.get("index_root", "/data/reference-libraries")))
             app.state.reference_search = ReferenceSearchService(
                 app.state.reference_libraries, releases, qdrant,
-                reference_embedder(ollama, cfg.raw),
+                reference_embedder(embedding_client, cfg.raw),
                 config=reference_cfg.get("search", {}),
             )
             app.state.reference_releases = releases
@@ -436,12 +447,12 @@ async def lifespan(app: FastAPI):
             try:
                 semantic_rankers = {
                     "message": SemanticSearchRanker(
-                        endpoint=cfg.env.ollama_host, settings=cfg.raw.get("history_embedding"),
-                        gate=gate, history=True,
+                        endpoint=cfg.env.embedding_host, settings=cfg.raw.get("history_embedding"),
+                        gate=embedding_gate, history=True,
                     ),
                     "document": SemanticSearchRanker(
-                        endpoint=cfg.env.ollama_host, settings=cfg.raw.get("text_embedding"),
-                        gate=gate,
+                        endpoint=cfg.env.embedding_host, settings=cfg.raw.get("text_embedding"),
+                        gate=embedding_gate,
                     ),
                 }
             except (ProcessingPolicyError, ValueError):
@@ -547,6 +558,8 @@ async def lifespan(app: FastAPI):
         application_store.close()
         uploads_db.close()
         qdrant.close()
+        if embedding_client is not ollama:
+            await embedding_client.aclose()
         await ollama.aclose()
         await archive_http.aclose()
 

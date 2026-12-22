@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     memory_backup_timeout_s: float = Field(default=120, ge=1, alias="MEMORY_BACKUP_TIMEOUT_S")
 
     ollama_url: str = Field(default="http://ollama:11434", alias="OLLAMA_URL")
+    cpu_embeddings: bool = Field(default=False, alias="AUDREY_CPU_EMBEDDINGS")
     ollama_embed_timeout_s: float = Field(default=10.0, alias="OLLAMA_EMBED_TIMEOUT_S")
     # One overall deadline includes model identity reads and embedding. Keep
     # this below Audrey's outer auto-recall timeout (10s) so errors return cleanly.

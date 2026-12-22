@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from audrey.embedding_profile import CPU_EMBEDDING_URL
 from audrey.private_logging import install_private_logging
 
 # Eligible operations run only through bound in-process handlers. Reference
@@ -126,6 +127,7 @@ class ProcessingPolicy:
     ollama_base_url: str
     allowed_tools: frozenset[str] = field(default_factory=frozenset)
     tool_servers: frozenset[str] = field(default_factory=frozenset)
+    cpu_embedding_model: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         try:
@@ -151,6 +153,11 @@ class ProcessingPolicy:
                 raise ProcessingPolicyError("invalid_processing_policy")
             object.__setattr__(self, "local_models", MappingProxyType(models))
             object.__setattr__(self, "ollama_base_url", _endpoint(self.ollama_base_url))
+            if self.cpu_embedding_model is not None:
+                name = _model_name(self.cpu_embedding_model)
+                if name not in models or self.ollama_base_url == CPU_EMBEDDING_URL:
+                    raise ProcessingPolicyError("invalid_processing_policy")
+                object.__setattr__(self, "cpu_embedding_model", name)
             object.__setattr__(self, "allowed_tools", frozenset(self.allowed_tools))
             object.__setattr__(self, "tool_servers", servers)
         except ProcessingPolicyError:
@@ -161,8 +168,20 @@ class ProcessingPolicy:
             raise ProcessingPolicyError("local_model_not_allowed")
 
     def assert_ollama_endpoint(self, base_url: str) -> None:
+        self._assert_endpoint(base_url, self.ollama_base_url)
+
+    def assert_embedding_endpoint(self, base_url: str, model: str) -> None:
+        if self.cpu_embedding_model is None:
+            self.assert_ollama_endpoint(base_url)
+            return
+        if _model_name(model) != self.cpu_embedding_model:
+            raise ProcessingPolicyError("local_model_not_allowed")
+        self._assert_endpoint(base_url, CPU_EMBEDDING_URL)
+
+    @staticmethod
+    def _assert_endpoint(base_url: str, expected: str) -> None:
         try:
-            matches = _endpoint(base_url) == self.ollama_base_url
+            matches = _endpoint(base_url) == expected
         except ProcessingPolicyError:
             matches = False
         if not matches:
@@ -258,6 +277,7 @@ def processing_scope(policy: ProcessingPolicy | None) -> Iterator[None]:
     if current is not None and (
         policy is None
         or policy.ollama_base_url != current.ollama_base_url
+        or policy.cpu_embedding_model != current.cpu_embedding_model
         or any(current.local_models.get(name) != digest for name, digest in policy.local_models.items())
         or not policy.allowed_tools <= current.allowed_tools
         or not policy.tool_servers <= current.tool_servers

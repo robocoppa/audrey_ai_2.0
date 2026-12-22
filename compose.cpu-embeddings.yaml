@@ -1,0 +1,66 @@
+# Optional overlay for Tower. The base deployment continues using its own Ollama.
+# Run scripts/ops/check-cpu-embeddings-onbox.sh before enabling this overlay.
+services:
+  audrey:
+    environment:
+      AUDREY_CPU_EMBEDDINGS: "true"
+    networks:
+      embedding-net:
+  custom-tools:
+    environment:
+      AUDREY_CPU_EMBEDDINGS: "true"
+    networks:
+      - embedding-net
+  audrey-embeddings:
+    image: ollama/ollama:latest
+    pull_policy: never
+    restart: unless-stopped
+    runtime: runc
+    networks:
+      - embedding-net
+    cpus: 12.0
+    mem_limit: 10g
+    pids_limit: 512
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+      - /root/.ollama:rw,nosuid,nodev,noexec,size=16m
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_MODELS: "/models"
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NOPRUNE: "1"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+      OLLAMA_NUM_PARALLEL: "1"
+      NVIDIA_VISIBLE_DEVICES: "void"
+      GOMAXPROCS: "12"
+    # Bind only the two tag manifests and the read-only blob store. No cloud
+    # credentials, mutable user data or second copy of the model weights.
+    volumes:
+      - type: bind
+        source: /mnt/user/appdata/ollama/models/blobs
+        target: /models/blobs
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /mnt/user/appdata/ollama/models/manifests/registry.ollama.ai/library/qwen3-embedding/4b
+        target: /models/manifests/registry.ollama.ai/library/qwen3-embedding/4b
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /mnt/user/appdata/ollama/models/manifests/registry.ollama.ai/library/nomic-embed-text/latest
+        target: /models/manifests/registry.ollama.ai/library/nomic-embed-text/latest
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+networks:
+  embedding-net:
+    internal: true

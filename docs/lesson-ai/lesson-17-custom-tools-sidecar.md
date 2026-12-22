@@ -475,10 +475,11 @@ before anything is marked available again.
 **Two speeds.** A failed component is retried on every pass. A healthy one
 is rechecked on a slow timer, five minutes by default. The recheck exists
 because a component that was healthy at startup can break later, and a
-readiness flag nobody re-examines turns into a lie. The timer is slow
-because rechecking an embedder means running it, which costs GPU time.
-History's embedder is checked separately from memory's: It can be a
-different model, and a warm memory embedder proves nothing about it.
+readiness flag nobody re-examines turns into a lie. While healthy, the
+sidecar verifies each embedding model's installed digest without loading
+its weights. Startup and recovery exercise both models with real inputs.
+The periodic check can catch a missing or changed model. An inference-only
+failure can still surface on the next search.
 
 **Publishing the state.** FastAPI normally caches `/openapi.json`; the
 sidecar swaps in [`_dynamic_openapi`](../../tools-server/app.py#L212),

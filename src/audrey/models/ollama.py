@@ -567,7 +567,7 @@ class OllamaClient:
             self._thinking_caps[model] = cached
         return want if cached else None
 
-    async def _check_processing_policy(self, model: str) -> None:
+    async def _check_processing_policy(self, model: str, *, embedding: bool = False) -> None:
         """Refuse unverified providers/models before sending request content.
 
         Metadata reads carry only an already-allowlisted model name. They are
@@ -577,7 +577,10 @@ class OllamaClient:
         policy = current_processing_policy()
         if policy is None:
             return
-        policy.assert_ollama_endpoint(self._base_url)
+        if embedding:
+            policy.assert_embedding_endpoint(self._base_url, model)
+        else:
+            policy.assert_ollama_endpoint(self._base_url)
         if self._client.trust_env:
             raise ProcessingPolicyError("private_transport_not_allowed")
         policy.assert_model_allowed(model)
@@ -822,7 +825,7 @@ class OllamaClient:
         """
         if not texts:
             return []
-        await self._check_processing_policy(model)
+        await self._check_processing_policy(model, embedding=True)
         # Admission and model verification can outlive permission to send the inputs.
         if authorize is not None and not authorize():
             raise ProcessingPolicyError("private_processing_unavailable")
