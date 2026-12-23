@@ -298,15 +298,16 @@ def coding_workspace_handler(*, user_id: str | None):
                             **owner, expected_revision=request.expected_revision, changes=changes,
                         )
                         record = _workspace_task(binding, user_id)
-                        if snapshot["revision"] != request.expected_revision:
+                        changed = snapshot["revision"] > request.expected_revision
+                        if changed:
                             store.agents.record_workspace_edit(record, snapshot["revision"])
                         else:
                             store.agents.actions.commit_locked(
                                 record, "workspace_edit", revision=snapshot["revision"], changed=False,
                             )
-                    if snapshot["revision"] != request.expected_revision:
+                    if changed:
                         binding.edited_revision = snapshot["revision"]
-                    return {"revision": snapshot["revision"], "file_count": len(snapshot["files"])}
+                    return {"revision": snapshot["revision"], "file_count": len(snapshot["files"]), "changed": changed}
                 snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
                 if request.action == "list":
                     return _list_files(snapshot, request.offset)
@@ -349,7 +350,8 @@ def with_coding_workspace(tools: ToolRegistry, *, allow_edit: bool = True, allow
             "For small edits, replace one unique literal old_text with new_text at path. "
             "Append adds new_text to an existing path exactly as given, including any needed newline. "
             "Use apply with changes for new or full files. A null content removes a path. "
-            "Changes persist across Agent runs. Use the returned revision for the next edit. "
+            "Changes persist across Agent runs. If changed is false, the edit left the source unchanged. "
+            "Use the returned revision for the next edit. "
         )
     else:
         description += "This workspace is read-only. "

@@ -376,7 +376,12 @@ Each milestone ends with an observable result.
   - [x] Give the repair pass the failing source lines from the tested
     revision. Exercise a stalled repair, restart and verified delivery
     with simulated worker and model replies.
-  - [ ] Confirm the coding agent repairs the error on Tower. Check that
+  - [x] Review revision 8 on Tower. The suite ran 13 tests with nine
+    errors across four locations. Work stopped without a further edit.
+  - [x] Give stalled Work one focused local implementation edit using
+    grouped failures and current source. Retest a saved change and
+    return control to Work. Check reruns and concurrent edits offline.
+  - [ ] Confirm the coding agent repairs the Project on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.

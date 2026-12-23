@@ -2,6 +2,11 @@
 
 import json
 
+from audrey.agent_code_repair import (
+    release_repair_context,
+    release_repair_request,
+    validated_release_edit,
+)
 from audrey.agent_coding_context import (
     AGENT_TOOL_RESULT_CHARS,
     coding_stop_detail,
@@ -13,6 +18,45 @@ from audrey.agent_coding_context import (
     test_result_context as result_context,
 )
 from audrey.app_state.agent_projects import token_count
+from audrey.tools.dispatch import ToolResult
+
+
+async def test_focused_repair_only_edits_exact_current_implementation_windows():
+    text = "first = 0\n" + "x = 1\n" * 1800 + "last = 0\n"
+    files = {"lib.py": text, "helper.py": "value = 0\n", "test_acceptance.py": "assert answer() == 1\n",
+             "private.py": "hidden = 0\n", "tests/tools.py": "tools = 0\n"}
+    snapshot = {"revision": 4, "files": files}
+    issue = {"path": "lib.py", "line": 1, "test_id": "test_acceptance.py::Scenario.test_first"}
+    receipt = {"revision": 4, "current": True, "status": "failed", "preset": "python-unittest",
+               "issues": [issue, {**issue, "line": 1802}]}
+
+    def read(path, **changes):
+        page = {"path": path, "start": 0, "end": len(files[path]), "text": files[path], "revision": 4, **changes}
+        return ToolResult("coding_workspace", None, json.dumps(page), 0, False)
+
+    calls = [read("helper.py"), read("tests/tools.py"), read("private.py", revision=3),
+             read("private.py", text="fake"), read("test_acceptance.py")]
+    assert not release_repair_context(snapshot, {**receipt, "current": False}, calls)
+    assert not release_repair_context(snapshot, {**receipt, "revision": 3}, calls)
+    evidence = release_repair_context(snapshot, receipt, calls)
+    assert set(evidence["implementation"]) == {"lib.py", "helper.py"}
+    first, last = evidence["implementation"]["lib.py"]
+    assert first.startswith("first = 0") and last.endswith("last = 0\n")
+    assignment = {"objective": "Fix the library.", "directions": [{"instruction": "Keep the API."}],
+                  "clarifications": [{"question": "Default?", "answer": "One."}], "saved_work": "stale"}
+    data = json.loads(release_repair_request(assignment, evidence, [])["messages"][-1]["content"])
+    assert data["directions"] == assignment["directions"] and data["clarifications"] == assignment["clarifications"]
+    assert "saved_work" not in data and "private.py" not in str(data)
+
+    async def validate(path, old_text):
+        edit = {"action": "replace", "path": path, "old_text": old_text, "new_text": "1"}
+        reply = {"done": True, "done_reason": "stop", "message": {"content": json.dumps(edit)}}
+        return await validated_release_edit(reply, snapshot, evidence)
+
+    assert not await validate("lib.py", "x = 1")  # ambiguous
+    assert not await validate("private.py", "0")
+    assert not await validate("tests/tools.py", "0")
+    assert (await validate("helper.py", "0"))["expected_revision"] == 4
 
 
 def test_traceback_hints_resolve_only_to_this_revision_and_actual_workspace_lines():

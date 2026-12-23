@@ -238,6 +238,11 @@ def _cost(value: Any) -> int:
     return sum(token_count(text[i:i + 4096]) for i in range(0, len(text), 4096))
 
 
+def fits_repair_prompt(messages: list[dict]) -> bool:
+    """A structured edit must see the entire quoted context, including the owner's constraints."""
+    return _cost(messages) <= _PROMPT_TARGET
+
+
 def _short_call(call: dict) -> dict:
     """Keep the function, call ID, paths and revision alongside its actual result."""
     if not isinstance(call, dict):

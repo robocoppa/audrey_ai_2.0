@@ -90,21 +90,34 @@ async def test_incremental_edits_preserve_large_files_and_track_commits_only(sta
     replace = {"action": "replace", "path": "pkg/data.py", "expected_revision": 1, "old_text": '"🧭"'}
     with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
         edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
-        assert await edit({**replace, "new_text": '"🧭"'}) == {"revision": 1, "file_count": 1}
+        assert await edit({**replace, "new_text": '"🧭"'}) == {"revision": 1, "file_count": 1, "changed": False}
         assert workspace.edited_revision is None
-        assert await edit({**replace, "new_text": '"north"'}) == {"revision": 2, "file_count": 1}
+        assert await edit({**replace, "new_text": '"north"'}) == {"revision": 2, "file_count": 1, "changed": True}
         assert workspace.edited_revision == 2
         assert await edit({"action": "append", "path": "pkg/data.py", "expected_revision": 2,
-                           "new_text": "# end"}) == {"revision": 3, "file_count": 1}
+                           "new_text": "# end"}) == {"revision": 3, "file_count": 1, "changed": True}
         assert workspace.edited_revision == 3
         assert await edit({**replace, "expected_revision": 3, "old_text": "label = ", "new_text": ""}) == {
-            "revision": 4, "file_count": 1,
+            "revision": 4, "file_count": 1, "changed": True,
         }
         assert workspace.edited_revision == 4
         assert _snapshot(state.store, **owner)["files"] == {"pkg/data.py": prefix + '"north"\r\n# end'}
         assert _snapshot(state.store, **owner, revision=1)["files"] == {"pkg/data.py": original}
     with pytest.raises(AgentDispatchStoppedError):
         await edit({**replace, "expected_revision": 4, "old_text": "# end", "new_text": "expired"})
+
+
+async def test_apply_reports_each_change_independently_of_earlier_edits(state):
+    app, task, owner = await _coding_task(state, "original")
+    change = {"action": "apply", "changes": [{"path": "pkg/data.py", "content": "updated"}]}
+    with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
+        edit = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        updated = await edit({**change, "expected_revision": 1})
+        repeated = await edit({**change, "expected_revision": 2})
+        assert updated == {"revision": 2, "file_count": 1, "changed": True}
+        assert repeated == {"revision": 2, "file_count": 1, "changed": False}
+        assert workspace.edited_revision == 2
+        assert _snapshot(state.store, **owner) == {"revision": 2, "files": {"pkg/data.py": "updated"}}
 
 
 async def test_incremental_edits_reject_ambiguous_stale_missing_and_oversize_changes(state):
