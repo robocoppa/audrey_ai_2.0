@@ -725,16 +725,17 @@ async def test_rerun_fences_every_delayed_old_worker_write(state):
     assert saved["status"] == "running" and saved["steps"][0]["result"] == "Saved plan"
 
 
-@pytest.mark.parametrize("limit", ["operations", "time"])
-async def test_rerun_rejects_exhausted_allowances_without_erasing_saved_work(state, limit):
-    limits = (
-        {"max_operations": 2}
-        if limit == "operations"
-        else {"max_active_seconds": 2}
-        if limit == "time"
-        else {}
-    )
-    _, terminal = await _terminal_task(state, limits=limits)
+async def test_rerun_reopens_exhausted_operations_without_erasing_saved_work(state):
+    _, terminal = await _terminal_task(state, limits={"max_operations": 2})
+    queued = await _control(state, terminal, "rerun", admission_limits={"max_operations": 4})
+    assert queued["status"] == "queued" and queued["steps"][0] == terminal["steps"][0]
+    claimed = await state.store.agents.claim()
+    assert claimed["operations"] == 2 and claimed["limits"]["max_operations"] == 4
+    assert (await _step(state, claimed, "research"))["operations"] == 3
+
+
+async def test_rerun_rejects_exhausted_active_time_without_erasing_saved_work(state):
+    _, terminal = await _terminal_task(state, limits={"max_active_seconds": 2})
     with pytest.raises(AgentTaskError, match="allowance exhausted"):
         await _control(state, terminal, "rerun")
     assert (

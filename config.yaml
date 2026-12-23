@@ -100,10 +100,10 @@ agent_tasks:
   step_timeout_seconds: 600.0
   # Optional title, including startup and generation after admission.
   title_timeout_seconds: 60.0
-  # Ordinary Work renews this window on distinct findings or new local results.
+  # Operations without progress in Work or Review. Fresh tool results,
+  # distinct findings and new source trees renew the window automatically.
   max_operations: 96
-  # Coding operations without a new saved source tree. A productive build
-  # can span many such windows. Operations and active time stay cumulative.
+  # A productive build can span many windows. Lifetime totals are retained.
   max_coding_operations: 256
   # Track cumulative time for accounting. Set a number to also enforce a
   # lifetime cap on time under lease, including model queue waits.
@@ -118,13 +118,12 @@ agent_tasks:
   max_coding_tokens_per_call: 32768
   # A saved Plan is concise and reused when the same agent runs again.
   plan_max_tokens_per_call: 2048
-  max_tool_rounds: 6
-  # Coding needs separate rounds for discovery, edits, verification and export.
-  # Each round still yields the GPU before the next model call.
-  max_coding_tool_rounds: 12
-  # Checkpoints per progress window. A new finding starts a new window
-  # at one. Coding requires a new source tree. Each checkpoint offers
-  # a turn to waiting work. Keep the latest five. Zero disables checkpoints.
+  # Remind Work to checkpoint at these intervals. Tools stay available.
+  # A coding agent can hand off on a durable save. Each model call releases the GPU.
+  checkpoint_interval_rounds: 6
+  coding_checkpoint_interval_rounds: 12
+  # Pause after repeated checkpoints without progress. Keep the latest
+  # five checkpoints for context. Zero disables Work checkpoints.
   max_work_checkpoints: 3
 
 # Explicitly created public-page watches. Saving a definition schedules its first

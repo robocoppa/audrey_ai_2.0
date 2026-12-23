@@ -111,6 +111,10 @@ class AgentTaskLimitError(AgentTaskError):
     """A server-defined task limit has been exhausted."""
 
 
+class AgentTaskStalledError(AgentTaskLimitError):
+    """An operation or checkpoint window ended without fresh evidence."""
+
+
 class AgentTaskContextError(AgentTaskConflictError):
     """A frozen Project input changed; cleanup and saved-report reads remain valid."""
 
@@ -302,6 +306,23 @@ def _finding(summary: str) -> str:
     # A new label, a different proposed action or a pass counter alone
     # shouldn't extend a run. Text-only tasks can make progress without tools.
     return " ".join(re.findall(r"[^\W\d_]+", summary.casefold()))
+
+
+def _validate_digests(digests: tuple[str, ...]) -> None:
+    if not isinstance(digests, tuple) or len(digests) > RECENT_WORK_RESULTS or any(
+        not isinstance(item, str) or not re.fullmatch("[a-f0-9]{64}", item) for item in digests
+    ):
+        raise AgentTaskError("Invalid Work result digest.")
+
+
+def _remember_results(step: dict, digests: tuple[str, ...]) -> bool:
+    """Retain a bounded set of recent outcome hashes for this stage only."""
+    recent = step.get("result_digests", [])
+    fresh = [digest for digest in dict.fromkeys(digests) if digest not in recent]
+    if not fresh:
+        return False
+    step["result_digests"] = (recent + fresh)[-RECENT_WORK_RESULTS:]
+    return True
 
 
 def _review_step(steps: list[dict]) -> dict:
@@ -885,6 +906,37 @@ class AgentsRepository:
             "WHERE task_id=?", (record["task_id"],),
         )
 
+    async def record_tool_progress(
+        self, *, task_id: str, lease_token: str, fence: int, stage: str, digests: tuple[str, ...],
+    ) -> bool:
+        """Credit fresh local outcomes before another generation, including long read-only passes.
+
+        The executor supplies hashes of successful tool results. A repeated
+        batch or restart does not buy more operations. No tool text is saved.
+        """
+        _validate_digests(digests)
+        if stage not in ("research", "review"):
+            raise AgentTaskError("Only Work and Review can record tool progress.")
+
+        def work() -> bool:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            step = next(step for step in record["steps"] if step["id"] == stage)
+            if step["status"] != "running":
+                raise AgentTaskConflictError("Agent step changed.")
+            if not _remember_results(step, digests):
+                return False
+            self._renew_operations(record)
+            if stage == "research":
+                step["coding_checkpoint_count" if record["coding_workspace"] else "checkpoint_count"] = 0
+            # Public responses and controls do not depend on the private hashes.
+            self._save(record, revision=False)
+            return True
+
+        return await asyncio.to_thread(self._transaction, work)
+
     def record_workspace_edit(self, record: dict, revision: int) -> None:
         """Retire older snapshots in the same transaction as the edit.
 
@@ -1436,10 +1488,7 @@ class AgentsRepository:
             if step_id not in {key for key, _ in _STEP_LABELS} or self._internal(record)["current_step"] != step_id:
                 raise AgentTaskConflictError("Agent step changed.")
             if _operations_left(record) <= 0:
-                message = "Agent operation allowance exhausted."
-                if record["coding_workspace"]:
-                    message += " Use Run again to continue from the last saved step."
-                raise AgentTaskLimitError(message)
+                raise AgentTaskStalledError("Agent operation allowance exhausted.")
             # A long build can retain many receipts. Check for a single recent
             # reservation before inserting instead of counting all prior calls.
             first = self._conn.execute(
@@ -1542,6 +1591,10 @@ class AgentsRepository:
             next_step = next((item for item in record["steps"] if item["status"] != "completed"), None)
             if next_step is not None:
                 next_step["status"] = "running"
+                # A completed stage on the last reservation must not strand
+                # the next stage before it gets to make a single decision.
+                if _operations_left(record) <= 0:
+                    self._renew_operations(record)
             self._conn.execute(
                 "UPDATE app_agent_operations SET status='committed',committed_at=? "
                 "WHERE task_id=? AND fence=? AND step_id=?",
@@ -1574,10 +1627,7 @@ class AgentsRepository:
         next_step = _text(next_step, maximum=WORK_CHECKPOINT_NEXT_STEP_BYTES, name="Work checkpoint next step")
         operation_id = _text(operation_id, maximum=200, name="Work checkpoint operation")
         _integer(max_checkpoints, 0, MAX_WORK_CHECKPOINTS)
-        if len(result_digests) > RECENT_WORK_RESULTS or any(
-            not re.fullmatch("[a-f0-9]{64}", digest) for digest in result_digests
-        ):
-            raise AgentTaskError("Invalid Work result digest.")
+        _validate_digests(result_digests)
         if type(replanned) is not bool:
             raise AgentTaskError("Invalid Work checkpoint replan state.")
 
@@ -1607,23 +1657,22 @@ class AgentsRepository:
                 raise AgentTaskConflictError("Reserve a new Work operation before saving another checkpoint.")
             consumed = work_checkpoint_count(step)
             _integer(consumed, 0, MAX_WORK_CHECKPOINTS)
-            if consumed >= max_checkpoints:
+            if max_checkpoints == 0:
                 raise AgentTaskLimitError("Agent Work checkpoint allowance exhausted.")
+            # A checkpoint at the end of a window can itself establish
+            # progress. Check its evidence before judging the old count.
+            if not record["coding_workspace"]:
+                finding = _finding(summary)
+                fresh = _remember_results(step, result_digests)
+                if fresh or (not result_digests and finding and all(_finding(item["summary"]) != finding for item in checkpoints)):
+                    self._renew_operations(record)
+                    consumed = 0
+            if consumed >= max_checkpoints:
+                raise AgentTaskStalledError("Agent Work checkpoint allowance exhausted.")
             now = _stamp(self._clock())
             history = [*checkpoints, {"number": len(checkpoints) + 1, **value,
                 "saved_at": now, "operation_id": operation_id}]
-            if record["coding_workspace"]:
-                step["coding_checkpoint_count"] = consumed + 1
-            else:
-                finding = _finding(summary)
-                recent = step.get("result_digests", [])
-                new_results = [digest for digest in result_digests if digest not in recent]
-                if new_results:
-                    step["result_digests"] = (recent + new_results)[-RECENT_WORK_RESULTS:]
-                if new_results or (finding and all(_finding(item["summary"]) != finding for item in checkpoints)):
-                    self._renew_operations(record)
-                    consumed = 0
-                step["checkpoint_count"] = consumed + 1
+            step["coding_checkpoint_count" if record["coding_workspace"] else "checkpoint_count"] = consumed + 1
             if len(history) > MAX_WORK_CHECKPOINTS:
                 history = [dict(item, number=i) for i, item in enumerate(history[-MAX_WORK_CHECKPOINTS:], 1)]
             step["work_checkpoints"] = history
@@ -1814,7 +1863,9 @@ class AgentsRepository:
             if record["attempts"] - record["attempt_base"] >= max_attempts:
                 raise AgentTaskError("This run reached its retry limit. Cancel, then use Run again.")
             if _operations_left(record) <= 0:
-                raise AgentTaskLimitError("Agent operation allowance exhausted.")
+                # Receiving the missing input is progress, even if the
+                # question used the last reservation in the old window.
+                self._renew_operations(record)
             now = _stamp(self._clock())
             self._conn.execute(
                 "UPDATE app_agent_input_requests SET answer=?,answered_at=?,answer_revision=? "
@@ -1848,6 +1899,28 @@ class AgentsRepository:
                 self._save(record)
                 insert_agent_notice(self._conn, record, created_at=record["updated_at"])
                 return self._public(record)
+
+        return await asyncio.to_thread(self._transaction, work)
+
+    async def pause_stalled(self, *, task_id: str, lease_token: str, fence: int, error: str) -> dict:
+        """Fence a stalled worker without discarding pending actions or charging a retry."""
+        error = _text(error, maximum=2000, name="pause reason")
+
+        def work() -> dict:
+            record = self._lease(task_id, lease_token, fence)
+            self._account(record)
+            if record["attempt_base"] < record["attempts"]:
+                record["attempt_base"] += 1
+            # Only an owner decision can requeue this task. Resume must be
+            # able to run even when the previous window was fully spent.
+            self._renew_operations(record)
+            work_step = record["steps"][1]
+            if work_step["status"] == "running":
+                work_step["coding_checkpoint_count" if record["coding_workspace"] else "checkpoint_count"] = 0
+            record.update(status="paused", error=error, fence=fence + 1)
+            self._clear_lease(record)
+            self._save(record)
+            return self._public(record)
 
         return await asyncio.to_thread(self._transaction, work)
 
@@ -1948,6 +2021,8 @@ class AgentsRepository:
             if action in {"resume", "rerun", "redirect", "approve"}:
                 self._context(record)
             self._account(record)
+            if action in {"pause", "resume", "cancel"}:
+                record["error"] = ""
             if action == "pause":
                 # Keep an auditable new attempt number on resume, but don't
                 # charge the owner for interrupting a healthy attempt. A queued
@@ -1987,16 +2062,11 @@ class AgentsRepository:
                     )
                 self._budget(record)
                 limits = record["limits"].copy()
-                if record["coding_workspace"]:
-                    # Adopt the server's current coding allowance, including
-                    # for older exhausted tasks. Keep receipts and active time.
-                    limits["operation_base"] = record["operations"]
-                    if admission_limits is not None and "max_operations" in admission_limits:
-                        limits["max_operations"] = queue_limits["max_operations"]
-                elif _operations_left(record) <= 0:
-                    raise AgentTaskLimitError("Agent operation allowance exhausted.")
-                elif record["operation_base"]:
-                    limits["operation_base"] = record["operation_base"]
+                # Deliberate retries open a fresh window, including older
+                # exhausted tasks. Keep cumulative receipts and active time.
+                limits["operation_base"] = record["operations"]
+                if admission_limits is not None and "max_operations" in admission_limits:
+                    limits["max_operations"] = queue_limits["max_operations"]
                 self._conn.execute(
                     "UPDATE app_agent_tasks SET limits_json=? WHERE task_id=?",
                     (json.dumps(limits), task_id),
@@ -2006,6 +2076,8 @@ class AgentsRepository:
                 record["attempt_base"] = record["attempts"]
                 record["input_request_base"] = record["input_request_count"]
                 self._invalidate_release(record)
+                for step in record["steps"]:
+                    step.pop("result_digests", None)
                 # Continue unfinished work; a fully finished report gets fresh
                 # Work/Review while its committed Plan remains reusable.
                 if all(step["status"] == "completed" for step in record["steps"]):
@@ -2017,7 +2089,6 @@ class AgentsRepository:
                             step.pop("progress", None)
                             step.pop("work_checkpoints", None)
                             step.pop("checkpoint_count", None)
-                            step.pop("result_digests", None)
                             step.pop("pending_zip", None)
                             step.pop("coding_checkpoint_count", None)
                             step.pop("coding_edit_revision", None)

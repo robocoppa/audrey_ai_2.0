@@ -83,6 +83,40 @@ async def test_redirect_preserves_answer_dismisses_open_question_and_replans_sam
     assert "directions" not in listing.text and direction["instruction"] not in listing.text
 
 
+@pytest.mark.parametrize("private", [False, True])
+async def test_stalled_workspace_recovery_keeps_agent_paused_until_resumed(agents, private):
+    user_id = agents.owners[0].user_id
+    agents.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await agents.store.projects.create(user_id=user_id, name="Library", private_required=private)
+    created = await _create(agents, project_id=project.project_id, coding_workspace=True)
+    assert created.status_code == 201
+    repo = agents.store.agents
+    claim = await _step(agents, await repo.claim(), "plan")
+    _edit(agents.store, user_id=user_id, project_id=project.project_id,
+          expected_revision=0, changes={"lib.py": "total = 1\n"})
+    reason = "The agent made no progress. Resume or change direction."
+    paused = await repo.pause_stalled(**_lease(claim), error=reason)
+    assert paused["status"] == "paused" and paused["error"] == reason
+    detail = f"/api/agents/{claim['id']}"
+    url = f"{detail}/workspace.zip"
+    params = {"expected_revision": paused["revision"]}
+    assert (await agents.client.get(url, params={"expected_revision": claim["revision"]})).status_code == 409
+    agents.current[0] = agents.owners[1]
+    assert (await agents.client.get(url, params=params)).status_code == 404
+    agents.current[0] = agents.owners[0]
+    before = agents.store._conn.total_changes
+    response = await agents.client.get(url, params=params)
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == 'attachment; filename="workspace-r1.zip"'
+    assert agents.store._conn.total_changes == before
+    assert (await agents.client.get(detail)).json() == paused
+    resumed = (await _action(agents, paused, "resume")).json()
+    assert resumed["status"] == "queued" and not resumed["error"]
+    assert (await agents.client.get(url, params=params)).status_code == 409
+    manual = (await _action(agents, resumed, "pause")).json()
+    assert (await agents.client.get(url, params={"expected_revision": manual["revision"]})).status_code == 409
+
+
 async def _pending_release(state, *, private=False):
     user_id = state.owners[0].user_id
     state.app.state.cfg.raw["private_processing"] = {"enabled": True}
@@ -111,6 +145,25 @@ async def _pending_release(state, *, private=False):
     assert approval["status"] == "pending" and approval["current"]
     assert approval["revision"] == 1 and approval["sha256"] == digest
     return task, owner
+
+
+@pytest.mark.parametrize("waiting_for", ["question", "approval"])
+async def test_stale_error_cannot_unlock_workspace_recovery_while_waiting(agents, waiting_for):
+    if waiting_for == "approval":
+        task, _ = await _pending_release(agents)
+    else:
+        user_id = agents.owners[0].user_id
+        project = await agents.store.projects.create(user_id=user_id, name="Library")
+        await _create(agents, project_id=project.project_id, coding_workspace=True)
+        claim = await agents.store.agents.claim()
+        _edit(agents.store, user_id=user_id, project_id=project.project_id,
+              expected_revision=0, changes={"lib.py": "total = 1\n"})
+        task = await agents.store.agents.request_input(**_lease(claim), question="Which items?")
+    with agents.store._lock, write_transaction(agents.store._conn):
+        agents.store._conn.execute("UPDATE app_agent_tasks SET error='Old error' WHERE task_id=?", (task["id"],))
+    response = await agents.client.get(f"/api/agents/{task['id']}/workspace.zip",
+                                       params={"expected_revision": task["revision"]})
+    assert response.status_code == 409
 
 
 @pytest.mark.parametrize("private", [False, True])

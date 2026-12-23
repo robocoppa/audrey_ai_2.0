@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 22, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
+**December 23, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -381,6 +381,9 @@ Each milestone ends with an observable result.
   - [x] Give stalled Work one focused local implementation edit using
     grouped failures and current source. Retest a saved change and
     return control to Work. Check reruns and concurrent edits offline.
+  - [x] Keep tools available across long Work and Review sessions. Renew
+    the operation window as new results arrive and pause repeated work
+    with the Plan, committed changes and diagnostics intact.
   - [ ] Confirm the coding agent repairs the Project on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat
@@ -406,6 +409,22 @@ successful edits advance that revision for later actions in the batch.
 A rejected edit invalidates later writes in the same decision. If a write
 commits but its reply times out, Audrey reloads the saved state on the same
 worker claim.
+
+Work and Review can keep calling tools while they make progress. The
+default reminder intervals are six rounds for ordinary tasks and twelve
+for coding. A coding save at a handoff can start a new pass. Reads and
+errors go back to the model with tools available. As the context fills,
+Audrey shortens or removes older batches together with their tool replies.
+The owner's request and directions stay in context.
+
+The operation window measures activity since the last new evidence.
+Distinct file pages, calculator results and saved changes can renew it.
+Audrey retains recent result hashes per stage and excludes changing
+timestamps, repeated tests and draft notes from this credit. Short cycles
+trigger a warning to the model. Persistent repetition or inactivity pauses
+the agent for **Resume** or **Change direction**. A paused coding agent
+can also offer an unverified download of the latest Project source.
+Publishing a verified ZIP still requires both checks on its exact revision.
 
 After a pause or worker restart, Audrey finishes pending actions before
 asking the local model for another decision. Owner pauses preserve the

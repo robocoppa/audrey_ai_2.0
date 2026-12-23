@@ -129,7 +129,7 @@ async def test_test_only_pass_can_handoff_once_without_an_edit_or_a_valid_note(s
     task = await state.store.agents.create(
         **owner, coding_workspace=True, objective="Run tests twice and report both failures.", request_id="test-only",
     )
-    state.app.state.cfg.raw["agent_tasks"]["max_coding_tool_rounds"] = 2 if malformed else 1
+    state.app.state.cfg.raw["agent_tasks"]["coding_checkpoint_interval_rounds"] = 2 if malformed else 1
     state.responses.extend([_answer("Run the tests twice."), _coding_call(action="test", revision=1)])
     if malformed:
         state.responses.append(_answer('{"work_checkpoint":{"summary":"NEVER_STORE_THIS"}}'))
@@ -149,7 +149,11 @@ async def test_test_only_pass_can_handoff_once_without_an_edit_or_a_valid_note(s
     checkpoint, = saved["steps"][1]["work_checkpoints"]
     assert "revision 1" in checkpoint["summary"] and "failed" in checkpoint["summary"]
     assert "SECRET_DIAGNOSTIC" not in str(checkpoint) and "NEVER_STORE_THIS" not in str(saved)
-    resumed = _task_context(_content_requests(state)[3 if malformed else 2])
+    calls = _content_requests(state)
+    resumed_at = 3 if malformed else 2
+    assert all("coding_workspace" in {tool["function"]["name"] for tool in call["tools"]}
+               for call in calls[1:resumed_at + 2])
+    resumed = _task_context(calls[resumed_at])
     assert resumed["work_checkpoints"] == [checkpoint]
     assert resumed["current_workspace"]["test_result"]["status"] == "failed"
 
@@ -181,7 +185,8 @@ async def test_failed_suite_gives_review_a_targeted_pass_even_without_a_model_fi
     assert _task_context(retry)["failure_locations"] == locations
     assert "Python tests failed on revision 1" in _task_context(retry)["previous_review_finding"]
     saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and "Review stopped at workspace revision 1" in saved["error"]
+    assert saved["status"] == "paused" and "Review stopped at workspace revision 1" in saved["error"]
+    assert not saved.get("outputs") and not saved["result"]
     assert "1 failure, 0 errors" in saved["error"]
     assert "failure_locations" not in saved["test_result"]
     assert "UNTRUSTED_OUTPUT" not in str([check, final, saved["error"], await _activity(state, task)])

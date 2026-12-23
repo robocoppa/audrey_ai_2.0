@@ -114,7 +114,7 @@ export function AgentWorkspaceDownload({ task }: { task: AgentTask }) {
   return <div className="agents-error agents-workspace-recovery">
     <div>
       {task.error ? <div role="alert">{task.error}</div> : null}
-      <small id="workspace-download-help">Get the Project’s latest saved source, including any later edits, without rerunning the agent.</small>
+      <small id="workspace-download-help">Unverified ZIP of the Project’s latest saved source, including any later edits. Downloading leaves the agent unchanged.</small>
       {error ? <div role="alert">{error}</div> : null}
     </div>
     <button className="agents-secondary" type="button" disabled={downloading}

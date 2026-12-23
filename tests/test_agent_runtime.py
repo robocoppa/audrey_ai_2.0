@@ -8,9 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from audrey.agent_dispatch import AgentDispatchStoppedError, AgentInputRequest, AgentWorkCheckpoint
+from audrey.agent_dispatch import (
+    AgentDispatchStoppedError,
+    AgentInputRequest,
+    AgentReviewRepair,
+    AgentWorkCheckpoint,
+)
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
+from audrey.app_state.agents import AgentTaskConflictError
 
 
 class Clock:
@@ -74,7 +80,7 @@ def _runtime(state, executor, **kwargs):
     return AgentRuntime(state.store.agents, executor, poll_seconds=0.01, **kwargs)
 
 
-async def test_rerun_preserves_saved_plan_and_identifies_exhausted_operations(state):
+async def test_rerun_preserves_saved_plan_and_reopens_the_operation_window(state):
     task = await _create(state, limits={"max_operations": 3})
     dispatched = []
 
@@ -90,12 +96,10 @@ async def test_rerun_preserves_saved_plan_and_identifies_exhausted_operations(st
     assert first["error"] == "Work did not finish."
     assert (await _control(state, task, "rerun"))["id"] == task["id"]
     assert await runtime.run_once()
-    failed = await _get(state, task)
-    assert failed["status"] == "failed" and failed["attempts"] == 2
-    assert failed["error"] == "Agent operation allowance exhausted."
-    assert failed["steps"][0] == first["steps"][0]
-    assert failed["steps"][1]["status"] == "completed"
-    assert dispatched == ["plan", "research", "research"]
+    saved = await _get(state, task)
+    assert saved["status"] == "completed" and saved["attempts"] == 2
+    assert not saved["error"] and saved["steps"][0] == first["steps"][0]
+    assert dispatched == ["plan", "research", "research", "review"]
 
 
 async def test_waiting_for_input_survives_restart_and_releases_compute_until_answer(state):
@@ -514,8 +518,11 @@ async def test_work_checkpoint_limit_stops_unfinished_work_without_completing_it
     assert await runtime.run_once() and not await runtime.run_once()
     saved = await _get(state, task)
     assert seen == ["plan", *(["research"] * (limit + 1))]
-    assert saved["status"] == "failed" and saved["attempts"] == 1 and saved["result"] == ""
-    assert saved["error"] == "Work reached its checkpoint limit before finishing."
+    assert saved["attempts"] == 1 and saved["result"] == ""
+    if limit:
+        assert saved["status"] == "paused" and "progress" in saved["error"]
+    else:
+        assert saved["status"] == "failed" and saved["error"] == "Work reached its checkpoint limit before finishing."
     assert len(saved["steps"][1].get("work_checkpoints", [])) == limit
 
 
@@ -782,7 +789,7 @@ async def test_shutdown_and_stall_timeout_bound_a_cancellation_resistant_provide
             await asyncio.wait_for(cancelled.wait(), timeout=2)
         await asyncio.wait_for(runtime.stop(), timeout=2)
         assert cancelled.is_set() and not returned.is_set()
-        assert (await _get(state, task))["status"] == ("failed" if stalled else "queued")
+        assert (await _get(state, task))["status"] == ("paused" if stalled else "queued")
     finally:
         release.set()
         await asyncio.wait_for(returned.wait(), timeout=2)
@@ -932,7 +939,7 @@ async def test_saved_work_can_progress_across_multiple_stall_windows(state):
     assert len(saved["steps"][1]["work_checkpoints"]) == 3
 
 
-async def test_step_timeout_cancels_the_executor_and_saves_a_safe_terminal_error(state):
+async def test_step_timeout_cancels_the_executor_and_pauses_without_losing_work(state):
     task = await _create(state)
     stopped = asyncio.Event()
 
@@ -944,7 +951,7 @@ async def test_step_timeout_cancels_the_executor_and_saves_a_safe_terminal_error
 
     await _runtime(state, execute, step_timeout_seconds=0.02).run_once()
     saved = await _get(state, task)
-    assert stopped.is_set() and saved["status"] == "failed"
+    assert stopped.is_set() and saved["status"] == "paused"
     assert "made no progress" in saved["error"]
 
 
@@ -962,7 +969,7 @@ async def test_earlier_request_timeout_names_the_stage_and_keeps_the_saved_plan(
     assert saved["error"] == "A request timed out during Work. Use Run again to continue from saved work."
 
 
-async def test_server_operation_allowance_stops_before_the_next_model_step(state):
+async def test_completed_stages_can_advance_even_at_the_end_of_an_operation_window(state):
     task = await _create(state, limits={"max_operations": 1})
     seen = []
 
@@ -972,8 +979,74 @@ async def test_server_operation_allowance_stops_before_the_next_model_step(state
 
     await _runtime(state, execute).run_once()
     saved = await _get(state, task)
-    assert seen == ["plan"] and saved["status"] == "failed"
+    assert seen == ["plan", "research", "review"] and saved["status"] == "completed"
     assert saved["steps"][0]["result"] == "Saved plan"
+
+
+@pytest.mark.parametrize("action", ["resume", "redirect", "cancel"])
+async def test_stall_fences_old_lease_and_keeps_owner_controls_usable_after_restart(state, action):
+    task = await _create(state, limits={"max_operations": 3})
+    stages = []
+    old = {}
+
+    async def execute(current, step_id):
+        stages.append(step_id)
+        if step_id == "research" and not old:
+            old.update(_lease(current))
+            await state.store.agents.save_work_progress(**old, note="Retained partial work.")
+            await state.store.agents.reserve_operation(**old, step_id="research")
+            await state.store.agents.reserve_operation(**old, step_id="research")
+            pytest.fail("An unproductive pass must yield control.")
+        return f"Saved {step_id}."
+
+    assert await _runtime(state, execute, max_attempts=1).run_once()
+    saved = await _get(state, task)
+    assert saved["status"] == "paused" and "Resume" in saved["error"]
+    assert saved["steps"][0]["result"] == "Saved plan."
+    assert saved["steps"][1]["status"] == "pending" and saved["steps"][1]["progress"]["note"] == "Retained partial work."
+    assert stages == ["plan", "research"]
+    with pytest.raises(AgentTaskConflictError):
+        await state.store.agents.reserve_operation(**old, step_id="research")
+
+    state.store.close()
+    state.store = ApplicationStore(state.path)
+    state.store.agents._clock = state.clock
+    runtime = _runtime(state, execute, max_attempts=1)
+    assert not await runtime.run_once()
+    controlled = await state.store.agents.control(
+        user_id=state.owner.user_id, task_id=saved["id"], expected_revision=saved["revision"], action=action,
+        max_attempts=1, instruction="Summarize only." if action == "redirect" else None,
+    )
+    assert not controlled["error"]
+    if action == "cancel":
+        assert controlled["status"] == "cancelled" and not await runtime.run_once()
+        return
+    assert await runtime.run_once()
+    assert (await _get(state, task))["status"] == "completed"
+    assert stages[2:] == (["plan"] if action == "redirect" else []) + ["research", "review"]
+
+
+@pytest.mark.parametrize("revision", [None, 7])
+async def test_repeated_review_repair_pauses_and_resumes_at_review(state, revision):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _create(state, coding_workspace=True, project_id=project.project_id)
+    stages = []
+
+    async def execute(current, step_id):
+        stages.append(step_id)
+        if step_id == "review" and current["attempts"] == 1:
+            return AgentReviewRepair("Outstanding change.", edited_revision=revision)
+        return f"Saved {step_id}."
+
+    runtime = _runtime(state, execute, max_attempts=1)
+    assert await runtime.run_once()
+    paused = await _get(state, task)
+    assert paused["status"] == "paused" and "Review" in paused["error"]
+    assert paused["steps"][1]["result"] == "Saved research."
+    await _control(state, paused, "resume")
+    assert await runtime.run_once()
+    assert (await _get(state, task))["status"] == "completed"
+    assert stages == ["plan", "research", "review", "review", "review"]
 
 
 async def test_server_active_time_allowance_cancels_inflight_work(state):

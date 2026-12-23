@@ -111,10 +111,10 @@ def test_zero_runnable_cases_explain_the_exact_failed_check(root, skipped, expec
     assert len(f"Revision {2**63-1} needs repair. {advice}".encode()) <= WORK_CHECKPOINT_NEXT_STEP_BYTES
 
 
-@pytest.mark.parametrize(("nested_tests", "rerun"), [(False, False), (True, False), (False, True)],
-                         ids=["empty-suite", "missing-root", "failed-then-rerun"])
+@pytest.mark.parametrize(("nested_tests", "resume"), [(False, False), (True, False), (False, True)],
+                         ids=["empty-suite", "missing-root", "paused-then-resumed"])
 async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
-    file_state, tmp_path, monkeypatch, nested_tests, rerun,
+    file_state, tmp_path, monkeypatch, nested_tests, resume,
 ):
     s = file_state
     files = {"counter.py": "def count(items): return len(items)\n"}
@@ -125,7 +125,7 @@ async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
         _coding_call(action="test", revision=1),
         _answer("The suite passed."),  # Only the worker result counts.
     ])
-    if rerun:
+    if resume:
         s.responses.append(_answer("No edits needed."))
     s.responses.extend([
         _coding_call(action="apply", expected_revision=1, changes=[
@@ -142,12 +142,16 @@ async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         runtime = AgentRuntime(s.store.agents, s.executor)
         assert await runtime.run_once()
-        if rerun:
+        if resume:
             stopped = await s.store.agents.get(**owner)
-            assert stopped["status"] == "failed" and not stopped.get("outputs")
+            assert stopped["status"] == "paused" and not stopped.get("outputs")
+            assert "left the source unchanged" in stopped["error"]
             assert stopped["test_result"]["status"] == "no_tests" and "acceptance_result" not in stopped
-            queued = await s.store.agents.control(**owner, action="rerun", expected_revision=stopped["revision"])
+            assert not await runtime.run_once()
+            queued = await s.store.agents.control(**owner, action="resume", expected_revision=stopped["revision"])
+            assert queued["status"] == "queued" and not queued["error"]
             assert queued["steps"][0] == stopped["steps"][0]
+            assert queued["steps"][1]["work_checkpoints"] == stopped["steps"][1]["work_checkpoints"]
             restart = len(_content_requests(s))
             assert await runtime.run_once()
             resumed = _task_context(_content_requests(s)[restart])
@@ -173,7 +177,7 @@ async def test_missing_root_acceptance_returns_to_work_and_rechecks_both_runs(
     assert not s.responses
 
 
-async def test_failed_module_load_keeps_exact_source_for_repair_on_rerun(file_state, tmp_path, monkeypatch):
+async def test_failed_module_load_keeps_exact_source_for_repair_on_resume(file_state, tmp_path, monkeypatch):
     s = file_state
     broken = "setting = missing_default\n" + _FILES["test_acceptance.py"]
     owner = await _create(s, files={
@@ -195,14 +199,14 @@ async def test_failed_module_load_keeps_exact_source_for_repair_on_rerun(file_st
 
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
-        failed = await s.store.agents.get(**owner)
-        assert failed["status"] == "failed" and not failed.get("outputs")
-        assert "1 error before any tests ran" in failed["error"]
-        assert "left the source unchanged" in failed["error"]
-        assert "Check module loading" not in failed["error"]
-        assert "Check module loading" in failed["steps"][1]["work_checkpoints"][-1]["next_step"]
-        assert "repair_source" not in failed["test_result"]
-        for value in (failed["error"], str(failed["steps"][1]["work_checkpoints"])):
+        paused = await s.store.agents.get(**owner)
+        assert paused["status"] == "paused" and not paused.get("outputs")
+        assert "1 error before any tests ran" in paused["error"]
+        assert "left the source unchanged" in paused["error"]
+        assert "Check module loading" not in paused["error"]
+        assert "Check module loading" in paused["steps"][1]["work_checkpoints"][-1]["next_step"]
+        assert "repair_source" not in paused["test_result"]
+        for value in (paused["error"], str(paused["steps"][1]["work_checkpoints"])):
             assert "missing_default" not in value and "Untrusted console" not in value
         calls = _content_requests(s)
         direct = next(json.loads(m["content"]) for req in calls for m in req["messages"]
@@ -211,7 +215,7 @@ async def test_failed_module_load_keeps_exact_source_for_repair_on_rerun(file_st
         assert source["revision"] == 1 and source["path"] == "test_acceptance.py"
         assert source["line"] == 1 and source["text"] == broken
         assert _task_context(calls[-1])["repair_source"] == source
-        await s.store.agents.control(**owner, action="rerun", expected_revision=failed["revision"])
+        await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
         s.responses.extend([
             _coding_call(action="replace", expected_revision=1, path="test_acceptance.py",
                          old_text="setting = missing_default", new_text="setting = 1"),
@@ -301,7 +305,7 @@ async def test_unsupported_stall_edit_never_retests_or_publishes(file_state, tmp
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
-    assert saved["status"] == "failed" and "left the source unchanged" in saved["error"]
+    assert saved["status"] == "paused" and "left the source unchanged" in saved["error"]
     assert len(jobs) == 1 and not s.responses and not saved.get("outputs")
     assert saved["test_result"]["current"] and saved["test_result"]["revision"] == 1
 
@@ -317,13 +321,14 @@ async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state,
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
-    assert saved["status"] == "failed" and "Revision 2 needs repair" in saved["error"]
+    assert saved["status"] == "paused" and "Revision 2 needs repair" in saved["error"]
+    assert "The last focused edit did not improve verification." in saved["error"]
     assert [j["revision"] for j in jobs] == [1, 2] and not saved.get("outputs") and not s.responses
     assert saved["steps"][1]["work_checkpoints"][-1]["label"] == "Python repair still blocked"
     assert _task_context(_content_requests(s)[-1])["current_workspace"]["revision"] == 2
 
 
-async def test_rerun_rebuilds_grouped_repair_from_the_current_revision(file_state, tmp_path, monkeypatch):
+async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s, files={**_FILES, "formatter.py": "def label(n): return n\n"})
     s.responses.extend([_answer("Done."), _answer("Investigated."), _proposal(action="skip")])
@@ -342,8 +347,8 @@ async def test_rerun_rebuilds_grouped_repair_from_the_current_revision(file_stat
         runtime = AgentRuntime(s.store.agents, s.executor)
         assert await runtime.run_once()
         stopped = await s.store.agents.get(**owner)
-        assert stopped["status"] == "failed" and not stopped.get("outputs")
-        queued = await s.store.agents.control(**owner, action="rerun", expected_revision=stopped["revision"])
+        assert stopped["status"] == "paused" and not stopped.get("outputs")
+        queued = await s.store.agents.control(**owner, action="resume", expected_revision=stopped["revision"])
         assert queued["steps"][0] == stopped["steps"][0]
         s.responses.extend([
             _answer("Read the code."), _proposal(), _answer("Another problem."),
@@ -465,7 +470,8 @@ async def test_release_does_not_accept_missing_skipped_failed_or_unrelated_evide
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
-    assert saved["status"] == "failed" and not saved.get("outputs") and not saved["result"]
+    expected_status = "paused" if outcome in {"skip", "empty", "failed"} else "failed"
+    assert saved["status"] == expected_status and not saved.get("outputs") and not saved["result"]
     assert "hidden guest message" not in saved["error"]
     with s.store._lock:
         work = next(item for item in s.store.agents._load(**owner)["steps"] if item["id"] == "research")

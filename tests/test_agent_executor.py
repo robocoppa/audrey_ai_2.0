@@ -488,8 +488,7 @@ async def test_every_step_uses_only_local_qwen_and_only_research_has_public_tool
     if step_id in {"plan", "research"}:
         assert supplied.pop("remaining_clarifications") == 3
     if step_id == "research":
-        assert supplied.pop("work_checkpoint_limit") == 3
-        assert supplied.pop("remaining_work_checkpoints") == 3
+        assert supplied.pop("checkpoints_enabled") is True
     assert supplied == {
         "objective": task["objective"],
         "current_stage": {"plan": "Plan", "research": "Work", "review": "Review"}[step_id],
@@ -831,7 +830,7 @@ async def test_coding_retry_after_full_work_history_starts_with_real_syntax_loca
     assert f"{path} line 1452" in history[-1]["next_step"]
     first, read, check, resumed, _, review, final = _content_requests(s)
     context = _task_context(first)
-    assert context["current_stage"] == "Work" and context["remaining_work_checkpoints"] == 3
+    assert context["current_stage"] == "Work" and context["checkpoints_enabled"]
     assert "Unterminated triple-quoted string" in context["next_work_step"]
     assert context["next_work_step"] != "Export a ZIP."
     issue, = context["current_workspace"]["python_syntax_issues"]
@@ -839,7 +838,7 @@ async def test_coding_retry_after_full_work_history_starts_with_real_syntax_loca
     page = json.loads(next(m["content"] for m in read["messages"] if m["role"] == "tool"))
     assert page["start"] == issue["read_offset"] and page["eof"] and page["text"].endswith("Check the input")
     assert _task_context(check)["current_workspace"] == context["current_workspace"]
-    assert _task_context(resumed)["remaining_work_checkpoints"] == 2
+    assert _task_context(resumed)["checkpoints_enabled"]
     assert _task_context(resumed)["next_work_step"] == history[-1]["next_step"]
     for call in (review, final):
         evidence = _task_context(call)["current_workspace"]
@@ -863,8 +862,8 @@ async def test_coding_handoff_does_not_discard_a_final_read_or_failed_tool(state
     state.responses.extend([_save_module(1), last, _answer("Checked the result."), _coding_status()])
     assert await state.executor(task, "research") == "Checked the result."
     _, _, final, check = _content_requests(state)
-    assert not final.get("tools") and not state.responses
-    tool = json.loads(final["messages"][-2]["content"])
+    assert final.get("tools") and not state.responses
+    tool = json.loads(final["messages"][-1]["content"])
     if last_action == "read":
         assert "VERSION = 1" in tool["text"]
     else:
@@ -940,7 +939,7 @@ async def test_coding_productive_revisions_outlive_history_but_no_op_cannot_rene
     ])
     assert await AgentRuntime(s.store.agents, s.executor, max_work_checkpoints=1).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and "changes are unfinished" in saved["error"] and not s.responses
+    assert saved["status"] == "paused" and "without recording new progress" in saved["error"] and not s.responses
     checkpoints = saved["steps"][1]["work_checkpoints"]
     assert [item["number"] for item in checkpoints] == list(range(1, 6))
     assert [item["summary"] for item in checkpoints] == [f"Saved workspace revision {n}." for n in range(3, 8)]
@@ -1079,7 +1078,8 @@ async def test_coding_focused_repair_rejects_unsafe_or_unconfirmed_changes(file_
         s.responses.append(_repair_proposal("still incomplete"))
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**args)
-    assert saved["status"] == ("cancelled" if failure == "cancel" else "failed") and not s.responses, saved
+    expected_state = {"cancel": "cancelled", "concurrent": "failed"}.get(failure, "paused")
+    assert saved["status"] == expected_state and not s.responses, saved
     assert not saved.get("outputs") and "private, broken" not in str(saved)
     with s.store._lock:
         snapshot = s.store.coding_workspaces.snapshot_locked(**owner)
@@ -1159,7 +1159,7 @@ async def test_coding_review_has_one_fresh_pass_with_untrusted_finding_and_reche
         s.responses.extend([_answer("Still absent."), gap])
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
-    assert saved["status"] == ("completed" if repair else "failed") and not s.responses
+    assert saved["status"] == ("completed" if repair else "paused") and not s.responses
     assert saved["steps"][1]["result"] == "Saved version 1." and finding not in saved["error"]
     second_pass = _content_requests(s)[5]
     assert finding in _task_context(second_pass)["previous_review_finding"]
@@ -1262,7 +1262,7 @@ async def test_unfinished_coding_at_round_limit_continues_work_from_checkpoint(f
     assert "No revision" in checkpoint["summary"] and "changes" in checkpoint["next_step"]
     assert edit["summary"] == "Saved workspace revision 1."
     plan, first, stopped, check, resumed, final, verify, review, last = _content_requests(s)
-    assert first["tools"] and not stopped.get("tools") and final["tools"]
+    assert first["tools"] and stopped.get("tools") and final["tools"]
     assert "work_checkpoint" not in stopped["messages"][-1]["content"]
     assert _task_context(final)["current_workspace"]["revision"] == 1
     assert _task_context(final)["next_work_step"] == edit["next_step"]
@@ -1411,7 +1411,8 @@ async def test_coding_missing_zip_never_bypasses_source_or_publication_checks(fi
     s.on_chat = during_review
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and not saved["result"] and not s.responses, saved
+    expected_state = "paused" if problem in {"inspection", "unrequested"} else "failed"
+    assert saved["status"] == expected_state and not saved["result"] and not s.responses, saved
     assert saved["steps"][1]["status"] == "completed"
     expected = {"changed": "Project changed", "quota": "Free space", "deleted": "unavailable",
                 "mismatch": "contents differ", "inspection": "inspection is unfinished", "unrequested": "ZIP"}
@@ -1489,7 +1490,7 @@ async def test_read_only_coding_report_cannot_finish_an_unfulfilled_export(file_
     ])
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and "ZIP" in saved["error"]
+    assert saved["status"] == "paused" and "ZIP" in saved["error"]
     assert not saved["result"] and not saved.get("outputs") and not saved["steps"][2]["result"]
     assert len(saved["steps"][1]["work_checkpoints"]) == 1
     assert json.loads(_content_requests(s)[-1]["messages"][-1]["content"])["saved_downloads"] == []
@@ -1511,7 +1512,7 @@ async def test_coding_review_with_missing_edits_keeps_work_and_stops(file_state)
     ])
     assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and "changes are unfinished" in saved["error"]
+    assert saved["status"] == "paused" and "changes are unfinished" in saved["error"]
     assert saved["outputs"][0]["current"] and saved["steps"][1]["status"] == "completed"
     assert not saved["result"] and not saved["steps"][2]["result"]
 
@@ -1607,7 +1608,7 @@ async def test_ordinary_cutoff_retries_one_turn_without_replaying_tools(file_sta
     s.responses.extend([_file_call(), httpx.Response(200, content=partial + cutoff), _answer("Notes saved.")])
     assert await s.executor(task, stage) == "Notes saved."
     first, interrupted, retry = _content_requests(s)
-    assert first["tools"] and bool(retry.get("tools")) == (rounds > 1)
+    assert first["tools"] and retry.get("tools")
     assert retry.get("tools") == interrupted.get("tools")
     assert retry["messages"][1:] == interrupted["messages"][1:]
     assert "DISCARDED_DRAFT" not in json.dumps(retry)
@@ -1863,7 +1864,7 @@ async def test_stalled_admitted_generation_stops_and_releases_both_slots(state):
     runtime = AgentRuntime(state.store.agents, state.executor, step_timeout_seconds=0.15)
     assert await asyncio.wait_for(runtime.run_once(), 2)
     saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert stopped.is_set() and saved["status"] == "failed" and "made no progress" in saved["error"]
+    assert stopped.is_set() and saved["status"] == "paused" and "made no progress" in saved["error"]
     assert not state.app.state.gate.pressure_snapshot()["in_use"]
     assert not state.app.state.inflight.pressure_snapshot()["in_use"]
 
@@ -1891,10 +1892,8 @@ async def test_coding_review_refreshes_zip_even_on_last_round(file_state, privat
     assert "Workspace revision 3" in saved["result"]
     assert _task_context(_content_requests(s)[4])["current_output_files"][0]["workspace_revision"] == 1
     final, check = _content_requests(s)[-2:]
-    if last_round:
-        assert not final.get("tools") and "refreshed the saved ZIP from workspace revision 3" in final["messages"][0]["content"]
-        assert new["file_id"] in final["messages"][0]["content"]
-        assert old["file_id"] not in final["messages"][0]["content"]
+    assert final.get("tools")
+    assert new["file_id"] not in json.dumps(final)
     assert json.loads(check["messages"][-1]["content"])["saved_downloads"] == ["library.zip"]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
         detail = await client.get(f"/api/agents/{task['id']}")
@@ -2056,7 +2055,7 @@ async def test_configured_coding_run_outlives_256_operations_and_reviews_the_exp
 
 
 @pytest.mark.parametrize("private", [False, True])
-async def test_coding_rerun_recovers_exhausted_review_with_the_same_zip(file_state, private):
+async def test_coding_review_renews_progress_on_first_zip_read_after_interruption(file_state, private):
     s = file_state
     if private:
         s.app.state.cfg.raw["private_processing"] = {"enabled": True}
@@ -2093,29 +2092,15 @@ async def test_coding_rerun_recovers_exhausted_review_with_the_same_zip(file_sta
         before = await client.get(output["download_url"])
         assert before.status_code == 200 and output["current"]
         read = _coding_call("read_output_file", file_id=output["file_id"])
-        s.responses.append(read)
-        assert await AgentRuntime(agents, s.executor).run_once()
-        failed = (await client.get(url)).json()
-        assert failed["status"] == "failed" and failed["attempts"] == 2, failed
-        assert "operation allowance exhausted" in failed["error"] and "Run again" in failed["error"]
-        assert [step["status"] for step in failed["steps"]] == ["completed", "completed", "pending"]
-        assert any(e["tool"] == "read_output_file" and e["state"] == "completed" for e in await _activity(s, failed))
-
-        config = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
-        s.app.state.cfg.raw["agent_tasks"] = config["agent_tasks"]
-        action = {"action": "rerun", "expected_revision": failed["revision"]}
-        queued = await client.post(f"{url}/actions", json=action)
-        assert queued.status_code == 200 and queued.json()["steps"] == failed["steps"], queued.text
-        assert (await client.post(f"{url}/actions", json=action)).status_code == 409
         s.responses.extend([read, _answer("Verified the module in the ZIP."), _coding_status()])
         assert await AgentRuntime(agents, s.executor).run_once()
         saved = (await client.get(url)).json()
-        assert saved["status"] == "completed" and saved["attempts"] == 3 and not s.responses, saved
-        assert {e["stage"] for e in await _activity(s, saved) if e["attempt"] == 3} == {"review"}
-        assert saved["steps"][:2] == failed["steps"][:2] and saved["outputs"] == [output]
+        assert saved["status"] == "completed" and saved["attempts"] == 2 and not s.responses, saved
+        assert {e["stage"] for e in await _activity(s, saved) if e["attempt"] == 2} == {"review"}
+        assert saved["steps"][:2] == interrupted["steps"][:2] and saved["outputs"] == [output]
         assert (await client.get(output["download_url"])).content == before.content
         row = s.store._conn.execute("SELECT limits_json,operations FROM app_agent_tasks").fetchone()
-        assert json.loads(row["limits_json"])["max_operations"] == 256
+        assert json.loads(row["limits_json"])["max_operations"] == 96
         assert row["operations"] > 96
         assert s.store._conn.execute("SELECT COUNT(*) FROM app_agent_operations").fetchone()[0] == row["operations"]
 
@@ -2455,7 +2440,7 @@ async def test_rechecks_live_access_before_retry(state, stage, coding):
     assert len(_content_requests(state)) == 1
 
 
-async def test_coding_review_retry_cannot_reopen_tools_after_last_round(state):
+async def test_coding_review_retry_keeps_tools_across_checkpoint_boundary(state):
     state.app.state.cfg.raw["agent_tasks"]["max_tool_rounds"] = 1
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
     task = await _step(state, "review", project_id=project.project_id, coding_workspace=True)
@@ -2465,7 +2450,7 @@ async def test_coding_review_retry_cannot_reopen_tools_after_last_round(state):
     ])
     assert await state.executor(task, "review") == "No files saved."
     first, interrupted, retry, check = _content_requests(state)
-    assert first["tools"] and not interrupted.get("tools") and not retry.get("tools")
+    assert first["tools"] and interrupted.get("tools") and retry.get("tools")
     assert not check.get("tools")
     assert retry["think"] is False and retry["messages"][1:] == interrupted["messages"][1:]
 

@@ -66,9 +66,12 @@ class CodingWorkspacesRepository:
         return {"revision": row["revision"], "files": json.loads(row["files_json"])}
 
     def recovery_snapshot_locked(self, *, user_id: str, task_id: str, expected_revision: int) -> dict:
-        """Read the failed Agent's authority and current Project head in one SQLite snapshot."""
+        """Read a failed or stalled Agent's authority and current Project head in one snapshot."""
         row = self._conn.execute(
-            "SELECT t.status,t.revision AS task_revision,t.private_required,p.project_id,w.revision,w.files_json "
+            "SELECT t.status,t.error,t.revision AS task_revision,t.private_required,p.project_id,w.revision,w.files_json,"
+            "json_extract(t.steps_json,'$[2].release_approval.status') AS approval_status,"
+            "EXISTS(SELECT 1 FROM app_agent_input_requests q WHERE q.task_id=t.task_id AND q.user_id=t.user_id "
+            "AND q.answer IS NULL AND q.dismissed_at IS NULL) AS waiting_for_input "
             "FROM app_agent_tasks t JOIN app_users u ON u.user_id=t.user_id "
             "JOIN app_agent_project_contexts c ON c.task_id=t.task_id AND c.user_id=t.user_id "
             "JOIN app_projects p ON p.project_id=c.project_id AND p.user_id=t.user_id "
@@ -80,7 +83,9 @@ class CodingWorkspacesRepository:
         ).fetchone()
         if row is None:
             raise AgentTaskAccessError("The coding workspace is unavailable.")
-        if row["status"] != "failed" or row["task_revision"] != expected_revision:
+        stalled = row["status"] == "paused" and bool(row["error"].strip())
+        if (row["task_revision"] != expected_revision or (row["status"] != "failed" and not stalled)
+                or row["approval_status"] == "pending" or row["waiting_for_input"]):
             raise AgentTaskConflictError("Agent task changed. Refresh before trying again.")
         return {"project_id": row["project_id"], "private_required": bool(row["private_required"]),
                 "revision": row["revision"] or 0, "files": json.loads(row["files_json"] or "{}")}

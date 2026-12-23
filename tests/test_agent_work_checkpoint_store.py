@@ -10,13 +10,15 @@ from test_agent_store import _create, _lease, _step
 from test_agent_store import state as state
 from test_coding_workspaces import _coding_task
 
-from audrey.agent_dispatch import MAX_WORK_CHECKPOINTS
+from audrey.agent_dispatch import MAX_WORK_CHECKPOINTS, RECENT_WORK_RESULTS
 from audrey.app_state import ApplicationStore
+from audrey.app_state.agent_actions import Command
 from audrey.app_state.agents import (
     AgentTaskAccessError,
     AgentTaskConflictError,
     AgentTaskContextError,
     AgentTaskError,
+    AgentTaskStalledError,
 )
 from audrey.tools.agent_coding_workspace import coding_workspace_handler, coding_workspace_scope
 
@@ -201,6 +203,97 @@ async def test_repeated_findings_cannot_extend_operations_with_new_labels_and_pa
         task = await _commit(state, task, operation, summary=summary, label=f"Part {i}", next_step=f"Do part {i+1}")
     with pytest.raises(AgentTaskError, match="operation allowance exhausted"):
         await agents.reserve_operation(**lease, step_id="research")
+
+
+async def test_fresh_findings_can_advance_at_the_boundary_with_bounded_history(state):
+    task, operation = await _work(state, limits={"max_operations": 1})
+    lease = _lease(task)
+    findings = ["North", "South", "East", "West", "Above", "Below", "Center"]
+    for index, summary in enumerate(findings):
+        if index:
+            operation = await state.store.agents.reserve_operation(**lease, step_id="research")
+        task = await _commit(state, task, operation, summary=summary, max_checkpoints=1)
+    saved = task["steps"][1]["work_checkpoints"]
+    assert [item["number"] for item in saved] == list(range(1, MAX_WORK_CHECKPOINTS + 1))
+    assert [item["summary"] for item in saved] == findings[-MAX_WORK_CHECKPOINTS:]
+    operation = await state.store.agents.reserve_operation(**lease, step_id="research")
+    with pytest.raises(AgentTaskStalledError):
+        await _commit(state, task, operation, summary="Center 2.", max_checkpoints=1)
+
+
+async def test_novel_tool_results_allow_same_summary_and_repeats_remain_charged_after_reopen(state):
+    task, operation = await _work(state, limits={"max_operations": 1})
+    lease = _lease(task)
+    agents = state.store.agents
+    for index in range(RECENT_WORK_RESULTS + 2):
+        if index:
+            operation = await agents.reserve_operation(**lease, step_id="research")
+        digest = f"{index:064x}"
+        assert await agents.record_tool_progress(**lease, stage="research", digests=(digest, digest))
+        task = await _commit(state, task, operation, max_checkpoints=1)
+    step = task["steps"][1]
+    assert len(step["work_checkpoints"]) == MAX_WORK_CHECKPOINTS
+    assert len(step["result_digests"]) == RECENT_WORK_RESULTS
+    assert step["checkpoint_count"] == 1 and digest not in repr(await _get(state, task))
+
+    path = state.store.path
+    state.store.close()
+    state.store = ApplicationStore(path)
+    agents = state.store.agents
+    agents._clock = state.clock
+    operation = await agents.reserve_operation(**lease, step_id="research")
+    assert not await agents.record_tool_progress(**lease, stage="research", digests=(digest,))
+    with pytest.raises(AgentTaskStalledError):
+        await _commit(state, task, operation, max_checkpoints=1)
+    with pytest.raises(AgentTaskStalledError):
+        await agents.reserve_operation(**lease, step_id="research")
+
+
+async def test_progress_is_fenced_private_and_scoped_to_the_active_stage(state):
+    task, _ = await _work(state, limits={"max_operations": 1})
+    lease = _lease(task)
+    agents = state.store.agents
+    digests = ("f" * 64,)
+    with pytest.raises(AgentTaskError):
+        await agents.record_tool_progress(**lease, stage="plan", digests=digests)
+    with pytest.raises(AgentTaskError):
+        await agents.record_tool_progress(**lease, stage="research", digests=("untrusted tool text",))
+    with pytest.raises(AgentTaskConflictError):
+        await agents.record_tool_progress(**lease, stage="review", digests=digests)
+    assert await agents.record_tool_progress(**lease, stage="research", digests=digests)
+    await agents.checkpoint(**lease, step_id="research", result="Completed Work.")
+    await agents.reserve_operation(**lease, step_id="review")
+    assert await agents.record_tool_progress(**lease, stage="review", digests=digests)
+    await agents.reserve_operation(**lease, step_id="review")
+    assert not await agents.record_tool_progress(**lease, stage="review", digests=digests)
+    with pytest.raises(AgentTaskStalledError):
+        await agents.reserve_operation(**lease, step_id="review")
+    await agents.fail(**lease, error="Stopped.")
+    await _act(state, task, "rerun")
+    retry = await agents.claim()
+    assert "result_digests" not in repr(retry)
+    with pytest.raises(AgentTaskConflictError):
+        await agents.record_tool_progress(**lease, stage="review", digests=digests)
+    assert await agents.record_tool_progress(**_lease(retry), stage="review", digests=digests)
+    assert digests[0] not in repr(await _get(state, task))
+
+
+async def test_stall_preserves_pending_actions_for_the_new_lease(state):
+    task, _ = await _work(state)
+    agents = state.store.agents
+    command = Command("save_progress", {"note": "An unfinished save."})
+    action, = await agents.actions.ready(_lease(task), "research", [command])
+    paused = await agents.pause_stalled(**_lease(task), error="Resume to continue.")
+    assert paused["status"] == "paused"
+    await _act(state, task, "resume")
+    resumed = await agents.claim(max_attempts=1)
+    pending, = await agents.actions.ready(_lease(resumed), "research")
+    assert pending.action_id == action.action_id and pending.command == command
+    assert pending.fence > action.fence
+    await _act(state, task, "cancel")
+    with pytest.raises(AgentTaskConflictError):
+        await agents.pause_stalled(**_lease(resumed), error="Stale worker.")
+    assert (await _get(state, task))["status"] == "cancelled"
 
 
 async def test_renewed_noncoding_window_survives_rerun_with_lifetime_receipts(state):

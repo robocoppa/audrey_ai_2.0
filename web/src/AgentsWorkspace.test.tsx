@@ -686,7 +686,29 @@ describe("AgentsWorkspace", () => {
     expect(rerun).not.toHaveBeenCalled();
   });
 
+  it("offers unverified source and keeps the recovery controls on an automatically paused coding agent", async () => {
+    const saved = task({ status: "paused", coding_workspace: true, revision: 18,
+      error: "The agent made no progress. Resume or change direction.", project_context: projectContext });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    const action = vi.spyOn(api, "actOnAgentTask");
+    const download = vi.spyOn(downloads, "downloadAgentWorkspace").mockResolvedValue(undefined);
+    render(<AgentsWorkspace />);
+    const button = await screen.findByRole("button", { name: "Download workspace ZIP" });
+    expect(button).toHaveAccessibleDescription(/Unverified ZIP.*latest saved source/);
+    expect(screen.getByRole("alert")).toHaveTextContent(saved.error);
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(download).toHaveBeenCalledExactlyOnceWith(saved.id, saved.revision, expect.any(AbortSignal));
+    expect(action).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Change direction" })).toBeEnabled();
+  });
+
   it.each([
+    task({ status: "paused", coding_workspace: true, project_context: projectContext }),
+    approvalTask({ error: "Old error" }),
+    waitingTask({ coding_workspace: true, project_context: projectContext, error: "Old error" }),
     task({ status: "failed", project_context: projectContext }),
     task({ status: "completed", coding_workspace: true, project_context: projectContext }),
     task({ status: "failed", coding_workspace: true, project_context: { ...projectContext, available: false } }),

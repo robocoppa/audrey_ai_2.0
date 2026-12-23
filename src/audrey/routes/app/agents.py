@@ -522,7 +522,7 @@ async def download_agent_workspace(
     approval_id: str | None = Query(default=None, min_length=1, max_length=100, pattern=r"^\S+$"),
     principal: Principal = Depends(_agents_access),
 ) -> Response:
-    """Recover a failed task's Project head or preview the exact ZIP awaiting an owner decision."""
+    """Recover source after a failure or automatic pause, or preview the ZIP awaiting approval."""
     store = getattr(request.app.state, "application_store", None)
     if not hasattr(store, "coding_workspaces"):
         raise HTTPException(503, "Coding workspaces are unavailable.")

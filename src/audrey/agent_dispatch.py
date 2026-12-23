@@ -75,6 +75,10 @@ class AgentDispatchStoppedError(RuntimeError):
     """The saved attempt no longer authorizes content dispatch."""
 
 
+class AgentStalledError(AgentDispatchStoppedError):
+    """Pause with a server-authored reason and retain pending actions."""
+
+
 class AgentClarificationRejectedError(AgentDispatchStoppedError):
     """A valid question envelope that the current task cannot ask."""
 

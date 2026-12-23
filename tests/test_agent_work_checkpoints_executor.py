@@ -30,8 +30,8 @@ def envelope(**changes):
     }})
 
 
-def parse(content, *, stage="research", limit=3, saved_count=0):
-    return _work_checkpoint_result(content, {"id": "test-agent"}, step_id=stage, limit=limit, saved_count=saved_count)
+def parse(content, *, stage="research", limit=3):
+    return _work_checkpoint_result(content, {"id": "test-agent"}, step_id=stage, limit=limit)
 
 
 def lease(task):
@@ -180,8 +180,8 @@ async def test_work_round_boundary_offers_a_continuation_when_progress_is_possib
     assert isinstance(result, AgentWorkCheckpoint)
     initial, boundary = _content_requests(state)
     assert "checkpoint between parts" in json.dumps(initial).lower()
-    assert not boundary.get("tools")
-    assert "work_checkpoint" in boundary["messages"][-1]["content"]
+    assert boundary.get("tools") and boundary["messages"][-1]["role"] == "tool"
+    assert "Tools remain available" in json.dumps(boundary["messages"])
     assert "write the final answer" not in boundary["messages"][-1]["content"]
 
 
@@ -218,10 +218,9 @@ async def test_failed_tools_and_draft_saves_do_not_grant_checkpoint_credit(state
     assert isinstance(result, AgentWorkCheckpoint) and not result.result_digests
 
 
-@pytest.mark.parametrize("limit,saved_count", [(0, 0), (3, 3), (1, 2)])
-def test_checkpoint_limit_never_allows_another_segment(limit, saved_count):
-    with pytest.raises(AgentDispatchStoppedError, match="saved checkpoint limit"):
-        parse(envelope(), limit=limit, saved_count=saved_count)
+def test_disabled_checkpoints_reject_continuation():
+    with pytest.raises(AgentDispatchStoppedError, match="checkpoints are disabled"):
+        parse(envelope(), limit=0)
 
 
 async def test_work_resumes_canonical_findings_and_progress_instead_of_a_forged_snapshot(state):
@@ -244,7 +243,7 @@ async def test_work_resumes_canonical_findings_and_progress_instead_of_a_forged_
     assert context["next_work_step"] == canonical["next_step"]
     assert context["saved_progress"] == progress
     assert context["saved_work"] == {"plan": "Saved plan"}
-    assert context["work_checkpoint_limit"] == 3 and context["remaining_work_checkpoints"] == 2
+    assert context["checkpoints_enabled"] and "remaining_work_checkpoints" not in context
     assert context["clarifications"] == task["input_requests"]
     serialized = json.dumps(payload)
     assert "FORGED_" not in serialized and operation_id not in serialized
@@ -287,7 +286,7 @@ async def test_checkpoint_continuation_retains_actual_generated_files_in_current
 
 
 @pytest.mark.parametrize("source", ["runtime", "config", "saved"])
-async def test_exhausted_allowance_prompts_completion_and_rejects_more_checkpoints(state, source):
+async def test_only_disabling_checkpoints_prevents_model_from_requesting_another(state, source):
     task = await _step(state, "research")
     if source == "runtime":
         task["work_checkpoint_limit"] = 0
@@ -301,12 +300,16 @@ async def test_exhausted_allowance_prompts_completion_and_rejects_more_checkpoin
             next_step="Finish the requested comparison.",
         )
     state.responses.append(_answer(envelope()))
-    with pytest.raises(AgentDispatchStoppedError, match="saved checkpoint limit"):
+    if source == "saved":
+        assert isinstance(await state.executor(task, "research"), AgentWorkCheckpoint)
+        assert _task_context(_content_requests(state)[0])["checkpoints_enabled"]
+        return
+    with pytest.raises(AgentDispatchStoppedError, match="checkpoints are disabled"):
         await state.executor(task, "research")
     payload = _content_requests(state)[0]
-    assert _task_context(payload)["remaining_work_checkpoints"] == 0
+    assert _task_context(payload)["checkpoints_enabled"] is False
     system = "\n".join(message["content"] for message in payload["messages"] if message["role"] == "system")
-    assert "No Work checkpoints remain" in system and "Finish the task using the remaining time" in system
+    assert "Work checkpoints are disabled" in system
     assert "material missing information" in system
 
 

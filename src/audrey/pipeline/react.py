@@ -33,6 +33,7 @@ the gate so local model calls and visual tools can take turns using it.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import time
@@ -61,6 +62,9 @@ log = logging.getLogger(__name__)
 
 _DispatchBatch = Callable[
     [list[dict], Callable[[dict], Awaitable[ToolResult]]], Awaitable[list[ToolResult]]
+]
+_ContinueTools = Callable[
+    [list[dict], list[dict] | None, list[dict], list[ToolResult]], Awaitable[list[dict]]
 ]
 
 
@@ -582,6 +586,7 @@ async def run_react(
     max_web_searches: int = 0,
     final_answer_prompt: str | None = None,
     yield_at_limit: Callable[[list[dict[str, Any]]], bool] | None = None,
+    continue_tools: _ContinueTools | None = None,
     dispatch_batch: _DispatchBatch | None = None,
     tool_observer: RunEventToolObserver | None = None,
     #: Forwarded to every chat call in this loop. `None` omits the field, which
@@ -618,6 +623,10 @@ async def run_react(
     `dispatch_batch` receives the remaining calls after budget checks and
     the normal observed dispatcher. Return one result per call in order.
     Exceptions propagate without replaying any part of the batch.
+
+    Saved agents supply `continue_tools` to renew context and check progress
+    after each batch. Then `max_rounds` is the checkpoint cadence. A read
+    or error at that boundary still reaches a model with tools available.
     """
     tools = registry.to_ollama_tools() if registry.by_name else None
     # Added after routing so reference guidance does not alter complexity gates.
@@ -626,6 +635,7 @@ async def run_react(
         messages, reference_tool_guidance(set(registry.by_name)),
     ))
     all_results: list[ToolResult] = []
+    sources: dict[str, dict[str, str]] = {}
     rounds_used = 0
     last_resp: dict[str, Any] = {}
     web_searches_used = 0
@@ -644,8 +654,9 @@ async def run_react(
                 observer=tool_observer,
             )
 
-        for round_idx in range(max_rounds):
-            if round_idx >= compress_after_round:
+        rounds = itertools.count() if continue_tools else range(max_rounds)
+        for round_idx in rounds:
+            if not continue_tools and round_idx >= compress_after_round:
                 convo = _compress_history(convo, keep_last_round=compress_keep_last)
 
             # What the model is about to see, AFTER compaction — see
@@ -751,7 +762,7 @@ async def run_react(
                     prompt_eval_count=int(last_resp.get("prompt_eval_count", 0) or 0),
                     eval_count=int(last_resp.get("eval_count", 0) or 0),
                     web_search_chars=web_search_chars,
-                    retrieved=_retrieved_sources(all_results),
+                    retrieved=list(sources.values()) if continue_tools else _retrieved_sources(all_results),
                     done_reason=str(last_resp.get("done_reason") or ""),
                 )
 
@@ -799,15 +810,27 @@ async def run_react(
                 convo.append(to_tool_message(s))
             rounds_used += 1
 
+            if continue_tools:
+                # Preserve source identities separately from the bounded tail
+                # needed for local repairs. Never accumulate an unbounded copy
+                # of all file pages outside the renewed model context.
+                for source in _retrieved_sources(results):
+                    if len(sources) >= _MAX_RETRIEVED:
+                        break
+                    sources.setdefault(source["url"], source)
+                del all_results[:-64]
+                convo = await continue_tools(convo, tools, to_dispatch, results)
+
             # After a successful final batch, a durable worker can hand off
             # saved results without forcing an answer. Always give the model
             # a chance to see errors and budget notices.
-            if (yield_at_limit is not None and round_idx + 1 == max_rounds
+            if (yield_at_limit is not None and (round_idx + 1) % max_rounds == 0
                     and results and not stubs and not any(r.is_error for r in results)
                     and yield_at_limit(to_dispatch)):
                 return ReactResult(
                     content="", tool_rounds=rounds_used, tool_calls=all_results,
-                    web_search_chars=web_search_chars, retrieved=_retrieved_sources(all_results),
+                    web_search_chars=web_search_chars,
+                    retrieved=list(sources.values()) if continue_tools else _retrieved_sources(all_results),
                     yielded_at_limit=True,
                 )
 

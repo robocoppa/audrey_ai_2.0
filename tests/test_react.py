@@ -420,6 +420,39 @@ def fake_dispatch(monkeypatch):
     return dispatched
 
 
+async def test_continuation_retains_early_sources_and_keeps_the_search_quota(fake_dispatch):
+    ollama = _FakeOllama([
+        {"message": {"tool_calls": [_call("web_search", "source")]}},
+        *({"message": {"tool_calls": [_call("kb_search", str(i))]}} for i in range(70)),
+        {"message": {"tool_calls": [_call("web_search", "retry")]}},
+        {"message": {"content": "done"}},
+    ])
+    body = json.dumps({"results": [{"title": "First source", "url": "https://example.org/first"}]})
+
+    async def coordinate(batch, dispatch):
+        if batch[0]["id"] == "source":
+            return [ToolResult("web_search", "source", body, 0, False)]
+        return [await dispatch(batch[0])]
+
+    async def continue_tools(messages, tools, calls, results):
+        return [messages[0], *messages[-2:]]
+
+    out = await run_react(
+        ollama, _FakeHealth(), _registry_ws_kb(),
+        model="m", messages=[{"role": "user", "content": "q"}],
+        options={}, timeout_s=5, max_rounds=2, compress_after_round=1,
+        max_tool_result_chars=1000, tool_dispatch_timeout_s=5,
+        max_web_searches=1, dispatch_batch=coordinate, continue_tools=continue_tools,
+    )
+    assert out.content == "done" and out.tool_rounds == 72
+    assert out.retrieved == [{"title": "First source", "url": "https://example.org/first", "tool": "web_search"}]
+    assert out.web_search_chars == len(body)
+    assert fake_dispatch == ["kb_search"] * 70
+    assert [r.call_id for r in out.tool_calls] == [str(i) for i in range(6, 70)]
+    assert ollama.calls[-1]["messages"][-1]["content"] == _WEB_SEARCH_BUDGET_STUB
+    assert [tool["function"]["name"] for tool in ollama.calls[-1]["tools"]] == ["kb_search"]
+
+
 async def test_dispatch_batch_receives_only_allowed_calls_and_returns_results_to_the_model(fake_dispatch):
     calls = [_call("kb_search", "a"), _call("web_search", "b"), _call("web_search", "c")]
     ollama = _FakeOllama([

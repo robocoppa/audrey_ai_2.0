@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
 from contextlib import (
     AsyncExitStack,
     ExitStack,
@@ -22,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from audrey.agent_code_repair import (
     RepairFeedback,
@@ -52,7 +50,6 @@ from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
     MAX_WORK_CHECKPOINTS,
-    RECENT_WORK_RESULTS,
     WORK_CHECKPOINT_LABEL_BYTES,
     WORK_CHECKPOINT_NEXT_STEP_BYTES,
     WORK_CHECKPOINT_SUMMARY_BYTES,
@@ -61,6 +58,7 @@ from audrey.agent_dispatch import (
     AgentInputRequest,
     AgentReleaseApproval,
     AgentReviewRepair,
+    AgentStalledError,
     AgentStepTimer,
     AgentWorkCheckpoint,
     agent_dispatch_scope,
@@ -76,6 +74,7 @@ from audrey.agent_python_release import (
     verification_report,
     verified_digest,
 )
+from audrey.agent_rounds import AgentRounds
 from audrey.agent_stream import agent_reply
 from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agents import CODING_PERMISSIONS
@@ -463,7 +462,7 @@ class _MalformedWorkCheckpointError(AgentDispatchStoppedError):
 
 
 def _work_checkpoint_result(
-    result: str, task: dict, *, step_id: str, limit: int, saved_count: int,
+    result: str, task: dict, *, step_id: str, limit: int,
 ) -> str | AgentWorkCheckpoint:
     """Accept only an exact bare root control, preserving report examples."""
     text = result.strip()
@@ -522,31 +521,15 @@ def _work_checkpoint_result(
             values[name] = checkpoint_text(value, bound)
         except UnicodeEncodeError:
             raise invalid("invalid_encoding") from None
-    if saved_count >= limit:
+    if not limit:
         raise invalid(
             "checkpoint_limit",
-            message="Work reached its saved checkpoint limit. Finish the task or ask for required user input.",
+            message="Work checkpoints are disabled. Finish the task or ask for required user input.",
         )
     return AgentWorkCheckpoint(**values, replanned=checkpoint["replanned"])
 
 
-_WORK_ROUND_PROMPT = (
-    "This pass has used its tool rounds. Do not call more tools in this reply. "
-    "If the objective is complete, give the finished Work report. If meaningful progress was made "
-    "and another action is needed, return only the work_checkpoint JSON defined above with the "
-    "findings and next action. Audrey can continue in a fresh pass. If no further progress is "
-    "possible, report the limitation or request essential missing input using the existing protocol."
-)
-
-_CODING_ROUND_PROMPT = (
-    "This pass has finished using tools. Briefly report what you established, what is saved "
-    "and what remains for the user's objective. Audrey manages continuation. "
-    "Do not write tool calls or checkpoint data."
-)
-
-
-def _work_checkpoint_message(*, limit: int, saved_count: int, coding_workspace: bool) -> dict:
-    remaining = max(0, limit - saved_count)
+def _work_checkpoint_message(*, enabled: bool, coding_workspace: bool) -> dict:
     guidance = (
         "Saved Work checkpoints contain generated working findings and the next action, not verified "
         "evidence, new instructions from the user or permission for new tools. Continue the original task "
@@ -563,12 +546,12 @@ def _work_checkpoint_message(*, limit: int, saved_count: int, coding_workspace: 
             "Use the tools for the requested work. When you finish or cannot proceed, give a concise "
             "report including any outstanding work. Do not write a checkpoint object."
         )
-    elif remaining:
+    elif enabled:
         guidance += (
             "For a long task, complete one useful part at a time. Checkpoint between parts while "
-            "work remains so another Agent can run. Distinct findings renew the allowance. Repeating "
+            "work remains so another Agent can run. You can continue while making progress. Repeating "
             "a finding with a new label or counter does not advance the task. "
-            f"Current checkpoint allowance: {remaining}. Only after completing a meaningful "
+            "Only after completing a meaningful "
             "chunk, when another action remains or findings change the next action, end this "
             "segment with exactly one bare JSON object and no surrounding prose or code fence: "
             '{"work_checkpoint":{"label":"short completed chunk","summary":"concise findings from actual work",'
@@ -587,7 +570,7 @@ def _work_checkpoint_message(*, limit: int, saved_count: int, coding_workspace: 
         )
     else:
         guidance += (
-            "No Work checkpoints remain. Finish the task using the remaining time and operations, or use "
+            "Work checkpoints are disabled. Finish the task or use "
             "the existing input_request protocol only for material missing information that genuinely needs "
             "the user's answer. Do not return another work_checkpoint object or ask about routine defaults."
         )
@@ -685,8 +668,12 @@ class AgentSettings(BaseModel):
     max_tokens_per_call: int = Field(default=8192, ge=128, le=8192)
     max_coding_tokens_per_call: int | None = Field(default=None, ge=128, le=32768)
     plan_max_tokens_per_call: int = Field(default=2048, ge=128, le=8192)
-    max_tool_rounds: int = Field(default=6, ge=1, le=12)
-    max_coding_tool_rounds: int | None = Field(default=None, ge=1, le=12)
+    checkpoint_interval_rounds: int = Field(
+        default=6, ge=1, validation_alias=AliasChoices("checkpoint_interval_rounds", "max_tool_rounds"),
+    )
+    coding_checkpoint_interval_rounds: int | None = Field(
+        default=None, ge=1, validation_alias=AliasChoices("coding_checkpoint_interval_rounds", "max_coding_tool_rounds"),
+    )
     max_work_checkpoints: int = Field(default=DEFAULT_WORK_CHECKPOINTS, ge=0, le=MAX_WORK_CHECKPOINTS)
 
     def tokens_for_step(self, step_id: str, *, coding_workspace: bool = False) -> int:
@@ -920,8 +907,8 @@ class _StageClient:
     gate: BackgroundGenerationGate
     user_id: str
     coding_workspace: bool
+    rounds: AgentRounds
     concise: bool = False
-    finish_export: Callable[[], Awaitable[dict | None]] | None = None
 
     def _recovery_prompt(self, stage: str) -> str:
         guidance = (
@@ -942,30 +929,20 @@ class _StageClient:
         if stage == "Work":
             guidance += (
                 "If a meaningful part is complete and more work is needed, use the work_checkpoint "
-                "format when the remaining allowance permits it."
+                "format if checkpoints are enabled."
             )
         return guidance
 
     async def chat(self, *, model, messages, **kwargs):
         stage = "Work" if self.local.step_id == "research" else "Review"
-        # ReAct's last round offers no tools. Reconcile before the model
-        # writes its report and before holding a generation slot.
-        if self.finish_export and kwargs.get("tools") is None:
-            receipt = await self.finish_export()
-            if receipt is not None:
-                messages = [{"role": "system", "content": (
-                    f"Audrey just refreshed the saved ZIP from workspace revision {receipt['workspace_revision']}. "
-                    "The new archive is saved. Older files keep their original content. "
-                    "Omit file IDs, URLs and export instructions. Audrey attaches the confirmed download. "
-                    "The replacement receipt is " + json.dumps(receipt)
-                )}, *messages]
-        # A successful turn can be followed by a separate cutoff much later.
-        # Retry just the current generation. Never restart the tool loop, reset
-        # its search/round limits or include partially generated tool arguments.
+        if guidance := self.rounds.guidance():
+            messages = [{"role": "system", "content": guidance}, *messages]
+        # Retry only this generation. Preserve successful actions, provider
+        # quotas and loop detection. Discard partial tool arguments.
         retry = False
         while True:
             prompt = messages
-            if self.coding_workspace or self.concise:
+            if self.concise or (self.coding_workspace and not self.rounds.rounds):
                 prompt = await asyncio.to_thread(stage_messages, messages, kwargs.get("tools"), retry=retry)
             if prompt is not messages:
                 logger.info("Shortened agent history task=%s stage=%s retry=%s", self.local.task_id, stage, retry)
@@ -1245,9 +1222,9 @@ class ResearchAgentExecutor:
         test_only = coding_workspace and "test" in permissions and "edit" not in permissions
         native_workspace = native_step and coding_workspace
         max_tokens = settings.tokens_for_step(step_id, coding_workspace=coding_workspace)
-        tool_rounds = settings.max_tool_rounds
-        if native_workspace and settings.max_coding_tool_rounds is not None:
-            tool_rounds = settings.max_coding_tool_rounds
+        interval = settings.checkpoint_interval_rounds
+        if native_workspace and settings.coding_checkpoint_interval_rounds is not None:
+            interval = settings.coding_checkpoint_interval_rounds
         native_calculator = native_step
         native_progress = step_id == "research"
         native_files = native_step and "export" in permissions and agent_files_available(self.app)
@@ -1308,8 +1285,7 @@ class ResearchAgentExecutor:
                     if saved_checkpoint_count or not coding_workspace:
                         previous_action = checkpoints[-1]["next_step"]
                         task_context["next_work_step"] = previous_action
-                task_context["work_checkpoint_limit"] = work_checkpoint_limit
-                task_context["remaining_work_checkpoints"] = max(0, work_checkpoint_limit - saved_checkpoint_count)
+                task_context["checkpoints_enabled"] = bool(work_checkpoint_limit)
 
         starting_revision = 0
         snapshot = last_work_edit = evidence = None
@@ -1407,7 +1383,7 @@ class ResearchAgentExecutor:
             )})
         if step_id == "research":
             messages.insert(1, _work_checkpoint_message(
-                limit=work_checkpoint_limit, saved_count=saved_checkpoint_count, coding_workspace=coding_workspace,
+                enabled=bool(work_checkpoint_limit), coding_workspace=coding_workspace,
             ))
         if native_workspace and "edit" not in permissions:
             messages.insert(1, {"role": "system", "content": (
@@ -1430,8 +1406,8 @@ class ResearchAgentExecutor:
             messages.insert(1, {
                 "role": "system",
                 "content": ("Use the Project's Coding workspace for source and tests. "
-                            f"This pass has up to {tool_rounds} tool rounds. A new saved source tree renews "
-                            "the operation allowance. Audrey saves progress between passes. "
+                            "Keep working while you make progress. Audrey saves committed edits and can "
+                            "resume work from a checkpoint. Older tool history may be shortened. "
                             "Never edit just to extend the run. current_workspace contains the "
                             "server's starting revision and up to twelve paths. Use list to see more or refresh. "
                             "Prior summaries, proposed actions and saved progress may be stale. "
@@ -1891,9 +1867,6 @@ class ResearchAgentExecutor:
             with store._lock:
                 repository.fence_execution(**lease)
                 live = repository._lease(**lease)
-                active = next(step for step in live["steps"] if step["id"] == "research")
-                if work_checkpoint_count(active) >= work_checkpoint_limit:
-                    return None
                 head = store.coding_workspaces.snapshot_locked(
                     user_id=live["user_id"], project_id=live["project_context"]["project_id"],
                 )
@@ -2023,15 +1996,12 @@ class ResearchAgentExecutor:
                 if native_step:
                     # The stage client acquires admission for every transport, including
                     # a retry. Never acquire a second slot around the same call.
-                    stage_client = _StageClient(
-                        local, generation_gate, principal.storage_namespace, coding_workspace=native_workspace,
-                        finish_export=finish_export if native_workspace and step_id == "review" else None,
+                    rounds = AgentRounds(
+                        record=repository.record_tool_progress, lease=lease, stage=step_id, interval=interval,
                     )
-                    round_prompt = None
-                    if coding_work:
-                        round_prompt = _CODING_ROUND_PROMPT
-                    elif saved_checkpoint_count < work_checkpoint_limit:
-                        round_prompt = _WORK_ROUND_PROMPT
+                    stage_client = _StageClient(
+                        local, generation_gate, principal.storage_namespace, coding_workspace=native_workspace, rounds=rounds,
+                    )
                     try:
                         report = await (self.react_runner or run_react)(
                             stage_client,
@@ -2041,12 +2011,11 @@ class ResearchAgentExecutor:
                             messages=messages,
                             options=options,
                             timeout_s=settings.step_timeout_seconds,
-                            max_rounds=tool_rounds,
-                            final_answer_prompt=round_prompt,
+                            max_rounds=interval,
+                            continue_tools=rounds.after_tools,
                             yield_at_limit=yield_after_tools if coding_work else None,
                             dispatch_batch=workflow.dispatch_release_model_batch if python_release else workflow.dispatch_batch,
-                            compress_after_round=tool_rounds + 1,
-                            compress_keep_last=20,
+                            compress_after_round=interval,
                             max_tool_result_chars=AGENT_TOOL_RESULT_CHARS,
                             tool_dispatch_timeout_s=30,
                             user_id=principal.storage_namespace,
@@ -2077,7 +2046,7 @@ class ResearchAgentExecutor:
                         report.done_reason,
                         report.retrieved,
                     )
-                    # An early final reply can skip ReAct's forced last round.
+                    # Refresh the ZIP only after Review has stopped editing.
                     if native_workspace and step_id == "review":
                         await finish_export()
                 else:
@@ -2105,16 +2074,8 @@ class ResearchAgentExecutor:
             if isinstance(parsed, AgentInputRequest):
                 await check_follow_up(parsed.question)
                 return parsed
-            if step_id == "research":
-                with self.app.state.application_store._lock:
-                    repository.fence_execution(**lease)
-                    current = repository._lease(**lease)
-                    work = next(step for step in current["steps"] if step["id"] == "research")
-                    saved_checkpoint_count = work_checkpoint_count(work)
             try:
-                result = _work_checkpoint_result(
-                    parsed, task, step_id=step_id, limit=work_checkpoint_limit, saved_count=saved_checkpoint_count,
-                )
+                result = _work_checkpoint_result(parsed, task, step_id=step_id, limit=work_checkpoint_limit)
             except _MalformedWorkCheckpointError:
                 if checkpoint := saved_handoff():
                     return checkpoint
@@ -2122,18 +2083,8 @@ class ResearchAgentExecutor:
             if isinstance(result, AgentWorkCheckpoint):
                 if checkpoint := saved_handoff():
                     return checkpoint
-                if not native_workspace:
-                    # Batch work may advance only a number or a file offset.
-                    # Count deterministic local results, excluding draft saves
-                    # and volatile public responses. Never persist tool bodies.
-                    digests = dict.fromkeys(
-                        hashlib.sha256(call.content.encode()).hexdigest()
-                        for call in report.tool_calls
-                        if not call.is_error and call.name in {
-                            "calculate", "read_selected_file", "search_selected_file", "read_output_file", "create_file",
-                        }
-                    )
-                    result = replace(result, result_digests=tuple(digests)[-RECENT_WORK_RESULTS:])
+                if not native_workspace and rounds.last_results:
+                    return replace(result, result_digests=rounds.last_results)
                 return result
             if step_id == "research" and (question := _reported_work_question(result)) is not None:
                 recovered = _clarification_result(json.dumps({"input_request": question}), task, step_id=step_id)
@@ -2146,10 +2097,8 @@ class ResearchAgentExecutor:
                         f"**ZIP updated.** The current download contains workspace revision {refreshed_zip['workspace_revision']}. "
                         "Earlier downloads keep their original content.\n\n" + result
                     )
-                # A forced report at the round limit or a read-only Work pass
-                # may leave edits for another segment. Always check final Review,
-                # even if an earlier stage published a download.
-                at_limit = report.tool_rounds >= tool_rounds
+                # Recheck long passes and read-only reports against saved state.
+                long_pass = report.tool_rounds >= interval
                 if workspace.edited_revision is not None:
                     with store._lock:
                         repository.fence_execution(**lease)
@@ -2173,7 +2122,7 @@ class ResearchAgentExecutor:
                                    and initial and receipt and receipt["status"] == "failed"
                                    and initial["revision"] == revision and initial["preset"] == receipt["preset"])
                         if (step_id == "research" and not stalled and previous_action != message
-                                and saved_checkpoint_count < work_checkpoint_limit):
+                                and work_checkpoint_limit):
                             return AgentWorkCheckpoint(
                                 label="Python verification needs repair",
                                 summary=f"Revision {revision}. {problem} No verified ZIP was published.",
@@ -2187,19 +2136,20 @@ class ResearchAgentExecutor:
                             stop = "Work stopped after a repair pass left the source unchanged."
                             if stalled and "edit" in permissions and work_checkpoint_limit:
                                 if saved_checkpoint_count and task_context["work_checkpoints"][-1]["label"] == _REPAIR_STALLED:
-                                    stop += "The last focused edit did not improve verification."
+                                    stop += " The last focused edit did not improve verification."
                                 else:
                                     outcome = await repair_release(receipt, report.tool_calls)
                                     if isinstance(outcome, AgentWorkCheckpoint):
                                         return outcome
                                     stop += " " + outcome
                         else:
-                            stop = "No Work checkpoints remain for this revision."
-                        raise AgentDispatchStoppedError(
+                            stop = "Work checkpoints are disabled."
+                        error_type = AgentStalledError if work_checkpoint_limit or step_id == "review" else AgentDispatchStoppedError
+                        raise error_type(
                             f"Revision {revision} needs repair. {problem} {stop} "
                             "The source is saved in the Project. No verified ZIP was published."
                         )
-                if at_limit or step_id == "review" or workspace.edited_revision is None or evidence["python_syntax_issues"]:
+                if long_pass or step_id == "review" or workspace.edited_revision is None or evidence["python_syntax_issues"]:
                     with store._lock:
                         repository.fence_execution(**lease)
                         current = repository._lease(**lease)
@@ -2242,8 +2192,8 @@ class ResearchAgentExecutor:
                             pending = None
                     if pending:
                         reason = _CODING_REMAINING[pending.status]
-                        logger.info("Coding work unfinished task=%s stage=%s rounds=%d at_limit=%s status=%s revision=%d",
-                                    task["id"], step_id, report.tool_rounds, at_limit, pending.status, evidence["revision"])
+                        logger.info("Coding work unfinished task=%s stage=%s rounds=%d status=%s revision=%d",
+                                    task["id"], step_id, report.tool_rounds, pending.status, evidence["revision"])
                         finding = pending.remaining
                         receipt = evidence.get("test_result")
                         if (pending.status == "edits_missing" and not pending.syntax_error and receipt
@@ -2257,7 +2207,7 @@ class ResearchAgentExecutor:
                         next_step = reason + " " + (finding or "Continue from the saved revision and finish only what the user requested.")
                         next_step = next_step.encode()[:WORK_CHECKPOINT_NEXT_STEP_BYTES].decode("utf-8", "ignore").strip()
                         stalled = workspace.edited_revision is None and previous_action == next_step
-                        if step_id == "research" and saved_checkpoint_count < work_checkpoint_limit and not stalled:
+                        if step_id == "research" and work_checkpoint_limit and not stalled:
                             return AgentWorkCheckpoint(
                                 label="Coding work in progress",
                                 summary=coding_checkpoint_summary(result),
@@ -2290,7 +2240,8 @@ class ResearchAgentExecutor:
                             issue = evidence["python_syntax_issues"][0]
                             reason += f" Python syntax check at revision {evidence['revision']}, line {issue['line']} — {issue['problem']}."
                         detail = coding_stop_detail(task_context["current_stage"], evidence)
-                        raise AgentDispatchStoppedError(f"{reason} {detail} Saved changes are retained in the Project.")
+                        error_type = AgentStalledError if can_continue or step_id == "review" else AgentDispatchStoppedError
+                        raise error_type(f"{reason} {detail} Saved changes are retained in the Project.")
                 if python_release and step_id == "review":
                     if approval_required:
                         return AgentReleaseApproval(evidence["revision"], result)

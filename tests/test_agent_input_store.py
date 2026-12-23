@@ -352,14 +352,23 @@ async def test_current_reduced_capacity_rejects_answer_without_losing_pending_qu
     assert (await state.store.agents.get(user_id=state.owner.user_id, task_id=waiting["id"])) == waiting
 
 
-@pytest.mark.parametrize("limit", ["attempts", "operations", "active_seconds"])
+@pytest.mark.parametrize("step_id", ["plan", "research"])
+async def test_owner_answer_on_last_operation_reopens_only_the_operation_window(state, step_id):
+    window = 1 if step_id == "plan" else 2
+    waiting, _ = await _waiting(state, step_id=step_id, limits={"max_operations": window})
+    assert (await _answer(state, waiting))["status"] == "queued"
+    claimed = await state.store.agents.claim()
+    assert claimed["operations"] == window and claimed["current_step"] == step_id
+    await state.store.agents.reserve_operation(**_lease(claimed), step_id=step_id)
+
+
+@pytest.mark.parametrize("limit", ["attempts", "active_seconds"])
 @pytest.mark.parametrize("step_id", ["plan", "research"])
 async def test_answer_cannot_reset_or_escape_cumulative_execution_limits(state, limit, step_id):
     waiting, _ = await _waiting(state, step_id=step_id)
     with state.store._lock, state.store._conn:
         sql = {
             "attempts": "UPDATE app_agent_tasks SET attempts=6",
-            "operations": "UPDATE app_agent_tasks SET operations=96",
             "active_seconds": "UPDATE app_agent_tasks SET active_seconds=1800",
         }[limit]
         state.store._conn.execute(sql)

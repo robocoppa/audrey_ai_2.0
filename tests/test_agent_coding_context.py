@@ -12,6 +12,7 @@ from audrey.agent_coding_context import (
     coding_stop_detail,
     failure_locations,
     release_repair_source,
+    renew_agent_context,
     stage_messages,
 )
 from audrey.agent_coding_context import (
@@ -177,3 +178,105 @@ def test_review_compacts_generated_work_without_changing_user_answers_or_plan():
     assert report.startswith("First.") and report.endswith("Last.") and "shortened" in report
     assert len(report) < 6500 and json.loads(message["content"]) == task
     assert saved == {**task, "saved_work": {"plan": task["saved_work"]["plan"]}}
+
+
+def _batch(index, name, arguments, body):
+    call_id = str(index)
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call_id, "function": {"name": name, "arguments": arguments}},
+        ]},
+        {"role": "tool", "name": name, "tool_call_id": call_id, "content": json.dumps(body)},
+    ]
+
+
+def _check_pairs(messages):
+    expected = []
+    for item in messages:
+        if item["role"] == "assistant":
+            assert expected == []
+            expected = [call["id"] for call in item["tool_calls"]]
+        if item["role"] == "tool":
+            assert item["tool_call_id"] == expected.pop(0)
+    assert expected == []
+
+
+def test_rolling_history_keeps_recent_pages_and_cursors_across_renewals():
+    pinned = [
+        {"role": "system", "content": "Never publish."},
+        {"role": "user", "content": json.dumps({"objective": "Review", "directions": ["Summarize only"],
+                                               "clarifications": [{"question": "Which?", "answer": "Selected"}]})},
+    ]
+    messages = list(pinned)
+    tools = [{"function": {"description": "Read the next slice. " * 150}}]
+    assert renew_agent_context(messages, tools) is messages
+    for i in range(30):
+        page = _batch(i, "read_selected_file", {"file_id": "a", "offset": i * 5000},
+                      {"file_id": "a", "text": "1+2+3+4+" * 550, "next_offset": i * 5000 + 4400})
+        incoming = [*messages, *page]
+        original = json.dumps(incoming)
+        messages = renew_agent_context(incoming, tools)
+        assert json.dumps(incoming) == original
+        assert messages[-2:] == page
+        _check_pairs(messages)
+        assert token_count(json.dumps([messages, tools])) < 16384
+    assert messages[1:3] == pinned and messages[0]["role"] == "system"
+    assert sum(m["role"] == "system" for m in messages) == 2
+    prior = [m for m in messages if m["role"] == "tool" and "omitted for space" in m["content"]]
+    assert prior
+    for result in prior:
+        body = json.loads(result["content"])
+        assert body["file_id"] == "a"
+        assert body["next_offset"] == int(result["tool_call_id"]) * 5000 + 4400
+
+
+def test_rolling_history_drops_old_tiny_calls_but_keeps_saved_note_and_directions():
+    saved = _batch("saved", "save_progress", {"note": "Carry this sum."}, {"saved": True})
+    messages = [{"role": "system", "content": "Follow the objective."}, *saved]
+    for i in range(650):
+        messages.extend(_batch(i, "calculate", {"expression": str(i)}, {"result": str(i)}))
+    messages.append({"role": "user", "content": "Use the final sum."})
+    messages.extend(_batch("rejected", "save_progress", {"note": ""}, {"error": "invalid_progress"}))
+    compact = renew_agent_context(messages, None)
+    assert compact[2:4] == saved and compact[-5:] == messages[-5:]
+    assert len(compact) < len(messages) // 2
+    assert token_count(json.dumps(compact)) < 16384
+    assert renew_agent_context(compact, None) is compact
+    _check_pairs(compact)
+
+
+def test_rolling_history_preserves_latest_batch_and_discards_duplicate_write_bodies():
+    messages = [{"role": "user", "content": "Keep all tests."}]
+    for i in range(4):
+        messages.extend(_batch(i, "coding_workspace", {
+            "action": "apply", "expected_revision": i, "changes": [{"path": "lib.py", "content": "x = 1\n" * 2800}],
+        }, {"revision": i + 1, "changed": True}))
+    first, second = _read(5), _read(6)
+    latest = [{**first[0], "tool_calls": first[0]["tool_calls"] + second[0]["tool_calls"]}, first[1], second[1]]
+    compact = renew_agent_context([*messages, *latest], [])
+    _check_pairs(compact)
+    assert compact[-3:] == latest
+    assert compact[2]["tool_calls"][0]["function"]["arguments"]["changes"] == [{"path": "lib.py"}]
+    assert json.loads(compact[3]["content"]) == {"revision": 1, "changed": True}
+    assert token_count(json.dumps(compact)) < 16384
+
+
+def test_rolling_history_will_not_discard_owner_inputs_to_fit_the_latest_tool():
+    pinned = {"role": "user", "content": "Keep all instructions. " * 4000}
+    messages = [pinned, *_read(1), *_read(2)]
+    compact = renew_agent_context(messages, [])
+    assert compact[1:] == [pinned, *_read(2)]
+    _check_pairs(compact)
+
+
+def test_rolling_history_keeps_last_useful_read_even_when_an_error_follows_it():
+    first, second = _read(2), _read(3)
+    error = _batch("failed", "coding_workspace", {"action": "read"}, {"error": "arguments_invalid"})
+    calls = [call for pair in (first, second, error) for call in pair[0]["tool_calls"]]
+    latest = [{**first[0], "tool_calls": calls}, first[1], second[1], error[1]]
+    pinned = {"role": "user", "content": "Keep all instructions. " * 4000}
+    compact = renew_agent_context([pinned, *latest], [])
+    _check_pairs(compact)
+    assert compact[-2:] == latest[-2:]
+    assert "source omitted" in compact[-3]["content"]
+    assert json.loads(compact[-3]["content"])["path"] == "part_2.py"

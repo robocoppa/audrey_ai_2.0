@@ -23,11 +23,16 @@ from audrey.agent_dispatch import (
     AgentInputRequest,
     AgentReleaseApproval,
     AgentReviewRepair,
+    AgentStalledError,
     AgentStepTimer,
     AgentWorkCheckpoint,
-    work_checkpoint_count,
 )
-from audrey.app_state.agents import AgentTaskContextError, AgentTaskError, AgentTaskLimitError
+from audrey.app_state.agents import (
+    AgentTaskContextError,
+    AgentTaskError,
+    AgentTaskLimitError,
+    AgentTaskStalledError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -200,13 +205,21 @@ class AgentRuntime:
             work.cancel()
             watchdog.cancel()
             if isinstance(error, TimeoutError) and timer.timeout.expired():
-                error = _RejectedStepError(
+                error = AgentStalledError(
                     f"The agent made no progress for {self.step_timeout_seconds:g} seconds. "
-                    "Use Run again to continue from saved work."
+                    "Resume to continue from saved work or change direction."
                 )
-            message, retry = self._failure(error)
+            elif isinstance(error, AgentTaskStalledError):
+                error = AgentStalledError(
+                    "The agent kept working without recording new progress. "
+                    "Resume to try again or change direction."
+                )
             try:
-                await self.repository.fail(**lease, error=message, retry=retry)
+                if isinstance(error, AgentStalledError):
+                    await self.repository.pause_stalled(**lease, error=str(error))
+                else:
+                    message, retry = self._failure(error)
+                    await self.repository.fail(**lease, error=message, retry=retry)
             except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure
                 # A control, purge or newer lease may have already revoked us.
                 if not isinstance(cleanup_error, AgentTaskError):
@@ -288,19 +301,18 @@ class AgentRuntime:
                 # Review repeatedly. A model finding alone grants one pass.
                 if result.edited_revision is not None:
                     if result.edited_revision <= last_review_edit:
-                        raise _RejectedStepError("Coding Review did not advance the saved revision.")
+                        raise AgentStalledError("Review repeated a saved revision. Resume or change direction.")
                     last_review_edit = result.edited_revision
                 elif review_repair is not None:
-                    raise _RejectedStepError("Coding Review could not finish the requested changes.")
+                    raise AgentStalledError("Review could not finish the changes. Resume or change direction.")
                 review_repair = result.finding
                 continue
             if isinstance(result, AgentWorkCheckpoint):
                 if step_id != "research":
                     raise _RejectedStepError("Only Work can save a checkpoint.")
-                step = next(step for step in task["steps"] if step["id"] == "research")
-                # A coding edit may have renewed the allowance since we
-                # dispatched. Its live counter is checked inside the commit.
-                if not task.get("coding_workspace") and work_checkpoint_count(step) >= self.max_work_checkpoints:
+                # Compare new evidence and the live counter together in
+                # commit_work_checkpoint. This task copy predates tool calls.
+                if not self.max_work_checkpoints:
                     raise _RejectedStepError("Work reached its checkpoint limit before finishing.")
                 task = await self.repository.commit_work_checkpoint(
                     **lease, operation_id=operation_id, label=result.label, summary=result.summary,

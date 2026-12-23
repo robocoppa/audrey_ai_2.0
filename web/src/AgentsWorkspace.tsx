@@ -64,6 +64,13 @@ function canRedirect(task: AgentTask) {
   return task.status === "paused" || task.status === "waiting_for_input";
 }
 
+function canRecoverWorkspace(task: AgentTask) {
+  const stalled = task.status === "paused" && Boolean(task.error?.trim());
+  return (task.status === "failed" || stalled) && task.coding_workspace === true
+    && task.project_context?.available === true && !task.approval_pending
+    && !task.input_requests?.some((request) => request.answer === null);
+}
+
 function agentTitle(task: AgentTask) {
   return task.title?.trim() || task.objective;
 }
@@ -1140,7 +1147,7 @@ function AgentTasksWorkspace({
                       onRefresh={refreshAgents} onDecide={(action, approval_id) => void act(selected, { action, approval_id })} />
                       : selected.approval_pending ? <p className="agents-notice" role="status">Loading ZIP approval…</p>
                       : selected.require_release_approval && !isFinished(selected) ? <p className="agents-input-help">Publishing the verified ZIP requires your approval.</p> : null}
-                    {selected.status === "failed" && selected.coding_workspace === true && selected.project_context?.available === true
+                    {canRecoverWorkspace(selected)
                       ? <AgentWorkspaceDownload key={`${selected.id}:${selected.revision}:${visible}`} task={selected} />
                       : selected.error ? <p className="agents-error" role="alert">{selected.error}</p> : null}
                     {selected.status === "waiting_for_input" ? selectedInput && selectedInputDraft ? <AgentInputPanel request={selectedInput} revision={selected.revision} draft={selectedInputDraft} busy={busy} contextBlocked={agentContextBlocked(selected)}
