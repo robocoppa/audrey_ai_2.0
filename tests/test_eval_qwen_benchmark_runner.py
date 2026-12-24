@@ -57,7 +57,7 @@ elif args[0] == "run" and "score" in args:
     }.items():
         (report_dir / Path(args[args.index(flag) + 1]).name).write_text(content)
     if "nemotron35" in str(report_dir):
-        print("Warm-up failures: 1/7 models excluded from scores")
+        print("Warm-up failures: 1/6 models excluded from scores")
     print("1/2 cases passed all applicable checks")
     sys.exit(1)
 elif args[0] == "logs":
@@ -196,7 +196,7 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
     elif preset == "nemotron35":
         assert report["document"] in finished["message"]
         assert "incomplete comparison" in finished["message"]
-        assert "1/7 models excluded from scores" in finished["message"]
+        assert "1/6 models excluded from scores" in finished["message"]
         assert report["content"] == "# Fixture performance comparison\n"
     else:
         assert answers["document"] in finished["message"]

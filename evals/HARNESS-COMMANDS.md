@@ -57,26 +57,25 @@ cat testing-out/last-research-run.log                                    # launc
 
 ### Nemotron 3.5 general comparison on Tower
 
-After the three local Nemotron pulls finish, register the separate hosted
-Super tag and check all seven installed tags without generating any replies.
+Check all six installed tags without generating replies. Only the hosted
+Super tag is required. The benchmark does not pull any models.
 
 ```bash
 cd /mnt/user/appdata/audrey_ai_2.0
-docker exec ollama ollama pull nemotron-3.5-super:cloud
 evals/eval-onbox.sh --nemotron35 --check
 ```
 
-Expect **392 planned cases**. Start the detached run while Tower is quiet.
+Expect **336 planned cases**. Start the detached run while Tower is quiet.
 
 ```bash
 evals/eval-onbox.sh --nemotron35
 ```
 
-Bolt, Lightning, Qwen 4, Qwen 3.8, Kimi K3.1 Pro Cloud, Super Cloud and
-local Super each get two passes over the same 28 prompts described below.
+Bolt, Lightning, Qwen 4, Qwen 3.8, Kimi K3.1 Pro Cloud and Super Cloud
+each get two passes over the same 28 prompts described below.
 Only public and synthetic cases go to the two cloud tags. The run makes
-up to 441 model calls with warm-ups and simulated tool turns included.
-The large local Super runs last. If a warm-up fails, the report flags
+up to 378 model calls with warm-ups and simulated tool turns included.
+If a warm-up fails, the report flags
 that model and excludes it from scoring. Remaining models still run.
 
 Telegram sends progress at start and finish, the comparison and the named
@@ -84,8 +83,21 @@ answers. Read **Blind answer review** before opening the key in the answers.
 Compare the local memory snapshot, model load times and generation rates
 alongside the nine skill categories. Image handling is outside this test.
 Reports and raw captures stay under `testing-out/<stamp>-nemotron35/`.
-To retry a single model, add `--models nemotron-3.5-super:latest` to both
+To retry a single model, add `--models nemotron-3.5-super:cloud` to both
 commands that start with `evals/`, substituting the affected tag.
+
+### Nemotron 3.5 Decision on Tower
+
+Run this separately while Tower is idle. The router probe unloads each
+model before the cold sample, compares three passes of the same routing
+cases with Audrey's current classifier, and leaves the classifier warm.
+Decision uses `/v1/systemone` and belongs outside the chat benchmark.
+The detached probe sends its completed log through Telegram.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+scripts/probes/probe-onbox.sh systemone_router_probe.py COPY=systemone_router_cases.json CANDIDATES=nemotron-3.5-decision:latest ROUNDS=3
+```
 
 ### Mistral 5 Nano general comparison on Tower
 

@@ -320,7 +320,7 @@ async def test_nemotron_advice_distinguishes_local_cloud_and_earlier_weights():
     assert all(f"direct/{tag}" in choices for tag in models)
     assert "direct/nemotron-3-super:cloud" not in choices
     assert "distinct local and cloud versions" in report
-    assert "match Lightning's full digest" in report
+    assert "owner removed" in report and "match Lightning's full digest" in report
 
 
 def test_mistral_question_retrieves_comparison_without_granting_access():

@@ -10,7 +10,7 @@ import pytest
 MODELS = ("mistral-5-nano:latest", "qwen4:latest", "qwen3.8:latest", "muse-glimmer-1.5:latest")
 NEMOTRON = (
     "nemotron-3.5-bolt:latest", "nemotron-3.5-lightning:latest", "qwen4:latest", "qwen3.8:latest",
-    "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud", "nemotron-3.5-super:latest",
+    "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud",
 )
 
 
@@ -193,14 +193,15 @@ def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome
     assert "Simulated inventory lookup" in report and "Single-request performance" not in report
 
 
-def test_nemotron_preflight_checks_local_weights_and_needs_both_super_tags(suite, capsys):
+def test_nemotron_preflight_checks_local_weights_and_requires_only_super_cloud(suite, capsys):
     collect, _, capture = suite
     assert collect("--check", preset="nemotron35") == 0
     output = capsys.readouterr().out
     assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(NEMOTRON)
-    assert "392 planned cases · up to 441 calls including 7 warm-ups" in output
-    rows = [{"name": tag, "digest": "a" * 64} for tag in (*NEMOTRON, "nemotron-3-super:cloud")]
-    assert collect("--check", preset="nemotron35", rows=[r for r in rows if r["name"] != NEMOTRON[-2]]) == 2
+    assert "336 planned cases · up to 378 calls including 6 warm-ups" in output
+    rows = [{"name": tag, "digest": "a" * 64}
+            for tag in (*NEMOTRON[:-1], "nemotron-3-super:cloud", "nemotron-3.5-super:latest")]
+    assert collect("--check", preset="nemotron35", rows=rows) == 2
     assert "missing Ollama tags: nemotron-3.5-super:cloud" in capsys.readouterr().err
     assert collect("--check", preset="nemotron35", metadata={"remote_host": "elsewhere"}) == 2
     assert "cannot verify local execution" in capsys.readouterr().err
@@ -246,19 +247,20 @@ def test_nemotron_mixed_comparison_and_residency(suite):
             {"name": "unrelated-owner", "digest": "0" * 64},
             {"name": tag, "digest": "b" * 64, "size": 999 << 30},
             {"name": tag, "digest": "sha256:" + str(NEMOTRON.index(tag)) * 64,
-             "size": 70 << 30, "size_vram": 40 << 30, "context_length": 8192},
+             "size": 24 << 30, "size_vram": 22 << 30, "context_length": 8192},
         ]})
 
     assert collect(preset="nemotron35", chat=chat, ps=ps) == 0
     assert calls == [model for model in NEMOTRON for _ in range(57)]
     assert "unrelated-owner" not in capture.read_text() and "hidden scratch" not in capture.read_text()
     report, answers, records = score(1)
-    assert len(records) == 392 and len({r["skill"] for r in records}) == 9
+    assert len(records) == 336 and len({r["skill"] for r in records}) == 9
     assert all(r["ollama"]["tag_digest"] == str(NEMOTRON.index(r["model"])) * 64 for r in records)
     assert "# Nemotron 3.5" in report and "Mistral" not in report
     assert "nemotron-3.5-super:cloud` | Cloud |" in report
-    assert "nemotron-3.5-super:latest` | 70.00 | 40.00 | 8192 |" in report
+    assert "nemotron-3.5-bolt:latest` | 24.00 | 22.00 | 8192 |" in report
+    assert "nemotron-3.5-super:latest" not in report
     assert "nemotron-3.5-lightning:latest` | — | — | — |" in report
     review = report.split("# Blind answer review")[1]
-    assert review.count("### Response G") == 24 and all(model not in review for model in NEMOTRON)
+    assert review.count("### Response F") == 24 and all(model not in review for model in NEMOTRON)
     assert "Blind review answer key" in answers and "Blind review answer key" not in report

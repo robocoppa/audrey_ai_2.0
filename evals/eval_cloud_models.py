@@ -47,7 +47,6 @@ NEMOTRON_MODELS = (
     "qwen3.8:latest",
     "kimi-k3.1-pro:cloud",
     "nemotron-3.5-super:cloud",
-    "nemotron-3.5-super:latest",  # Largest local load last on Tower.
 )
 _GENERAL_PRESETS = (local.PRESET, NEMOTRON_PRESET)
 QWEN4_PRESET = "qwen4-performance"
@@ -233,8 +232,6 @@ def collect(args: argparse.Namespace) -> int:
         tags = inventory(client, models, preset=args.preset)
         for tag, digest in tags.items():
             print(f">> {tag} ({digest or 'no digest reported'})")
-        if args.preset == NEMOTRON_PRESET and "nemotron-3.5-super:latest" in tags:
-            print(">> Local Super needs over 48 GB. Allow for CPU offload and long generation times on Tower.")
         if general:
             plan = (f"{len(requests)} planned cases · up to {planned_requests} calls "
                     f"including {len(models)} warm-ups")

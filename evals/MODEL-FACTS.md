@@ -34,8 +34,8 @@ conclusion. It is a small practical study, not a general leaderboard.
   in a narrow test.** It still made arithmetic, attribution, and source-handling
   mistakes. Higher precision weights did not establish better quality.
 
-- **Nemotron 3.5** has a new comparison pending. Bolt, Lightning and Super run
-  locally with the `:latest` tags. Super also has a separate `:cloud` tag.
+- **Nemotron 3.5** has a new comparison pending. Tower runs Bolt and
+  Lightning locally and uses the `:cloud` tag for Super.
   Only the earlier Lightning weights (`e7a64ff15fb1`) have the scores below.
   With thinking disabled that version was fast but invented missing numbers.
 
@@ -126,15 +126,29 @@ passed. Timing comparisons apply to the measured workload and setup.
 Audrey offers [Bolt](https://ollama.com/library/nemotron-3.5-bolt/tags) and
 [Lightning](https://ollama.com/library/nemotron-3.5-lightning/tags) for
 direct use. [Super](https://ollama.com/library/nemotron-3.5-super/tags) has
-distinct local and cloud versions. Local Super's roughly 80 GB download
-exceeds Tower's 48 GB of GPU memory. Measure loading, GPU residency and
-latency separately before choosing it for interactive work.
+distinct local and cloud versions. On December 23 the owner removed the
+**90 GB** local Super (`8a58f3e60082`) and kept Super Cloud (`fa8199a1ecf9`).
+The local package exceeded Tower's 48 GB of GPU memory. No local Super
+speed measurement is available.
+
+Tower reported Bolt at 24 GB (`d6d3deeca271`) and Lightning at 25 GB
+(`e6905fffe2e2`). The latter differs from the December 20 Lightning
+weights. The earlier scores do not apply to this installation.
 
 Super 3.5 Cloud replaces the retired Super 3 Cloud in Audrey. It can fill
 an unavailable cloud draft slot in Deep, Cloud or Research. Private chat
 and local Agents keep their existing models. None of these new selections
-has an answer-quality ranking yet. Compare both Super tags separately and
-match Lightning's full digest before applying any previous results.
+has an answer-quality ranking yet. Always match Lightning's full digest
+before applying any previous results.
+
+### Nemotron 3.5 Decision and MedGemma 2 · December 23
+
+Tower also reported [Nemotron 3.5 Decision](https://ollama.com/library/nemotron-3.5-decision)
+at 8.9 GB (`a01f9cae4622`). It scores supplied alternatives through
+`/v1/systemone`. Compare routing decisions with Qwen 3.5 4B separately.
+[MedGemma 2 26B](https://ollama.com/library/medgemma2:26b) at 18 GB
+(`7c9577954411`) is a separate text and image specialist. Earlier
+`medgemma:27b` scores do not apply. Neither has Tower benchmark results yet.
 
 ### Mistral 5 Nano compared with local models, December 21
 
@@ -1548,7 +1562,6 @@ covers its intended use according to Ollama.
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
 | `nemotron-3.5-bolt:latest` | Local text and images | Direct local option for coding and visual questions. Benchmark pending. |
 | `nemotron-3.5-lightning:latest` | Local text | Earlier weights were fast on short passages with thinking off. Check missing facts. |
-| `nemotron-3.5-super:latest` | Large local model | Local text and image model. Its weights exceed Tower's GPU memory. |
 | `nemotron-3.5-super:cloud` | Cloud text and images | Available directly and as a backup cloud drafter. Benchmark pending. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
 | `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
