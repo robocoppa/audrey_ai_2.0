@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 22, 2026 · Measurements collected July–December 2026
+Updated December 23, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -34,9 +34,10 @@ conclusion. It is a small practical study, not a general leaderboard.
   in a narrow test.** It still made arithmetic, attribution, and source-handling
   mistakes. Higher precision weights did not establish better quality.
 
-- **Nemotron Lightning was fast with thinking disabled**, but invented numbers
-  missing from a source. Its promising code-formatting result does not make it
-  safe for factual answers under the same setting.
+- **Nemotron 3.5** has a new comparison pending. Bolt, Lightning and Super run
+  locally with the `:latest` tags. Super also has a separate `:cloud` tag.
+  Only the earlier Lightning weights (`e7a64ff15fb1`) have the scores below.
+  With thinking disabled that version was fast but invented missing numbers.
 
 - **Qwen 3.5 4B remains the best fit for request routing on Tower.** AutoTrust
   JEV matched all 69 model-reached decisions but used 3.7 times the GPU memory
@@ -119,6 +120,21 @@ code. Manual inspection found both false failures and incorrect answers that
 passed. Timing comparisons apply to the measured workload and setup.
 
 ## 1. Local answers: strengths and weaknesses
+
+### Nemotron 3.5 Bolt, Lightning and Super · December 23
+
+Audrey offers [Bolt](https://ollama.com/library/nemotron-3.5-bolt/tags) and
+[Lightning](https://ollama.com/library/nemotron-3.5-lightning/tags) for
+direct use. [Super](https://ollama.com/library/nemotron-3.5-super/tags) has
+distinct local and cloud versions. Local Super's roughly 80 GB download
+exceeds Tower's 48 GB of GPU memory. Measure loading, GPU residency and
+latency separately before choosing it for interactive work.
+
+Super 3.5 Cloud replaces the retired Super 3 Cloud in Audrey. It can fill
+an unavailable cloud draft slot in Deep, Cloud or Research. Private chat
+and local Agents keep their existing models. None of these new selections
+has an answer-quality ranking yet. Compare both Super tags separately and
+match Lightning's full digest before applying any previous results.
 
 ### Mistral 5 Nano compared with local models, December 21
 
@@ -1530,8 +1546,10 @@ covers its intended use according to Ollama.
 | `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Loading took over a minute on several requests. |
 | `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Loading took over a minute on the first request. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
-| `nemotron-3-super:cloud` | Multi-step reasoning | Got the seat and cost decisions right. Missed a requested regression test. |
-| `nemotron-3.5-lightning:latest` | Quick answers on short texts | Fast on short passages with thinking off. Verify numbers and missing facts. |
+| `nemotron-3.5-bolt:latest` | Local text and images | Direct local option for coding and visual questions. Benchmark pending. |
+| `nemotron-3.5-lightning:latest` | Local text | Earlier weights were fast on short passages with thinking off. Check missing facts. |
+| `nemotron-3.5-super:latest` | Large local model | Local text and image model. Its weights exceed Tower's GPU memory. |
+| `nemotron-3.5-super:cloud` | Cloud text and images | Available directly and as a backup cloud drafter. Benchmark pending. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
 | `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
 | `qwen3-embedding:0.6b` | Lightweight similarity search | Compact text embedding model for similarity search. |

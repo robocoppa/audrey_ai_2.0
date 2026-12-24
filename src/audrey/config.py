@@ -287,6 +287,9 @@ def _validate_deep_panel_pools(merged: dict[str, Any]) -> None:
       `writer` / `fallback_synth`. It has no
       `synthesizer` — the writer produces the answer.
 
+    Both shapes may name a separate `fallback_cloud_worker` for a cloud
+    draft slot. This role is unavailable to local-only panels.
+
     Two failure modes this catches at boot instead of at request time:
 
     1. A pool/task missing its required role — the pipeline would `KeyError`
@@ -305,11 +308,14 @@ def _validate_deep_panel_pools(merged: dict[str, Any]) -> None:
     Same fast-fail posture as `_load_yaml`.
     """
     registry_names: set[str] = set()
+    cloud_names: set[str] = set()
     for specs in (merged.get("model_registry") or {}).values():
         if isinstance(specs, list):
             for spec in specs:
                 if isinstance(spec, dict) and spec.get("name"):
                     registry_names.add(str(spec["name"]))
+                    if spec.get("location") == "cloud":
+                        cloud_names.add(str(spec["name"]))
 
     errors: list[str] = []
     for pool_key in (k for k in merged if k.startswith("deep_panel")):
@@ -349,6 +355,16 @@ def _validate_deep_panel_pools(merged: dict[str, Any]) -> None:
                 for slot in ("synthesizer", "fallback_synth"):
                     if body.get(slot):
                         named.append((slot, str(body[slot])))
+            if "fallback_cloud_worker" in body:
+                fallback = body["fallback_cloud_worker"]
+                if (pool_key == "deep_panel_local" or not isinstance(fallback, str)
+                        or fallback not in cloud_names):
+                    errors.append(
+                        f"{pool_key}/{task}: fallback_cloud_worker requires a registered cloud model "
+                        "in a cloud-enabled pool"
+                    )
+                elif fallback in (body.get("researchers" if staged else "workers") or ()):
+                    errors.append(f"{pool_key}/{task}: fallback_cloud_worker duplicates a primary worker")
             # Every named model must exist in the registry, or scheduling
             # (local vs cloud) and health checks operate on a phantom. Skip
             # this check entirely when no registry is present (stripped-down

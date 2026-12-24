@@ -300,6 +300,27 @@ def test_validator_factchecker_is_optional_but_validated_when_present():
         _validate_deep_panel_pools(bad)
 
 
+@pytest.mark.parametrize("pool_key, fallback", [
+    ("deep_panel", "unknown"),
+    ("deep_panel", "local"),
+    ("deep_panel_cloud", "primary"),
+    ("deep_panel_local", "spare"),
+])
+def test_cloud_worker_fallback_must_be_distinct_registered_and_cloud_enabled(pool_key, fallback):
+    cfg = {
+        "model_registry": {"code": [
+            {"name": "primary", "location": "cloud"},
+            {"name": "spare", "location": "cloud"},
+            {"name": "local", "location": "local"},
+        ]},
+        pool_key: {"code": {
+            "workers": ["primary"], "synthesizer": "primary", "fallback_cloud_worker": fallback,
+        }},
+    }
+    with pytest.raises(ValueError, match="fallback_cloud_worker"):
+        _validate_deep_panel_pools(cfg)
+
+
 # ─── Real config.yaml boots clean ──────────────────────────────────────
 
 def test_committed_config_yaml_passes_boot_validation():
@@ -338,6 +359,8 @@ def test_committed_config_deep_panel_models_are_registered():
             else:  # flat panel shape
                 named = list(body.get("workers") or [])
                 named += [body[s] for s in ("synthesizer", "fallback_synth") if body.get(s)]
+            if body.get("fallback_cloud_worker"):
+                named.append(body["fallback_cloud_worker"])
             for name in named:
                 assert name in registry_names, f"{pool_key}/{task}: {name!r} not in registry"
 

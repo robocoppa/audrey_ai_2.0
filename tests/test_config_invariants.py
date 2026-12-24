@@ -29,7 +29,7 @@ import pytest
 import yaml
 
 from audrey.config import Config, EnvOverrides
-from audrey.model_catalog import configured_models
+from audrey.model_catalog import configured_models, discover_models
 from audrey.models.health import HealthTracker
 from audrey.models.registry import ModelRegistry
 from audrey.pipeline.classify import classify, keyword_classify
@@ -37,6 +37,7 @@ from audrey.pipeline.deep_panel import run_panel, select_researchers, select_wor
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.fast_path import pick_fast_model
 from audrey.pipeline.synthesize import synthesize
+from audrey.processing_policy import ProcessingPolicy, processing_scope
 from audrey.routes.openai.routes import VIRTUAL_MODELS
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -228,6 +229,81 @@ def test_all_configured_panel_workers_fit_their_runtime_cloud_caps(cfg):
             assert [name for name, _ in actual] == expected, (pool_name, task)
 
 
+@pytest.mark.parametrize("pool_key", ["deep_panel", "deep_panel_cloud", "deep_panel_research"])
+@pytest.mark.parametrize("task", ["code", "reasoning", "general", "vl"])
+def test_nemotron_replaces_only_an_unhealthy_cloud_draft(cfg, pool_key, task):
+    runtime = SimpleNamespace(raw=cfg, model_registry=cfg["model_registry"])
+    registry = ModelRegistry(runtime)
+    health = HealthTracker()
+    pool = cfg[pool_key][task]
+    fallback = "nemotron-3.5-super:cloud"
+    assert pool["fallback_cloud_worker"] == fallback
+    assert "fallback_cloud_worker" not in cfg["deep_panel_local"][task]
+    primaries = pool.get("workers") or pool["researchers"]
+    clouds = [name for name in primaries if registry.location_of(name) == "cloud"]
+
+    def drafts(cap):
+        if pool_key == "deep_panel_research":
+            selected = select_researchers(runtime, registry, health, task=task, max_researchers_cloud=cap)
+        else:
+            selected = select_workers(runtime, registry, health, pool_key=pool_key, task=task, max_workers_cloud=cap)
+        return [name for name, _ in selected]
+
+    assert drafts(4) == primaries
+    health.record_failure(clouds[0], "unavailable")
+    healthy = [name for name in primaries if name != clouds[0]]
+    assert drafts(4) == [*healthy, fallback]
+    assert drafts(len(clouds) - 1) == healthy
+    assert drafts(0) == [name for name in healthy if name not in clouds]
+    policy = ProcessingPolicy(local_models={"qwen4:latest": "a" * 64}, ollama_base_url="http://ollama:11434")
+    with processing_scope(policy):
+        assert fallback not in drafts(4)
+    health.record_failure(fallback, "unavailable")
+    assert drafts(4) == healthy
+
+
+def test_local_failure_does_not_make_a_cloud_vacancy(cfg):
+    runtime = SimpleNamespace(raw=cfg, model_registry=cfg["model_registry"])
+    registry = ModelRegistry(runtime)
+    health = HealthTracker()
+    primaries = cfg["deep_panel"]["code"]["workers"]
+    health.record_failure("qwen3.8:latest", "unavailable")
+    workers = select_workers(runtime, registry, health, pool_key="deep_panel", task="code", max_workers_cloud=3)
+    assert [name for name, _ in workers] == [name for name in primaries if name != "qwen3.8:latest"]
+    for name in primaries:
+        health.record_failure(name, "unavailable")
+    # Leave the existing registry fallback in charge when all primaries are out.
+    assert select_workers(runtime, registry, health, pool_key="deep_panel", task="code", max_workers_cloud=3) == []
+
+
+@pytest.mark.asyncio
+async def test_nemotron_native_discovery_includes_local_super_only_when_installed(cfg):
+    runtime = SimpleNamespace(raw=cfg, model_registry=cfg["model_registry"])
+    cloud = "nemotron-3.5-super:cloud"
+    local = "nemotron-3.5-super:latest"
+    bolt = "nemotron-3.5-bolt:latest"
+    lightning = "nemotron-3.5-lightning:latest"
+    direct = {cloud, bolt, lightning}
+    configured = [name for name in cfg["passthrough"]["allowed_models"] if name.startswith("nemotron")]
+    assert sorted(configured) == sorted(direct)
+    assert {cloud, bolt} <= set(cfg["vision"]["also_capable"])
+    assert cloud in cfg["fast_path"]["tool_capable_models"]
+    assert local not in _pull_script_models()
+    registry = ModelRegistry(runtime)
+    for task in registry.all_task_types():
+        candidates = registry.candidates(task)
+        names = [entry.name for entry in candidates if entry.name.startswith("nemotron")]
+        assert names == ([] if task == "vl" else [cloud])
+        if names:
+            assert candidates[-1].name == cloud
+
+    async def tags():
+        return [{"name": name} for name in direct | {local, "nemotron-3-super:cloud"}]
+
+    inventory = await discover_models(runtime, SimpleNamespace(tags=tags))
+    assert {m.concrete_model for m in inventory.models if m.kind == "direct"} == direct | {local}
+
+
 def test_minimax_candidate_is_available_without_becoming_a_fast_path_primary(cfg):
     runtime = SimpleNamespace(raw=cfg, model_registry=cfg["model_registry"])
     name = "minimax-m3.1-flash:cloud"
@@ -312,6 +388,7 @@ def test_retired_models_are_absent_from_runtime_config_and_pull_script(cfg):
     """
     retired = {
         "muse-glimmer:latest",
+        "nemotron-3-super:cloud",
         "glm-5.2:cloud", "glm-5.3:cloud", "glm-5.3-flash:cloud",
         "kimi-k2.6:cloud", "kimi-k2.7-code:cloud", "kimi-k3:cloud", "muse-spark-open:cloud",
         "deepseek-v4-pro:cloud", "deepseek-v4-pro:0813", "deepseek-v4-pro:0813-cloud",

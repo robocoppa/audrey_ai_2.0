@@ -165,6 +165,7 @@ model_registry:
     # https://ollama.com/library/minimax-m3.1-flash:cloud
     # Candidate priority only: no quality/latency measurement yet.
     - { name: "minimax-m3.1-flash:cloud", priority: 55, location: cloud }
+    - { name: "nemotron-3.5-super:cloud", priority: 50, location: cloud }
 
   reasoning:
     # Cloud candidates lead this pool. Qwen remains the highest-priority
@@ -176,11 +177,11 @@ model_registry:
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
     - { name: "mistral-5-nano:latest",   priority:  86, location: local }
     - { name: "muse-glimmer-1.5:latest",  priority:  85, location: local }
-    - { name: "nemotron-3-super:cloud",   priority:  70, location: cloud }
     # User-installed 2026-10-20. Ollama declares vision/tools/thinking:
     # https://ollama.com/library/minimax-m3.1-flash:cloud
     # Candidate priority only: no quality/latency measurement yet.
     - { name: "minimax-m3.1-flash:cloud", priority: 55, location: cloud }
+    - { name: "nemotron-3.5-super:cloud", priority: 50, location: cloud }
 
   general:
     - { name: "qwen4:latest",           priority: 100, location: local }
@@ -199,6 +200,7 @@ model_registry:
     # Cloud panel draft slot. Keep its registry priority below the existing
     # general-chat preferences.
     - { name: "hy4:cloud",                priority: 53, location: cloud }
+    - { name: "nemotron-3.5-super:cloud", priority: 50, location: cloud }
 
   vl:
     # Vision-language pool — image turns on the chat path route here.
@@ -207,7 +209,6 @@ model_registry:
     # the box. The previous pool led with nemotron3:33b (a text/reasoning
     # model) and listed unverified cloud entries — an image routed there
     # would be answered blind. qwen3-vl is the primary; llava the fallback.
-    # nemotron3:33b keeps its reasoning + deep-panel-worker roles elsewhere.
     # (To add a cloud vl model later, confirm it actually accepts images.)
     - { name: "qwen3-vl:32b",             priority: 100, location: local }
     - { name: "llava:34b",                priority:  90, location: local }
@@ -295,7 +296,8 @@ fast_path:
     - "minimax-m3.1-flash:cloud"
     # Ollama lists tool calling for the 1214 cloud tag.
     - "deepseek-v4.1-flash:1214-cloud"
-    - "nemotron-3-super:cloud"
+    # Ollama lists tool calling for the cloud Super 3.5 tag.
+    - "nemotron-3.5-super:cloud"
     # Ollama advertises tool calling for this tag.
     # https://ollama.com/library/glm-5.4:cloud
     - "glm-5.4:cloud"
@@ -309,21 +311,26 @@ fast_path:
 # VRAM on the host fits one local model at a time (GPU_CONCURRENCY=1).
 # 2026-11-26: Kimi K3.1 Pro takes the first worker slot in each cloud-bearing
 # panel under the existing worker and cloud concurrency limits.
+# A healthy Super 3.5 may replace one unavailable cloud drafter. This
+# leaves the normal panel sizes, local slots and synthesis roles unchanged.
 deep_panel:
   code:
     # Keep two cloud drafts and one local draft. The local worker can
     # synthesize without a third cloud call if GLM is unavailable.
     workers: ["kimi-k3.1-pro:cloud", "qwen3.8:latest", "deepseek-v4.1-flash:1214-cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
     fallback_synth: "qwen3.8:latest"
   # Quality-oriented panels can afford Mistral's longer load times.
   # Code review is classified as reasoning, distinct from writing code.
   reasoning:
     workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
     fallback_synth: "mistral-5-nano:latest"
   general:
     workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
     fallback_synth: "mistral-5-nano:latest"
   # vl stays one local + one cloud: the deep path rebuilds prompts text-only,
@@ -332,6 +339,7 @@ deep_panel:
   # here would merge a blind text take, so it isn't worth the call.
   vl:
     workers: ["kimi-k3.1-pro:cloud", "qwen3-vl:32b"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "qwen4:latest"
     fallback_synth: "glm-5.4:cloud"
 
@@ -342,19 +350,23 @@ deep_panel:
 deep_panel_cloud:
   code:
     workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   reasoning:
     workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   general:
     workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
   # The panel rebuilds image turns as text; default fast vision stays local.
   vl:
     workers: ["deepseek-v4.1-flash:1214-cloud", "glm-5.4:cloud", "hy4:cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "kimi-k3.1-pro:cloud"
     fallback_synth: "glm-5.4:cloud"
 
@@ -423,6 +435,7 @@ deep_panel_local:
 deep_panel_research:
   code:
     researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen3.8:latest"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
     fallback_factcheck: "hy4:cloud"
@@ -430,6 +443,7 @@ deep_panel_research:
     fallback_synth: "kimi-k3.1-pro:cloud"
   reasoning:
     researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
     fallback_factcheck: "hy4:cloud"
@@ -437,6 +451,7 @@ deep_panel_research:
     fallback_synth: "kimi-k3.1-pro:cloud"
   general:
     researchers: ["kimi-k3.1-pro:cloud", "minimax-m3.1-flash:cloud", "qwen4:latest"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
     fallback_factcheck: "hy4:cloud"
@@ -447,6 +462,7 @@ deep_panel_research:
   # text-only researcher set (the deep path rebuilds prompts text-only).
   vl:
     researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud"]
+    fallback_cloud_worker: "nemotron-3.5-super:cloud"
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
     fallback_factcheck: "hy4:cloud"
@@ -467,7 +483,7 @@ deep_panel_research:
 # paths below go through `OllamaClient.thinking_flag`, which asks once per
 # model per process and returns `None` (omit) whenever it cannot confirm.
 #
-# ▶ Why anything is off at all — `draft_shape_probe.py`, nemotron, n=5, arms
+# ▶ Historical Lightning measurement — `draft_shape_probe.py`, n=5, arms
 #   reversed, `code-hard-lru-ttl`:
 #
 #       arm             fenced   chars/tok   eval tokens   content
@@ -484,8 +500,9 @@ thinking:
   # task. Naming models keeps the blast radius the size of the measurement.
   # Applies in every deep-panel role the model holds, including streamed synthesis
   # and the research verifier/writer. Those final-answer roles use deep_synth.
-  no_thinking_models:
-    - "nemotron-3.5-lightning:latest"
+  # The older Lightning measurement predates the current pull. Keep the
+  # provider defaults for all three new Nemotron models pending evaluation.
+  no_thinking_models: []
 
   # Whole-role switches, applied on top of the list above. `false` = leave
   # thinking alone (send no field), which is the historical behaviour.
@@ -1356,6 +1373,9 @@ vision:
     - medgemma:27b
     # Exact cloud tag declares Text/Image input; direct clients use its encoder.
     - minimax-m3.1-flash:cloud
+    # Direct vision passthrough only. Automatic image routing stays local.
+    - nemotron-3.5-bolt:latest
+    - nemotron-3.5-super:cloud
 
   # ─── Sampling (Phase 38) ─────────────────────────────────────────────
   # Measured on the box 2026-08-04, six keyframes through qwen3-vl:32b:
@@ -1421,6 +1441,7 @@ vision:
 # allowlist and does not limit the native inventory when Ollama is reachable.
 native_models:
   excluded_tags:
+    - nemotron-3-super:cloud
     - glm-5.2:cloud
     - glm-5.3:cloud
     - glm-5.3-flash:cloud
@@ -1508,6 +1529,7 @@ passthrough:
     # 'audrey_passthrough/<name>,…'): testing panel candidates in isolation is
     # how lineups get compared before editing the deep_panel* workers lists.
     # Reconcile direct model access when registry models are added or retired.
+    - nemotron-3.5-bolt:latest
     - nemotron-3.5-lightning:latest
     - muse-glimmer-1.5:latest
     # ⚠️ 2026-08-16: granite4.1:30b, cogito-2.1:671b-cloud, deepseek-r1:32b and
@@ -1520,7 +1542,7 @@ passthrough:
     # User-installed candidate; uses the existing shared passthrough policy.
     - minimax-m3.1-flash:cloud
     - deepseek-v4.1-flash:1214-cloud
-    - nemotron-3-super:cloud
+    - nemotron-3.5-super:cloud
     - llama4:latest
     # ── 2026-08-18 arrivals, exposed for the local bake-off, NOT in any pool ──
     # Listing a model here makes it targetable by

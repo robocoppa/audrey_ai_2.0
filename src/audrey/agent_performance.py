@@ -84,7 +84,10 @@ def runtime_lines(text: str) -> list[str]:
             if read("audrey_model_load_seconds_count", model=model, workload=workload):
                 duration = timing("audrey_model_load_seconds", model=model, workload=workload)
                 lines.append(f"  {label} · {workload} · {duration}")
-    reasons = {"length": "hit output limit", "empty": "empty", "oversized": "oversized", "invalid": "invalid"}
+    reasons = {
+        "length": "hit output limit", "empty": "empty", "oversized": "oversized", "invalid": "invalid",
+        "unoffered_tool": "unavailable tool requests",
+    }
     stages = {"title": "optional title", "plan": "Plan", "research": "Work", "review": "Review"}
     metric = "audrey_agent_discarded_replies_total"
 

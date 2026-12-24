@@ -1,4 +1,4 @@
-"""Exercise the general local preset against a synthetic Ollama transport only."""
+"""Exercise general model presets against a synthetic Ollama transport only."""
 import importlib
 import json
 import sys
@@ -8,6 +8,10 @@ import httpx
 import pytest
 
 MODELS = ("mistral-5-nano:latest", "qwen4:latest", "qwen3.8:latest", "muse-glimmer-1.5:latest")
+NEMOTRON = (
+    "nemotron-3.5-bolt:latest", "nemotron-3.5-lightning:latest", "qwen4:latest", "qwen3.8:latest",
+    "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud", "nemotron-3.5-super:latest",
+)
 
 
 @pytest.fixture
@@ -22,17 +26,22 @@ def suite(monkeypatch, tmp_path):
         monkeypatch.setattr(sys, "argv", ["eval_cloud_models.py", *map(str, args)])
         return harness.main()
 
-    def collect(*args, chat=None, rows=None, metadata=None):
+    def collect(*args, chat=None, rows=None, metadata=None, preset="mistral5-nano", ps=None):
+        models = NEMOTRON if preset == "nemotron35" else MODELS
+
         def service(request):
             assert "authorization" not in request.headers
             if request.url.path == "/api/tags":
                 installed = rows() if callable(rows) else rows
                 return httpx.Response(200, json={"models": installed if installed is not None else [
-                    {"name": model, "digest": str(i) * 64} for i, model in enumerate(MODELS)
+                    {"name": model, "digest": str(i) * 64} for i, model in enumerate(models)
                 ]})
+            if request.url.path == "/api/ps":
+                assert preset == "nemotron35" and ps is not None
+                return ps()
             body = json.loads(request.content)
             if request.url.path == "/api/show":
-                assert body["model"] in MODELS
+                assert body["model"] in models and body["model"].endswith(":latest")
                 return httpx.Response(200, json={
                     "details": {"format": "gguf"},
                     "model_info": {"general.architecture": "fixture", "general.parameter_count": 100},
@@ -43,7 +52,7 @@ def suite(monkeypatch, tmp_path):
             return chat(body)
 
         monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(service), **kw))
-        return run("collect", "--capture", capture, "--preset", "mistral5-nano", *args)
+        return run("collect", "--capture", capture, "--preset", preset, *args)
 
     def score(status):
         monkeypatch.setattr(httpx, "Client", lambda **kw: pytest.fail("offline scorer tried to connect"))
@@ -182,3 +191,74 @@ def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome
     report, _, (record,) = score(0 if outcome == "complete" else 1)
     assert record["ok"] is (outcome == "complete")
     assert "Simulated inventory lookup" in report and "Single-request performance" not in report
+
+
+def test_nemotron_preflight_checks_local_weights_and_needs_both_super_tags(suite, capsys):
+    collect, _, capture = suite
+    assert collect("--check", preset="nemotron35") == 0
+    output = capsys.readouterr().out
+    assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(NEMOTRON)
+    assert "392 planned cases · up to 441 calls including 7 warm-ups" in output
+    rows = [{"name": tag, "digest": "a" * 64} for tag in (*NEMOTRON, "nemotron-3-super:cloud")]
+    assert collect("--check", preset="nemotron35", rows=[r for r in rows if r["name"] != NEMOTRON[-2]]) == 2
+    assert "missing Ollama tags: nemotron-3.5-super:cloud" in capsys.readouterr().err
+    assert collect("--check", preset="nemotron35", metadata={"remote_host": "elsewhere"}) == 2
+    assert "cannot verify local execution" in capsys.readouterr().err
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize("all_failed", [True, False])
+def test_nemotron_load_failure_skips_repeated_calls_and_retains_other_scores(suite, all_failed):
+    collect, score, _ = suite
+    calls = []
+
+    def chat(body):
+        calls.append(body["model"])
+        if all_failed or body["model"] == NEMOTRON[-1]:
+            return httpx.Response(500)
+        return _reply("COLD_START_MS: 2140")
+
+    assert collect("--only", "ground-fact-present", "--models", ",".join(NEMOTRON[-2:]),
+                   preset="nemotron35", chat=chat) == 0
+    report, answers, records = score(1)
+    assert calls.count(NEMOTRON[-1]) == 1
+    assert "Warm-up failed" in answers and "Warm-up failed" in report
+    assert len(records) == (0 if all_failed else 2)
+    assert all(row["model"] == NEMOTRON[-2] and row["ok"] for row in records)
+
+
+def test_nemotron_mixed_comparison_and_residency(suite):
+    collect, score, capture = suite
+    calls = []
+
+    def chat(body):
+        calls.append(body["model"])
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "model does not support tools"})
+        return _reply("A brief answer.")
+
+    def ps():
+        tag = calls[-1]
+        assert tag.endswith(":latest")
+        if tag == NEMOTRON[1]:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"models": [
+            {"name": "unrelated-owner", "digest": "0" * 64},
+            {"name": tag, "digest": "b" * 64, "size": 999 << 30},
+            {"name": tag, "digest": "sha256:" + str(NEMOTRON.index(tag)) * 64,
+             "size": 70 << 30, "size_vram": 40 << 30, "context_length": 8192},
+        ]})
+
+    assert collect(preset="nemotron35", chat=chat, ps=ps) == 0
+    assert calls == [model for model in NEMOTRON for _ in range(57)]
+    assert "unrelated-owner" not in capture.read_text() and "hidden scratch" not in capture.read_text()
+    report, answers, records = score(1)
+    assert len(records) == 392 and len({r["skill"] for r in records}) == 9
+    assert all(r["ollama"]["tag_digest"] == str(NEMOTRON.index(r["model"])) * 64 for r in records)
+    assert "# Nemotron 3.5" in report and "Mistral" not in report
+    assert "nemotron-3.5-super:cloud` | Cloud |" in report
+    assert "nemotron-3.5-super:latest` | 70.00 | 40.00 | 8192 |" in report
+    assert "nemotron-3.5-lightning:latest` | — | — | — |" in report
+    review = report.split("# Blind answer review")[1]
+    assert review.count("### Response G") == 24 and all(model not in review for model in NEMOTRON)
+    assert "Blind review answer key" in answers and "Blind review answer key" not in report

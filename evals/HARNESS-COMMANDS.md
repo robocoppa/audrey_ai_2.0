@@ -55,6 +55,38 @@ cat testing-out/last-research-run.log                                    # launc
 
 **Output:** `testing-out/<stamp>-<LABEL>-onbox-answers.md` (+ `-results.json`).
 
+### Nemotron 3.5 general comparison on Tower
+
+After the three local Nemotron pulls finish, register the separate hosted
+Super tag and check all seven installed tags without generating any replies.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+docker exec ollama ollama pull nemotron-3.5-super:cloud
+evals/eval-onbox.sh --nemotron35 --check
+```
+
+Expect **392 planned cases**. Start the detached run while Tower is quiet.
+
+```bash
+evals/eval-onbox.sh --nemotron35
+```
+
+Bolt, Lightning, Qwen 4, Qwen 3.8, Kimi K3.1 Pro Cloud, Super Cloud and
+local Super each get two passes over the same 28 prompts described below.
+Only public and synthetic cases go to the two cloud tags. The run makes
+up to 441 model calls with warm-ups and simulated tool turns included.
+The large local Super runs last. If a warm-up fails, the report flags
+that model and excludes it from scoring. Remaining models still run.
+
+Telegram sends progress at start and finish, the comparison and the named
+answers. Read **Blind answer review** before opening the key in the answers.
+Compare the local memory snapshot, model load times and generation rates
+alongside the nine skill categories. Image handling is outside this test.
+Reports and raw captures stay under `testing-out/<stamp>-nemotron35/`.
+To retry a single model, add `--models nemotron-3.5-super:latest` to both
+commands that start with `evals/`, substituting the affected tag.
+
 ### Mistral 5 Nano general comparison on Tower
 
 From `/mnt/user/appdata/audrey_ai_2.0`, check installed tags and local weight

@@ -160,11 +160,28 @@ def select_workers(
     Local workers are not capped here — the GPU semaphore serializes them.
     """
     pool = cfg.raw.get(pool_key, {}).get(task, {})
-    raw_workers: list[str] = list(pool.get("workers", []) or [])
-    return _eligible_workers(
-        ((name, registry.location_of(name)) for name in raw_workers), health,
+    role = "researchers" if pool_key == "deep_panel_research" else "workers"
+    candidates = [(name, registry.location_of(name)) for name in pool.get(role) or ()]
+    selected = _eligible_workers(
+        candidates, health,
         pool_key=pool_key, task=task, max_workers_cloud=max_workers_cloud,
     )
+    # Fill at most one unavailable cloud slot after all healthy primaries
+    # have been considered. Losing a local worker never buys a cloud call.
+    fallback = pool.get("fallback_cloud_worker")
+    if not fallback or pool_key == "deep_panel_local" or current_processing_policy() is not None:
+        return selected
+    # An entirely unavailable flat panel still gets the two-draft registry
+    # fallback in _prepare_workers. Staged research has no such fallback.
+    if not selected and role == "workers":
+        return selected
+    cloud_slots = min(max_workers_cloud, sum(loc == "cloud" for _, loc in candidates))
+    if (sum(loc == "cloud" for _, loc in selected) < cloud_slots
+            and registry.location_of(fallback) == "cloud" and (fallback, "cloud") not in selected
+            and health.is_healthy(fallback)):
+        log.info("deep_panel: using cloud fallback %s for %s/%s", fallback, pool_key, task)
+        selected.append((fallback, "cloud"))
+    return selected
 
 
 def _eligible_workers(
@@ -188,6 +205,10 @@ def _eligible_workers(
             continue
         if loc == "cloud":
             if cloud_count >= max_workers_cloud:
+                if pool_key == "deep_panel_research":
+                    log.warning("research: cloud researcher %s dropped by max_research_workers_cloud=%d",
+                                name, max_workers_cloud)
+                    continue
                 # ⚠️ This used to `continue` in SILENCE, and that silence cost a
                 # whole eval run on 2026-08-17: `deep_panel_cloud.code` was
                 # given three cloud workers against an effective cap of 2, so
@@ -860,23 +881,10 @@ def select_researchers(
     than normal deep, so it has its own ceiling). Local researchers are not
     capped here — the GPU gate serializes them.
     """
-    pool = cfg.raw.get("deep_panel_research", {}).get(task, {})
-    names: list[str] = list(pool.get("researchers", []) or [])
-    out: list[tuple[str, str]] = []
-    cloud_count = 0
-    for name in names:
-        if not health.is_healthy(name):
-            log.info("research: skipping unhealthy researcher %s", name)
-            continue
-        loc = registry.location_of(name)
-        if loc == "cloud":
-            if cloud_count >= max_researchers_cloud:
-                log.warning("research: cloud researcher %s dropped by max_research_workers_cloud=%d",
-                            name, max_researchers_cloud)
-                continue
-            cloud_count += 1
-        out.append((name, loc))
-    return out
+    return select_workers(
+        cfg, registry, health, pool_key="deep_panel_research", task=task,
+        max_workers_cloud=max_researchers_cloud,
+    )
 
 
 def _research_pool(cfg: Config, task: TaskType) -> dict[str, Any]:

@@ -8,10 +8,13 @@ from test_agent_executor import (
     _coding_call,
     _coding_status,
     _content_requests,
+    _revoke,
+    _search,
     _step,
 )
 from test_agent_executor import state as state
 
+from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.agent_executor import AgentSettings
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state.transactions import write_transaction
@@ -59,6 +62,56 @@ async def test_reading_many_files_can_lead_straight_to_a_saved_edit(state):
     with state.store._lock:
         snapshot = state.store.coding_workspaces.snapshot_locked(**owner)
     assert snapshot["revision"] == 2 and snapshot["files"]["total.py"] == "TOTAL = 105\n"
+
+
+async def test_invalid_coding_decisions_pause_then_resume_without_replaying_the_plan(state):
+    agents = state.store.agents
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Read only")
+    task = await agents.create(
+        user_id=state.owner.user_id, project_id=project.project_id, coding_workspace=True,
+        coding_permissions=[], objective="Inspect the workspace.", request_id="read-only",
+    )
+    owner = {"user_id": state.owner.user_id, "task_id": task["id"]}
+    state.responses.extend([_answer("Inspect the saved tree."), _coding_call(action="list")])
+    state.responses.extend(_coding_call(f"made_up_{index}", marker=index) for index in range(8))
+    runtime = AgentRuntime(agents, state.executor, max_attempts=1)
+    assert await runtime.run_once()
+    paused = await agents.get(**owner)
+    assert paused["status"] == "paused" and "repeatedly requested unavailable tools" in paused["error"]
+    assert len(state.responses) == 4 and not state.tool_requests
+    assert paused["steps"][0]["result"] == "Inspect the saved tree."
+    correction = _content_requests(state)[-1]["messages"][0]["content"]
+    assert "Available tools are calculate, coding_workspace, save_progress, web_fetch, web_search." in correction
+    assert "call coding_workspace with an action from list, read." in correction
+    assert not state.app.state.gate.pressure_snapshot()["in_use"]
+    assert not state.app.state.inflight.pressure_snapshot()["in_use"]
+    await agents.control(**owner, action="resume", expected_revision=paused["revision"])
+    state.responses[:] = [
+        _coding_call(action="list"), _answer("The workspace is empty."), _coding_status(),
+        _coding_call("save_progress", note="Review cannot save progress."),
+        _answer("No source files were present."), _coding_status(),
+    ]
+    assert await runtime.run_once()
+    completed = await agents.get(**owner)
+    assert completed["status"] == "completed" and not state.responses
+    assert completed["steps"][0] == paused["steps"][0]
+    review_feedback = _content_requests(state)[-2]["messages"][0]["content"]
+    assert "Available tools are calculate, coding_workspace." in review_feedback
+    assert "call coding_workspace with an action from list, read." in review_feedback
+
+
+async def test_coding_tool_revocation_still_stops_without_retry(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    task = await _step(state, "research", project_id=project.project_id, coding_workspace=True)
+    state.responses.extend([_search(), _answer("Do not retry a revoked request.")])
+
+    async def revoke():
+        await _revoke(state, task, "tool")
+
+    state.on_chat = revoke
+    with pytest.raises(AgentDispatchStoppedError, match="web tool changed"):
+        await state.executor(task, "research")
+    assert len(_content_requests(state)) == 1 and len(state.responses) == 1 and not state.tool_requests
 
 
 @pytest.mark.parametrize("expressions", [("2+2",), ("3+4", "9-3"), ("1/0",)])

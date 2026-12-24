@@ -55,9 +55,11 @@ def test_report_separates_optional_titles_from_work_cutoffs():
         'audrey_agent_discarded_replies_total{reason="length",stage="title"} 2\n'
         'audrey_agent_discarded_replies_total{reason="length",stage="research"} 1\n'
         'audrey_agent_discarded_replies_total{reason="invalid",stage="review"} 1\n'
+        'audrey_agent_discarded_replies_total{reason="unoffered_tool",stage="research"} 2\n'
     )
     output = "\n".join(report.runtime_lines(text))
     assert "3 hit output limit · 0 empty · 0 oversized · 1 invalid" in output
+    assert "2 unavailable tool requests" in output
     assert "Output limits by stage · optional title 2 · Work 1" in output
 
 

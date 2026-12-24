@@ -57,6 +57,8 @@ def _outcome(result: ToolResult) -> tuple[str | None, bool]:
 class AgentRounds:
     """Keep tools available while the task advances. Detect short cycles as well as identical retries."""
 
+    STALL_THRESHOLD = 4
+
     def __init__(self, *, record: Callable[..., Awaitable[bool]], lease: dict, stage: str, interval: int):
         self.record = record
         self.lease = lease
@@ -104,7 +106,7 @@ class AgentRounds:
         else:
             self.repeated = 0
         self.recent.append(batch)
-        if self.repeated >= 4:
+        if self.repeated >= self.STALL_THRESHOLD:
             raise AgentStalledError(
                 "Paused because the agent repeated the same tool calls without new results. "
                 "Saved work is retained. Change direction or resume to try again."

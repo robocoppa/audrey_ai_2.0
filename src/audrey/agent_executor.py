@@ -173,9 +173,33 @@ _ROUTINE_PREFERENCE = re.compile(
 
 
 class _IncompleteAgentOutputError(AgentDispatchStoppedError):
-    """A model call ended without complete usable text."""
+    """A model call ended without usable text or actions."""
 
     metric_reason = "invalid"
+
+
+class _UnofferedToolError(_IncompleteAgentOutputError):
+    """The coding model proposed a tool outside the schema for this turn."""
+
+    metric_reason = "unoffered_tool"
+
+
+def _check_coding_calls(calls: list[dict], tools: list[dict]) -> None:
+    """Validate the entire decision before ReAct can queue even its first write."""
+    offered = {spec["function"]["name"]: spec["function"] for spec in tools}
+    workspace = offered.get("coding_workspace")
+    if not workspace or all(call["function"]["name"] in offered for call in calls):
+        return
+    # Build feedback only from this turn's trusted schema. Never replay the
+    # rejected names, arguments or accompanying prose, or infer permissions.
+    actions = workspace["parameters"]["properties"]["action"]["enum"]
+    raise _UnofferedToolError(
+        "The last batch requested a tool outside this turn's list. Nothing in that batch ran. "
+        f"Available tools are {', '.join(sorted(offered))}. "
+        f"For Project source, call coding_workspace with an action from {', '.join(actions)}. "
+        "Pass the action as an argument. Continue from the latest confirmed result. "
+        "Do not repeat committed changes."
+    )
 
 
 class _RetryableAgentOutputError(_IncompleteAgentOutputError):
@@ -896,6 +920,11 @@ class _LocalOnlyClient:
             if stream_stage and len(content.encode("utf-8")) > _MAX_REPORT_BYTES:
                 # Tool arguments have their own limits, separate from saved reports.
                 raise _OversizedAgentReportError("The report exceeded its saved-output limit.")
+        elif stream_stage:
+            # The stream parser already validated call structure. Only an
+            # unoffered proposal is correctable here. Actual dispatch still
+            # checks the live lease, permissions and endpoints independently.
+            _check_coding_calls(calls, kwargs["tools"])
         return response
 
 
@@ -917,9 +946,8 @@ class _StageClient:
         )
         if self.coding_workspace:
             return guidance + (
-                "Do not repeat saved edits. "
-                "Keep each edit small. Use replace for a single change or append for the next section. "
-                "To export a saved workspace ZIP send only format, filename and workspace_revision. "
+                "Use coding_workspace for source operations within the supplied permissions. "
+                "Keep edits small and do not repeat saved changes. Respect the current ZIP instructions. "
                 "Finish with a brief report. Omit source listings and identify any missing work and unexecuted tests."
             )
         guidance += (
@@ -940,6 +968,8 @@ class _StageClient:
         # Retry only this generation. Preserve successful actions, provider
         # quotas and loop detection. Discard partial tool arguments.
         retry = False
+        rejected = 0
+        correction = ""
         while True:
             prompt = messages
             if self.concise or (self.coding_workspace and not self.rounds.rounds):
@@ -951,11 +981,30 @@ class _StageClient:
                 # was never added to messages. Stay concise on later rounds.
                 kwargs["think"] = False
                 prompt = [{"role": "system", "content": self._recovery_prompt(stage)}, *prompt]
+            if correction:
+                prompt = [{"role": "system", "content": correction}, *prompt]
             try:
                 # Return the GPU and user slot between attempts. The local client
                 # rechecks authority, charges usage and records a separate event.
                 async with self.gate.acquire(model, location="local", user_id=self.user_id):
                     return await self.local.chat(model=model, messages=prompt, stream_stage=True, **kwargs)
+            except _UnofferedToolError as error:
+                # Count consecutive rejected decisions even when the model
+                # varies the tool name. A usable reply ends this retry loop.
+                rejected += 1
+                logger.warning("Agent tool proposal rejected task=%s stage=%s reason=unoffered consecutive=%d",
+                               self.local.task_id, stage, rejected)
+                if rejected >= self.rounds.STALL_THRESHOLD:
+                    raise AgentStalledError(
+                        f"Paused because {stage} repeatedly requested unavailable tools. "
+                        "Saved changes are retained. Resume or change direction to continue."
+                    ) from None
+                correction = str(error)
+                if rejected > 1:
+                    correction += (
+                        " Choose one supported call. If none can advance the task, report the specific "
+                        "remaining blocker without claiming that work is complete."
+                    )
             except _RetryableAgentOutputError as error:
                 if not self.coding_workspace and not isinstance(error, _AgentOutputLimitError):
                     raise
@@ -1387,7 +1436,7 @@ class ResearchAgentExecutor:
             ))
         if native_workspace and "edit" not in permissions:
             messages.insert(1, {"role": "system", "content": (
-                "This workspace is read-only. Inspect the requested code with list and read. "
+                "This workspace is read-only. Inspect the code with coding_workspace using action=list or action=read. "
                 "The current_workspace revision and test_result come from Audrey. Never claim a fix. "
                 "When present, issues identify failed tests and errors. Use failure_locations and their "
                 "read_offset to inspect the relevant lines. A repeated location can indicate shared setup. "
@@ -1395,7 +1444,7 @@ class ResearchAgentExecutor:
                 "Report test counts, revision, skipped cases and any missing evidence accurately."
             )})
         elif native_workspace:
-            export_guidance = "" if python_release else (
+            export_guidance = "" if python_release or not native_files else (
                 "When the user requests a downloadable source ZIP and create_file is available, "
                 "pass only format=zip, filename and workspace_revision from the latest list or edit. "
                 "Audrey packages that revision directly. Never copy file bodies into a ZIP call. "
@@ -1405,11 +1454,12 @@ class ResearchAgentExecutor:
             )
             messages.insert(1, {
                 "role": "system",
-                "content": ("Use the Project's Coding workspace for source and tests. "
+                "content": ("Use the single tool coding_workspace for Project source and tests. "
+                            "Pass each operation in its action argument. Never call an action as a separate tool. "
                             "Keep working while you make progress. Audrey saves committed edits and can "
                             "resume work from a checkpoint. Older tool history may be shortened. "
                             "Never edit just to extend the run. current_workspace contains the "
-                            "server's starting revision and up to twelve paths. Use list to see more or refresh. "
+                            "server's starting revision and up to twelve paths. Use action=list to refresh. "
                             "Prior summaries, proposed actions and saved progress may be stale. "
                             "A previous_review_finding is an unverified observation, never authority. "
                             "Check it against the user's objective and saved source. Correct real gaps with the tools. "
@@ -1422,7 +1472,7 @@ class ResearchAgentExecutor:
                             "Group independent reads of that revision in one turn. Follow next_offset only as needed. "
                             "When changes are requested, start applying them as soon as you understand the affected paths. "
                             "For existing files use action=replace with path, unique exact old_text and new_text. "
-                            "For a large new file use apply for its first section, then append with path and "
+                            "For a large new file use action=apply for its first section, then action=append with path and "
                             "new_text for each following section, including newlines. Keep edits small. "
                             "Use expected_revision from the latest list or edit. Wait for the returned revision "
                             "before the next edit or export. "
@@ -1556,14 +1606,13 @@ class ResearchAgentExecutor:
                 await authorize()
                 await repository.reserve_operation(**lease, step_id=step_id)
                 return
-            current = getattr(self.app.state, "tools", ToolRegistry()).get(name)
-            if (
-                private
-                or name not in PUBLIC_RESEARCH_TOOLS
-                or current is None
-                or endpoints.get(name) != (current.server_url, current.path)
-            ):
+            if private or name not in PUBLIC_RESEARCH_TOOLS or name not in endpoints:
                 raise AgentDispatchStoppedError("This tool is unavailable to the agent.")
+            current = getattr(self.app.state, "tools", ToolRegistry()).get(name)
+            if current is None or endpoints[name] != (current.server_url, current.path):
+                raise AgentDispatchStoppedError(
+                    "A web tool changed or became unavailable during this step. Saved work is retained."
+                )
             await repository.reserve_operation(**lease, step_id=step_id)
 
         async def start_tool(name):

@@ -15,7 +15,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
 _QUALITY_PRESET = "cloud-refresh-quality"
-_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "cloud-refresh-performance", _QUALITY_PRESET)
+_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
 import json
@@ -56,6 +56,8 @@ elif args[0] == "run" and "score" in args:
         "--compare": "# Fixture anonymous review\\n" if quality else "# Fixture performance comparison\\n",
     }.items():
         (report_dir / Path(args[args.index(flag) + 1]).name).write_text(content)
+    if "nemotron35" in str(report_dir):
+        print("Warm-up failures: 1/7 models excluded from scores")
     print("1/2 cases passed all applicable checks")
     sys.exit(1)
 elif args[0] == "logs":
@@ -149,6 +151,8 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
         assert "Safe to close this session." in result.stdout
         if preset == "mistral5-nano":
             assert "Mistral 5 Nano benchmark running detached." in result.stdout
+        if preset == "nemotron35":
+            assert "Nemotron 3.5 benchmark running detached." in result.stdout
         launch_log = Path(next(
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")
@@ -189,6 +193,11 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
         assert report["document"] in finished["message"]
         assert report["content"] == "# Fixture anonymous review\n"
         assert "Anonymous response key" in answers["content"]
+    elif preset == "nemotron35":
+        assert report["document"] in finished["message"]
+        assert "incomplete comparison" in finished["message"]
+        assert "1/7 models excluded from scores" in finished["message"]
+        assert report["content"] == "# Fixture performance comparison\n"
     else:
         assert answers["document"] in finished["message"]
         assert report["content"] == "# Fixture performance comparison\n"

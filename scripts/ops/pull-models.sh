@@ -27,10 +27,11 @@ LOCAL_MODELS=(
   "qwen4:latest"
   # Fast code and local coding drafts across Local, Deep and Research.
   "qwen3.8:latest"
-  # Mistral synthesizes Local text answers. Muse leads general and reasoning drafts.
+  # Mistral drafts in Deep. Muse remains a local registry candidate.
   "mistral-5-nano:latest"
   "muse-glimmer-1.5:latest"
-  # Retain existing direct access.
+  # Local direct candidates. Super on this list uses the cloud tag only.
+  "nemotron-3.5-bolt:latest"
   "nemotron-3.5-lightning:latest"
   "llama4:latest"
   "qwen3-vl:32b"
@@ -62,7 +63,7 @@ CLOUD_MODELS=(
   # User-installed cloud draft/research candidate, 2026-10-20.
   "minimax-m3.1-flash:cloud"
   "deepseek-v4.1-flash:1214-cloud"
-  "nemotron-3-super:cloud"
+  "nemotron-3.5-super:cloud"
   "glm-5.4:cloud"
 )
 

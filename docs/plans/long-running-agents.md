@@ -384,6 +384,13 @@ Each milestone ends with an observable result.
   - [x] Keep tools available across long Work and Review sessions. Renew
     the operation window as new results arrive and pause repeated work
     with the Plan, committed changes and diagnostics intact.
+  - [x] Reject a coding proposal containing an unoffered tool before
+    queuing any of its actions. Let the local model correct the request
+    using the current tools and permissions. Pause on repetition. Live
+    access changes still stop dispatch. Verified with simulated replies.
+  - [x] Review the December 23 Tower report. The last recorded suite at
+    revision 11 had seven errors across four locations. Attempt 5 stopped
+    at a tool availability check. The report omitted the requested tool.
   - [ ] Confirm the coding agent repairs the Project on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat

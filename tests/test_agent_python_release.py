@@ -241,6 +241,50 @@ def _implementation_failure(job, **changes):
                    issues=[issue], output="guest console", **changes)
 
 
+@pytest.mark.parametrize("private", [False, True])
+async def test_unoffered_tool_discards_whole_batch_then_repairs_failed_revision(
+    file_state, tmp_path, monkeypatch, caplog, private,
+):
+    s = file_state
+    owner = await _create(s, private=private)
+    mixed = _coding_call(action="append", path="counter.py", expected_revision=1, new_text="# wrong change\n")
+    mixed["message"]["tool_calls"].append(
+        {"function": {"name": "invented_secret_tool", "arguments": {"body": "confidential-argument"}}}
+    )
+    s.responses.extend([
+        _coding_call(action="test", revision=1),
+        _coding_call(action="read", path="counter.py", revision=1),
+        mixed,
+        _coding_call(action="replace", path="counter.py", expected_revision=1, old_text="0", new_text="len(items)"),
+        _answer("Fixed the implementation."), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses and not s.tool_requests
+    assert [(job["revision"], job["preset"]) for job in jobs] == [
+        (1, "python-unittest"), (2, "python-unittest"), (2, "python-acceptance"),
+    ]
+    assert jobs[-1]["files"] == jobs[-2]["files"] == {**_FILES, "counter.py": "def count(items): return len(items)\n"}
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+    requests = _content_requests(s)
+    retry, = [r for r in requests if "Nothing in that batch ran" in r["messages"][0]["content"]]
+    assert "coding_workspace" in retry["messages"][0]["content"]
+    assert "replace" in retry["messages"][0]["content"]
+    assert "private failure" in json.dumps(retry)
+    assert json.loads(retry["messages"][-1]["content"])["text"] == _FILES["counter.py"]
+    events = (await s.store.agents.events(**owner))["items"]
+    failed = [e for e in events if e["state"] == "failed"]
+    assert len(failed) == 1 and failed[0]["kind"] == "model" and failed[0]["output_tokens"] == 7
+    assert ("reason=unoffered" in caplog.text) is not private
+    for marker in ("wrong change", "invented_secret_tool", "confidential-argument"):
+        assert marker not in caplog.text + json.dumps([requests, saved, events])
+
+
 def _proposal(**changes):
     return _answer(json.dumps({"action": "replace", "path": "counter.py", "old_text": "return 0",
                                "new_text": "return len(items)", **changes}))

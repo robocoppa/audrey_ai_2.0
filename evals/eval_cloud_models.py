@@ -39,6 +39,17 @@ BASELINES = (
     "minimax-m3.1-flash:cloud",
 )
 MODELS = CANDIDATES + BASELINES
+NEMOTRON_PRESET = "nemotron35"
+NEMOTRON_MODELS = (
+    "nemotron-3.5-bolt:latest",
+    "nemotron-3.5-lightning:latest",
+    "qwen4:latest",
+    "qwen3.8:latest",
+    "kimi-k3.1-pro:cloud",
+    "nemotron-3.5-super:cloud",
+    "nemotron-3.5-super:latest",  # Largest local load last on Tower.
+)
+_GENERAL_PRESETS = (local.PRESET, NEMOTRON_PRESET)
 QWEN4_PRESET = "qwen4-performance"
 CLOUD_REFRESH_PRESET = "cloud-refresh-performance"
 CLOUD_QUALITY_PRESET = "cloud-refresh-quality"
@@ -55,11 +66,13 @@ QWEN4_MODELS = (
 )
 PERFORMANCE_MODELS = {
     local.PRESET: local.MODELS,
+    NEMOTRON_PRESET: NEMOTRON_MODELS,
     QWEN4_PRESET: QWEN4_MODELS,
     CLOUD_REFRESH_PRESET: _CLOUD_REFRESH_MODELS,
 }
 _PERFORMANCE_TITLES = {
     local.PRESET: "Mistral 5 Nano and local alternatives",
+    NEMOTRON_PRESET: "Nemotron 3.5, Qwen and Kimi",
     QWEN4_PRESET: "Qwen 4",
     CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
 }
@@ -99,7 +112,7 @@ def _selected_models(override: str | None, *, preset: str) -> tuple[str, ...]:
     return tags
 
 
-def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, local_only: bool = False) -> dict[str, str]:
+def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, preset: str = "") -> dict[str, str]:
     response = client.get("/api/tags", timeout=10)
     response.raise_for_status()
     rows = response.json()["models"]
@@ -107,9 +120,25 @@ def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, local_o
     missing = [tag for tag in models if tag not in tags]
     if missing:
         raise ValueError(f"missing Ollama tags: {', '.join(missing)}")
-    if local_only:
-        local.verify_local(client, rows, models)
+    if preset in _GENERAL_PRESETS:
+        local.verify_tags(client, rows, models, allow_cloud=preset == NEMOTRON_PRESET)
     return {tag: tags[tag] for tag in models}
+
+
+def _residency(client: httpx.Client, model: str, digest: str) -> dict[str, int]:
+    """Best effort. Keep only the requested weights' memory statistics."""
+    try:
+        running = client.get("/api/ps", timeout=10).raise_for_status().json()["models"]
+        for row in running:
+            if (row.get("name") == model
+                    and row.get("digest", "").removeprefix("sha256:") == digest.removeprefix("sha256:")):
+                return {
+                    key: row[key] for key in ("size", "size_vram", "context_length")
+                    if type(row.get(key)) is int and row[key] >= 0
+                }
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return {}
 
 
 def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
@@ -161,7 +190,7 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
 def collect(args: argparse.Namespace) -> int:
     benchmark = args.preset in PERFORMANCE_MODELS
     quality = args.preset == CLOUD_QUALITY_PRESET
-    general = args.preset == local.PRESET
+    general = args.preset in _GENERAL_PRESETS
     default_repeat = 2 if quality or general else 3 if benchmark else 1
     repeat = args.repeat if args.repeat is not None else default_repeat
     if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -201,9 +230,11 @@ def collect(args: argparse.Namespace) -> int:
     cases = _expand_repeats(cases, repeat)
     requests = _expand_sweep(cases, list(models))
     with httpx.Client(base_url=args.ollama_url, timeout=args.timeout, trust_env=False) as client:
-        tags = inventory(client, models, local_only=general)
+        tags = inventory(client, models, preset=args.preset)
         for tag, digest in tags.items():
             print(f">> {tag} ({digest or 'no digest reported'})")
+        if args.preset == NEMOTRON_PRESET and "nemotron-3.5-super:latest" in tags:
+            print(">> Local Super needs over 48 GB. Allow for CPU offload and long generation times on Tower.")
         if general:
             plan = (f"{len(requests)} planned cases · up to {planned_requests} calls "
                     f"including {len(models)} warm-ups")
@@ -223,16 +254,26 @@ def collect(args: argparse.Namespace) -> int:
             out.write(json.dumps(manifest) + "\n")
             out.flush()
             previous_model = None
+            skipped = set()
             for case in requests:
                 model = case["model"]
                 if benchmark and model != previous_model:
-                    if general and inventory(client, (model,), local_only=True)[model] != tags[model]:
-                        raise ValueError(f"local tag changed since preflight: {model}")
+                    if general and inventory(client, (model,), preset=args.preset)[model] != tags[model]:
+                        kind = "cloud" if model.endswith((":cloud", "-cloud")) else "local"
+                        raise ValueError(f"{kind} tag changed since preflight: {model}")
                     print(f"priming: {model}…", file=sys.stderr)
                     response = fetch(client, model, _WARMUP_PROMPT)
+                    if args.preset == NEMOTRON_PRESET:
+                        if response["error"]:
+                            skipped.add(model)
+                            print(f"Skipping {model} after warm-up failed: {response['error']}", file=sys.stderr)
+                        elif not model.endswith((":cloud", "-cloud")):
+                            response["residency"] = _residency(client, model, tags[model])
                     out.write(json.dumps({"model": model, "warmup": True, **response}) + "\n")
                     out.flush()
                 previous_model = model
+                if model in skipped:
+                    continue
                 print(f"running: {case['name']}…", file=sys.stderr)
                 if general and case["category"] == local.TOOLS:
                     response = local.fetch_stock(client, model)
@@ -380,7 +421,28 @@ def performance_comparison(records: list[dict], tags: dict[str, str], warmups: d
     return "\n".join(lines)
 
 
-def _match_capture(cases: list[dict], replies: list[dict], *, performance: bool) -> tuple[list[dict], dict[str, dict]]:
+def _memory_report(records: list[dict], warmups: dict[str, dict]) -> str:
+    snapshots = {model: row["residency"] for model, row in warmups.items() if "residency" in row}
+    if not snapshots:
+        return ""
+    lines = [
+        "## Local memory after warm-up", "",
+        "Ollama reports one snapshot per local model. Load times include warm calls during single-request cases.", "",
+        "| Model | Resident GiB | GPU GiB | Context tokens | Load p50 / p95 (s) |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for model, stats in snapshots.items():
+        memory = [f"{stats[key] / 2**30:.2f}" if key in stats else "—" for key in ("size", "size_vram")]
+        times = [_sample(r["ollama"].get("load_s")) for r in records if r["model"] == model and not r["error"]]
+        lines.append(
+            f"| `{model}` | {memory[0]} | {memory[1]} | {stats.get('context_length', '—')} | {_distribution(times)} |"
+        )
+    return "\n".join(lines)
+
+
+def _match_capture(
+    cases: list[dict], replies: list[dict], *, performance: bool, skipped: set[str],
+) -> tuple[list[dict], dict[str, dict]]:
     expected: list[tuple[str, str]] = []
     seen_models: set[str] = set()
     for case in cases:
@@ -388,7 +450,8 @@ def _match_capture(cases: list[dict], replies: list[dict], *, performance: bool)
         if performance and model not in seen_models:
             expected.append(("warmup", model))
             seen_models.add(model)
-        expected.append(("case", case["name"]))
+        if model not in skipped:
+            expected.append(("case", case["name"]))
     actual = [
         ("warmup", reply.get("model")) if reply.get("warmup") is True else ("case", reply.get("name"))
         for reply in replies
@@ -408,12 +471,31 @@ def score(args: argparse.Namespace) -> int:
     cases = _expand_sweep(manifest["cases"], list(tags))
     preset = manifest.get("preset")
     quality = preset == CLOUD_QUALITY_PRESET
-    general = preset == local.PRESET
+    general = preset in _GENERAL_PRESETS
     performance_title = _PERFORMANCE_TITLES.get(preset)
     performance = performance_title is not None
     if performance and manifest.get("warmups") is not True:
         raise ValueError("performance capture manifest is missing the warm-up policy")
-    measured, warmups = _match_capture(cases, replies, performance=performance)
+    skipped = {
+        row["model"] for row in replies
+        if preset == NEMOTRON_PRESET and row.get("warmup") is True and row.get("error")
+    }
+    measured, warmups = _match_capture(cases, replies, performance=performance, skipped=skipped)
+    warning = ""
+    if skipped:
+        print(f"Warm-up failures: {len(skipped)}/{len(tags)} models excluded from scores")
+        cases = [case for case in cases if case["model"] not in skipped]
+        tags = {model: digest for model, digest in tags.items() if model not in skipped}
+        warning = "**Warm-up failed. These models were excluded from all scores.**\n\n" + "\n".join(
+            f"- `{model}` — {warmups[model]['error']} ({_shown_seconds(warmups[model]['timing']['total_s'])} s)"
+            for model in sorted(skipped)
+        )
+        print(warning)
+        if not cases:
+            args.results.write_text("[]\n")
+            args.answers.write_text(warning + "\n")
+            args.compare.write_text(warning + "\n")
+            return 1
     results = []
     for case, reply in zip(cases, measured, strict=True):
         timing = StreamTiming(**reply["timing"])
@@ -447,9 +529,11 @@ def score(args: argparse.Namespace) -> int:
     save_json(results, args.results)
     if general:
         records = json.loads(args.results.read_text())
-        parts = [local.overview(records, list(tags))]
+        parts = [local.overview(records, list(tags), title=_PERFORMANCE_TITLES[preset])]
         single = [row for row in records if row["skill"] != local.TOOLS]
         if single:
+            if preset == NEMOTRON_PRESET and (memory := _memory_report(single, warmups)):
+                parts.append(memory)
             parts.append(performance_comparison(single, tags, warmups, title="Single-request"))
         rubrics = manifest["quality_rubrics"]
         if rubrics:
@@ -471,8 +555,12 @@ def score(args: argparse.Namespace) -> int:
     if reveal_key:
         with args.answers.open("a") as answers:
             answers.write(f"\n{reveal_key.rstrip()}\n")
+    if warning:
+        report = f"{warning}\n\n{report}"
+        with args.answers.open("a") as answers:
+            answers.write(f"\n{warning}\n")
     args.compare.write_text(report)
-    return 0 if all(result.ok for result in results) else 1
+    return 0 if not skipped and all(result.ok for result in results) else 1
 
 
 def main() -> int:
@@ -487,7 +575,7 @@ def main() -> int:
     collector.add_argument("--models", help="comma-separated installed Ollama tags")
     collector.add_argument("--full", action="store_true", help="use all cases for performance presets")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, help="passes per model (2 for Mistral and quality, 3 for performance, 1 for bake-off)")
+    collector.add_argument("--repeat", type=int, help="passes per model (2 for general and quality, 3 for performance, 1 for bake-off)")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")

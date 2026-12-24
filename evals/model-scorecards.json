@@ -371,7 +371,9 @@
     ]
   },
   "direct/nemotron-3.5-lightning:latest": {
+    "digest": "e7a64ff15fb174c42b4f463e5c888c4f2c7b9cabf9e8d65a1c0874405426c1b2",
     "observations": [
+      {"source": "2026-12-20-muse-glimmer-1.5-local.json", "case": "stock-recovery", "samples": 1, "points": {"agentic": [4, 4]}, "note": "With thinking off, followed the replacement part through three simulated calls and returned the exact stock count."},
       {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "writing-cold-email, writing-eli5-rewrite", "samples": 10, "points": {"writing": [42, 60]}, "note": "Cold email 22/30, ELI5 rewrite 20/30 using the quality rubrics. Specific call requests, but several invented qualifications. Every rewrite skipped both water splitting and the Calvin cycle."},
       {"source": "2026-08-19-155904-gap-r5b-onbox-answers.md", "case": "reasoning-race-order, synth-conflicting-drafts", "samples": 10, "points": {"reasoning": [52, 60]}, "note": "Race order and deduction 29/30, conflicting drafts 23/30. One incomplete enumeration. Some summaries assumed a build type or claimed to know the cause of the gap."},
       {"source": "2026-08-19-182113-ab-r5b-onbox-answers.md", "case": "reasoning-markup-discount, reasoning-unit-conversion, reasoning-decimal-compare", "samples": 15, "points": {"mathematics": [15, 15]}, "note": "Five correct replies each on markup-discount, decimal comparison and tank-drain time. Basic arithmetic only."},

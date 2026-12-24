@@ -169,6 +169,7 @@ class TestSeverity:
     def test_the_first_worker_outranks_later_ones(self):
         assert cmi._severity("deep_panel.code.workers[0]") == "HIGH"
         assert cmi._severity("deep_panel.code.workers[2]") == "MEDIUM"
+        assert cmi._severity("deep_panel.code.fallback_cloud_worker") == "MEDIUM"
 
     def test_tool_capable_is_high_because_it_fails_silently(self):
         # A model that cannot call tools just answers — no error to notice.

@@ -172,6 +172,33 @@ def test_mistral_5_nano_uses_both_saved_draws_and_the_matching_blind_reviews():
             assert [sum(map(int, "".join(grades))), 12] in row["points"].values()
 
 
+async def test_nemotron_repull_keeps_ratings_with_the_measured_tag_and_digest():
+    tag = "nemotron-3.5-lightning:latest"
+    report = json.loads((EVALS / "results" / "2026-12-20-muse-glimmer-1.5-local.json").read_text())
+    measured, = [row for row in report["models"] if row["tag"] == tag]
+    checks = measured["skills"]["stock-recovery"]["checks"]
+    assert set(checks) == {"lookup", "stock", "recovery", "answer"} and all(checks.values())
+    registry = _registry()
+    assert registry[f"direct/{tag}"].digest == measured["digest"]
+    assert registry["direct/nemotron-3-super:cloud"].scores
+
+    supers = ("nemotron-3.5-super:latest", "nemotron-3.5-super:cloud")
+    ollama = SimpleNamespace(tags=AsyncMock(return_value=[
+        {"name": tag, "digest": measured["digest"]},
+        *({"name": name, "digest": "f" * 64} for name in supers),
+    ]))
+    inventory = await discover_models(CFG, ollama)
+    models = {m.concrete_model: m for m in inventory.models if m.kind == "direct"}
+    card = model_response(models[tag]).scorecard
+    assert card.scores["agentic"].samples == 1 and card.scores["agentic"].score == 10
+    assert {"reasoning", "writing", "coding"} <= card.scores.keys()
+    changed = model_response(replace(models[tag], digest="f" * 64))
+    assert "changed since testing" in changed.strengths and not changed.scorecard.scores
+    for name in supers:
+        current = model_response(models[name]).scorecard
+        assert not current.scores and current.speed is None
+
+
 async def test_discovered_mistral_5_nano_publishes_only_measured_ratings_for_the_tested_version():
     tag = "mistral-5-nano:latest"
     digest = "2b1be44154eb6664b7df20f04238136ee3b2b12ba515c895e26bc2174ba328e0"
@@ -279,6 +306,21 @@ def test_advice_respects_access_and_matches_what_the_picker_says():
     assert choices[1]["primary_benchmark"] == "standard"
     rating = model_response(qwen).scorecard.scores["writing"]
     assert choices[1]["ratings"]["writing"] == [rating.score, rating.samples]
+
+
+async def test_nemotron_advice_distinguishes_local_cloud_and_earlier_weights():
+    models = ("nemotron-3.5-super:latest", "nemotron-3.5-super:cloud")
+    ollama = SimpleNamespace(tags=AsyncMock(return_value=[
+        {"name": tag, "digest": str(index) * 64} for index, tag in enumerate(models)
+    ]))
+    inventory = await discover_models(CFG, ollama)
+    query = "How good is Nemotron 3.5 Super for coding?"
+    content = model_advice_message(query, inventory.models)["content"]
+    choices, report = content.split("Language model field report excerpts:")
+    assert all(f"direct/{tag}" in choices for tag in models)
+    assert "direct/nemotron-3-super:cloud" not in choices
+    assert "distinct local and cloud versions" in report
+    assert "match Lightning's full digest" in report
 
 
 def test_mistral_question_retrieves_comparison_without_granting_access():

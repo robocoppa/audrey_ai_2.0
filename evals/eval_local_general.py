@@ -1,4 +1,4 @@
-"""General local-model comparison using public prompts and synthetic skill cases."""
+"""General model comparison using public prompts and synthetic skill cases."""
 from __future__ import annotations
 
 import json
@@ -24,15 +24,19 @@ _CATEGORIES = {
 }
 
 
-def verify_local(client: httpx.Client, rows: list[dict], models: tuple[str, ...]) -> None:
-    """Reject remote-backed aliases as well as explicit cloud tags before generation."""
+def verify_tags(client: httpx.Client, rows: list[dict], models: tuple[str, ...], *, allow_cloud: bool) -> None:
+    """Require local weights unless the preset and the exact tag both opt into cloud."""
     for model in models:
+        cloud = model.lower().endswith((":cloud", "-cloud"))
+        kind = "cloud" if cloud and allow_cloud else "local"
         matches = [row for row in rows if model in (row.get("name"), row.get("model"))]
-        if len(matches) != 1 or model.lower().endswith((":cloud", "-cloud")):
-            raise ValueError(f"expected one installed local tag for {model}")
+        if len(matches) != 1 or (cloud and not allow_cloud):
+            raise ValueError(f"expected one installed {kind} tag for {model}")
         row = matches[0]
         if row.get("model", model) != model or not re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row.get("digest") or ""):
-            raise ValueError(f"invalid local tag identity for {model}")
+            raise ValueError(f"invalid {kind} tag identity for {model}")
+        if cloud:
+            continue
         metadata = client.post("/api/show", json={"model": model}, timeout=30).raise_for_status().json()
         if not isinstance(metadata, dict) or any(
             entry.get(key) is not None and entry[key] is not False
@@ -119,9 +123,9 @@ def check_skills(case: dict, reply: dict, result: CaseResult) -> None:
     result.ok = result.ok and all(value is not False for value in result.checks.values())
 
 
-def overview(records: list[dict], models: list[str]) -> str:
+def overview(records: list[dict], models: list[str], *, title: str) -> str:
     lines = [
-        "# Mistral 5 Nano and local alternatives", "",
+        f"# {title}", "",
         "Cells count attempts that met every automated check. Read the matched answers to judge "
         "accuracy, clarity and usefulness. A format or keyword check alone cannot establish answer quality.", "",
         "| Category | " + " | ".join(f"`{model}`" for model in models) + " |",

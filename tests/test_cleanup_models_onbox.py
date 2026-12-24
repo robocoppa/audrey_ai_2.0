@@ -64,8 +64,9 @@ else:
 def test_cleanup_preview_apply_and_repeat(tower):
     run, inventory, config = tower
     retired = set(yaml.safe_load(config.read_text())["native_models"]["excluded_tags"])
-    retired.remove("muse-spark-open:cloud")  # A hidden tag outside this cleanup.
-    keep = REQUIRED | {"muse-spark-open:cloud", "ergo:cloud", "custom:latest", "qwen3.8:32k-custom"}
+    hidden = {"muse-spark-open:cloud", "nemotron-3-super:cloud"}  # Outside this cleanup.
+    retired -= hidden
+    keep = REQUIRED | hidden | {"ergo:cloud", "custom:latest", "qwen3.8:32k-custom"}
     inventory.write_text("\n".join(sorted(keep | retired)))
     preview = run()
     assert preview.returncode == 0, preview.stderr
