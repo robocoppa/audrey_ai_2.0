@@ -218,8 +218,36 @@ def test_advanced_coding_advice_tracks_blind_reviews_and_untested_submissions():
         for case, letter in key.items():
             metadata = answers.split(f"## {case} [{tag}]\n\n")[1].split("\n\n")[0]
             assert (grades[case][letter] is None) == ("done_reason=length" in metadata)
+
+
+def test_advanced_coding_rescore_reuses_original_answers_and_updates_advice():
+    results = EVALS / "results"
+    review = json.loads((results / "2026-12-24-195601-nemotron35-code-review.json").read_text())
+    rescore = review["rescore"]
+
+    def submissions(run):
+        answers = (results / run["answer_key"]).read_text()
+        assert run["review_id"] in answers and run["review_id"] in (results / run["comparison"]).read_text()
+        # The anonymous letters changed. Match on the case, repeat and model heading.
+        entries = answers.partition("## Blind review answer key")[0].split("\n---\n\n## ")[1:]
+        return dict(entry.split("\n\n", 1) for entry in entries)
+
+    original, corrected = submissions(review), submissions(rescore)
+    assert original.keys() == corrected.keys() and len(corrected) == 96
+    assert sum("split by filename comments" in entry for entry in corrected.values()) == 11
+    for heading, entry in corrected.items():
+        previous, body = original[heading].split("\n\n", 1)
+        metadata, same_body = entry.split("\n\n", 1)
+        assert body == same_body
+        if "split by filename comments" not in metadata:
+            assert metadata == previous
+    for tag, passes in rescore["automated_passes"].items():
+        rows = [entry for heading, entry in corrected.items() if heading.endswith(f"[{tag}]")]
+        assert len(rows) == 16 and sum("- status: PASS\n" in row for row in rows) == passes
+    assert sum(rescore["automated_passes"].values()) == 56
     advice = model_advice_message("Which local model is best at coding?", [])["content"]
-    assert "48/64" in advice and "Qwen 3.8" in advice and "Execution is pending" in advice
+    assert "Nemotron 3.5 Bolt | 10/16" in advice and "Qwen 3.8 | 9/16" in advice
+    assert "48/64" in advice and "139.53s" in advice and "64.19s" in advice
 
 
 async def test_nemotron_repull_keeps_ratings_with_the_measured_tag_and_digest():
@@ -381,6 +409,7 @@ async def test_nemotron_advice_distinguishes_local_cloud_and_earlier_weights():
     assert "distinct local and cloud versions" in report
     assert "owner removed" in report and "match Lightning's full digest" in report
     assert "127/144" in report and "13.71s" in report
+    assert "Nemotron 3.5 Super Cloud | 13/16" in report and "61/64" in report
 
 
 def test_mistral_question_retrieves_comparison_without_granting_access():

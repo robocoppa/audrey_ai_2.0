@@ -78,8 +78,10 @@ for arg in args:
     if arg.startswith("text="):
         row["message"] = arg.removeprefix("text=")
     elif arg.startswith("document=@"):
-        document = Path(arg.removeprefix("document=@"))
-        row["document"] = document.name
+        source, _, upload_name = arg.removeprefix("document=@").partition(";filename=")
+        document = Path(source)
+        row["source"] = document.name
+        row["document"] = upload_name or document.name
         row["content"] = document.read_text()
 with (Path(os.environ["TEST_RUNNER_ROOT"]) / "telegram.jsonl").open("a") as stream:
     stream.write(json.dumps(row) + "\\n")
@@ -188,6 +190,7 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
     assert "finished (exit 1)" in finished["message"]
     assert "1/2 cases passed" in finished["message"]
     report, answers = (row for row in sends if row["method"] == "sendDocument")
+    assert report["document"] == report["source"] and answers["document"] == answers["source"]
     assert report["document"].endswith("-onbox-review.md" if quality else "-onbox-compare.md")
     assert answers["document"].endswith("-onbox-answers.md")
     if quality:
@@ -234,8 +237,12 @@ def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env
     started, finished, compare, answers = _calls(root / "telegram.jsonl")
     assert f"rescore-{stamp} started" in started["message"]
     assert "finished (exit 1)" in finished["message"]
-    assert compare["document"].endswith(f"rescore-{stamp}-onbox-compare.md")
-    assert answers["document"].endswith(f"rescore-{stamp}-onbox-answers.md")
+    assert compare["document"] in finished["message"]
+    for report, kind in ((compare, "compare"), (answers, "answers")):
+        assert report["source"] == f"2026-12-06-143012-nemotron35-code-rescore-{stamp}-onbox-{kind}.md"
+        assert report["document"] == f"2026-12-06-143012-nemotron35-code-rescore-{kind}.md"
+    assert compare["content"] == "# Fixture performance comparison\n"
+    assert answers["content"] == "# Fixture answers\n"
 
 
 @pytest.mark.parametrize("args", [[], ["../../other"], ["2026-01-01-100000"], ["2026-01-01-100000", "--check"]])

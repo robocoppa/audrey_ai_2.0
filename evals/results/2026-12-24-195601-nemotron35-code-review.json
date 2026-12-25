@@ -6,7 +6,7 @@
     "Four AI reviewers each read two tasks across both draws. Each reviewer saw the anonymous prompts, submissions, criteria and check group outcomes for their tasks. They had no model key. One reviewer graded each response.",
     "Each digit awards 0, 1 or 2 points in the order of the three published criteria. A null means that the provider returned no visible code. Reviewers assessed readable implementations even when the original parser could not split the answer into files.",
     "Matched points use only draws where all six models returned code. The second total uses all 16 draws with zero for unavailable answers. Both measure partial credit by inspection. Passing hidden checks is a separate result.",
-    "The original harness missed eleven clearly labelled two-file submissions without Markdown fences. Another reply provided a single unlabelled module. The original counts below stay unchanged pending execution of the recovered submissions."
+    "The ratings and response letters use the original answer key. The December 25 rescore shuffled the letters. Match submissions by case, attempt and model tag across reports."
   ],
   "matched_attempts": 10,
   "distinct_matched_prompts": 6,
@@ -60,12 +60,26 @@
     "nemotron-3.5-bolt:latest": 3,
     "nemotron-3.5-super:cloud": 5
   },
+  "rescore": {
+    "review_id": "81b2897091936ae2",
+    "comparison": "2026-12-25-084154-nemotron35-code-rescore-2026-12-24-195601-onbox-compare.md",
+    "answer_key": "2026-12-25-084154-nemotron35-code-rescore-2026-12-24-195601-onbox-answers.md",
+    "method": "Reused all 96 saved replies. Eleven labelled two-file submissions without Markdown fences reached checks for the first time. Nine passed. Lightning's first stream reader failed fragmentation and streaming checks. Qwen 4's second timeline lacked the Iterable import. One Lightning timeline remained ambiguous.",
+    "automated_passes": {
+      "kimi-k3.1-pro:cloud": 15,
+      "qwen4:latest": 6,
+      "qwen3.8:latest": 9,
+      "nemotron-3.5-lightning:latest": 3,
+      "nemotron-3.5-bolt:latest": 10,
+      "nemotron-3.5-super:cloud": 13
+    }
+  },
   "observations": [
     "Kimi passed 63 of 64 groups. Its first profile resolver merged already resolved parent maps, losing a deletion on a shared ancestor.",
     "Qwen 3.8 delivered both async batch repairs and both profile merges. It mishandled consumable chips and deferred rejection of an impossible length prefix. One regression suite rejected valid packing.",
     "Qwen 4 passed both reservation ledgers. Both generated regression suites rejected correct implementations. Both profile requests reached the output limit without an answer.",
     "Bolt wrote effective regression tests and solved both scheduling and ledger draws. It returned no visible answer on both mazes and on one stream and one profile draw.",
-    "Super Cloud solved both mazes, schedulers and regression suites. Its first stream, both profile and both timeline replies had file labels without fences. Independent inspection scored these highly, with execution pending.",
+    "Super Cloud solved both mazes, schedulers and regression suites. All five submissions recovered by the rescore passed. Its three misses involved stream boundaries, cancellation and ledger replay.",
     "Lightning often missed cancellation, replay and input validation. One ledger did not parse. Its first scheduler request ran for 3405.63 seconds and ended at the length limit without visible code."
   ],
   "scores_by_case_and_letter": {

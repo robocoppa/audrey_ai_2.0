@@ -209,11 +209,11 @@ ${msg}" >/dev/null || true
 }
 
 send_eval_document() {
-  local report_file="$1"
+  local report_file="$1" upload_name="${2:-}"
   if [[ -f "${report_file}" ]]; then
     curl -fs --max-time 60 "https://api.telegram.org/bot${WATCHDOG_TOKEN}/sendDocument" \
       -F chat_id="${WATCHDOG_CHAT_ID}" \
-      -F document=@"${report_file}" \
+      -F "document=@${report_file}${upload_name:+;filename=${upload_name}}" \
       >/dev/null || echo "WARN: Telegram document send failed (file still on box)." >&2
   fi
 }
@@ -499,9 +499,16 @@ elif [[ -f "${WATCHDOG_ENV}" ]]; then
     esac
     # Pull the harness's own pass/fail summary line from the container logs.
     summary="$(run_log 2>&1 | grep -E 'cases passed' | tail -1)"
-    finished_file="${SAVE_FILE}"
+    report_upload=""
+    answers_upload=""
+    if [[ -n "${RESCORE_DIR}" ]]; then
+      # Telegram truncated the two long disk names before their distinguishing suffixes.
+      report_upload="${STAMP}-${DETACHED_PRESET}-rescore-compare.md"
+      answers_upload="${STAMP}-${DETACHED_PRESET}-rescore-answers.md"
+    fi
+    finished_file="${answers_upload:-${SAVE_FILE}}"
     if [[ "${DETACHED_PRESET}" == nemotron35* && -f "${OUT_DIR}/${REPORT_FILE}" ]]; then
-      finished_file="${REPORT_FILE}"
+      finished_file="${report_upload:-${REPORT_FILE}}"
       excluded="$(run_log 2>&1 | grep -E '^Warm-up failures: [0-9]+/[0-9]+ models excluded from scores$' | head -1)"
       if [[ -n "${excluded}" ]]; then
         verdict="⚠️ incomplete comparison"
@@ -527,12 +534,12 @@ ${summary:-（summary unavailable）}" \
       >/dev/null || echo "WARN: Telegram summary send failed." >&2
 
     if [[ -n "${DETACHED_PRESET}" ]]; then
-      send_eval_document "${OUT_DIR}/${REPORT_FILE}"
+      send_eval_document "${OUT_DIR}/${REPORT_FILE}" "${report_upload}"
       if [[ ! -f "${OUT_DIR}/${REPORT_FILE}" && ! -f "${OUT_DIR}/${SAVE_FILE}" ]]; then
         send_eval_document "${_AUDREY_EVAL_LOG:-${SCORE_LOG}}"
       fi
     fi
-    send_eval_document "${OUT_DIR}/${SAVE_FILE}"
+    send_eval_document "${OUT_DIR}/${SAVE_FILE}" "${answers_upload}"
   else
     echo "WARN: WATCHDOG_TOKEN/CHAT_ID not in ${WATCHDOG_ENV}; skipped notify." >&2
   fi
