@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import re
 import signal
 import subprocess
 import sys
 import tempfile
+import tokenize
 from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,14 +49,29 @@ def load_cases() -> list[dict]:
     return cases
 
 
+def _labelled_sources(text: str) -> list[str]:
+    """Split unfenced Python only at explicit filename comments outside strings."""
+    starts = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT and token.start[1] == 0 and _HEADER.fullmatch(token.string):
+                starts.append(token.start[0] - 1)
+    except (SyntaxError, tokenize.TokenError) as exc:
+        raise ValueError("cannot identify Python file boundaries") from exc
+    if not starts or starts[0] != 0:
+        return []
+    lines = text.split("\n")
+    return ["\n".join(lines[i:j]) for i, j in zip(starts, [*starts[1:], len(lines)], strict=True)]
+
+
 def extract_files(answer: str, names: list[str]) -> dict[str, str]:
-    """Accept labelled blocks in any order or unlabelled blocks in prompt order."""
+    """Accept fenced blocks or explicitly labelled Python files without fences."""
     text = answer.strip().replace("\r\n", "\n")
     blocks = _BLOCK.findall(text)
     if text.count("```") != 2 * len(blocks):
         raise ValueError("malformed or unexpected code fences")
-    if not blocks and len(names) == 1 and "```" not in text:
-        blocks = [text]
+    if not blocks and "```" not in text:
+        blocks = [text] if len(names) == 1 else _labelled_sources(text)
     if len(blocks) != len(names):
         raise ValueError(f"expected {len(names)} source blocks, received {len(blocks)}")
     files = {}
@@ -63,7 +80,7 @@ def extract_files(answer: str, names: list[str]) -> dict[str, str]:
         header = _HEADER.fullmatch(block.partition("\n")[0])
         if header:
             name = header[1]
-        if name not in names or name in files or not block.strip():
+        if name not in names or name in files or not (block.partition("\n")[2] if header else block).strip():
             raise ValueError("unexpected, empty or duplicate file")
         files[name] = block
     return files
@@ -136,6 +153,8 @@ def assess(case: dict, result: CaseResult) -> None:
     failed = [f"{label}: {detail}" for label, detail in diagnostics.items() if detail]
     result.checks["code_runs"] = not failed
     result.code_detail = f"{len(diagnostics) - len(failed)}/{len(diagnostics)} groups passed"
+    if len(files) > 1 and "```" not in result.answer:
+        result.code_detail += " · split by filename comments"
     if failed:
         result.code_detail += " · " + " · ".join(failed)
     result.ok = result.ok and not failed
@@ -146,7 +165,8 @@ def overview(records: list[dict], models: list[str], *, title: str) -> str:
         f"# {title}", "",
         "Each fresh submission gets four independent groups of hidden Python checks. "
         "A task counts as consistent only if every attempt passes all checks. "
-        "Missing, malformed or incomplete replies earn zero groups. "
+        "Missing, ambiguous or incomplete replies earn zero groups. "
+        "Unfenced multi-file replies need a filename comment for every file. "
         "These are direct model responses with no agent tools or test feedback.", "",
         "| Model | Full passes | Consistent tasks | Groups passed | Untested replies | Worst request |",
         "|---|---:|---:|---:|---:|---:|",

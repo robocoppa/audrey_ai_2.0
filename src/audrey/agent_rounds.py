@@ -83,9 +83,14 @@ class AgentRounds:
             )
         return ""
 
+    @property
+    def cycling(self) -> bool:
+        return self.repeated >= self.STALL_THRESHOLD
+
     async def after_tools(
         self, messages: list[dict], tools: list[dict] | None, calls: list[dict], results: list[ToolResult],
-    ) -> list[dict]:
+        *, yield_on_cycle: bool = False,
+    ) -> list[dict] | None:
         self.rounds += 1
         outcomes = [_outcome(result) for result in results]
         digests = tuple(dict.fromkeys(digest for digest, _ in outcomes if digest))[-RECENT_WORK_RESULTS:]
@@ -106,7 +111,11 @@ class AgentRounds:
         else:
             self.repeated = 0
         self.recent.append(batch)
-        if self.repeated >= self.STALL_THRESHOLD:
+        if self.cycling:
+            if yield_on_cycle:
+                # Let the coordinator inspect the bounded result history before
+                # deciding whether the investigation has to pause.
+                return None
             raise AgentStalledError(
                 "Paused because the agent repeated the same tool calls without new results. "
                 "Saved work is retained. Change direction or resume to try again."

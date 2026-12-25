@@ -100,6 +100,19 @@ submission. The blind review covers all eight tasks. Each request starts
 fresh, so these scores measure direct coding ability. To narrow a run,
 append e.g. `--only batch-fetch` to both commands.
 
+To check saved Python answers with the current scorer, use the original
+capture timestamp. This example keeps the December 24 timing and model
+responses, including two-file replies labelled with filename comments.
+
+```bash
+evals/eval-onbox.sh --nemotron35-code --rescore 2026-12-24-195601
+```
+
+The detached scorer mounts the original `raw/responses.jsonl` directory
+read-only and runs without network access. It skips model collection and
+sends fresh reports to Telegram through the host launcher. A missing
+capture stops the command. The original files remain in place.
+
 ### Nemotron 3.5 Decision on Tower
 
 Run this separately while Tower is idle. The router probe unloads each

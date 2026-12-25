@@ -30,6 +30,7 @@
 #   evals/eval-onbox.sh --nemotron35                      # self-detaching, mixed local/cloud
 #   evals/eval-onbox.sh --nemotron35-code --check
 #   evals/eval-onbox.sh --nemotron35-code                 # harder Python, same six models
+#   evals/eval-onbox.sh --nemotron35-code --rescore YYYY-MM-DD-HHMMSS
 #   evals/eval-onbox.sh --cloud-refresh-performance --check
 #   evals/eval-onbox.sh --cloud-refresh-performance       # self-detaching
 #   evals/eval-onbox.sh --cloud-refresh-quality --check
@@ -86,6 +87,7 @@ DIRECT_BAKEOFF=0
 DIRECT_FOREGROUND=0
 DETACHED_PRESET=""
 DIRECT_ARGS=()
+RESCORE_DIR=""
 case "${1:-}" in
   --cloud-bakeoff|--qwen4-performance|--mistral5-nano|--nemotron35|--nemotron35-code|--cloud-refresh-performance|--cloud-refresh-quality)
     DIRECT_BAKEOFF=1
@@ -99,6 +101,16 @@ case "${1:-}" in
     for arg in "$@"; do
       if [[ "${arg}" == "--check" || "${arg}" == "--help" || "${arg}" == "-h" ]]; then
         DIRECT_FOREGROUND=1
+      fi
+      if [[ "${arg}" == --rescore* ]]; then
+        if [[ "${MODEL}" != nemotron35-code || "$#" != 2 || "$1" != --rescore \
+              || ! "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]]; then
+          echo "Usage: evals/eval-onbox.sh --nemotron35-code --rescore YYYY-MM-DD-HHMMSS" >&2
+          exit 2
+        fi
+        RESCORE_DIR="${OUT_DIR}/${2}-${MODEL}/raw"
+        MODEL="${MODEL}-rescore-${2}"
+        LABEL="${MODEL}"
       fi
     done
     CASES=eval_prompts_cloud_models.json
@@ -207,6 +219,9 @@ send_eval_document() {
 }
 
 die() { echo "ERROR: $*" >&2; notify_setup_failure "$*"; exit 2; }
+if [[ -n "${RESCORE_DIR}" && ! -s "${RESCORE_DIR}/responses.jsonl" ]]; then
+  die "missing capture ${RESCORE_DIR}/responses.jsonl. No models will run."
+fi
 if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     && "${FOREGROUND:-0}" != "1" && -z "${_AUDREY_EVAL_LOG:-}" ]]; then
   command -v setsid >/dev/null && command -v nohup >/dev/null \
@@ -225,6 +240,7 @@ if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     cloud-refresh-quality) run_name="Cloud model quality review" ;;
     *) run_name="Cloud model benchmark" ;;
   esac
+  if [[ -n "${RESCORE_DIR}" ]]; then run_name="Offline Python rescore (no model calls)"; fi
   echo ">> ${run_name} running detached. Safe to close this session."
   echo ">> log: ${launch_log}"
   exit 0
@@ -280,7 +296,9 @@ wait_ready() {
   done
 }
 
-if [[ "${SKIP_READY:-0}" == "1" ]]; then
+if [[ -n "${RESCORE_DIR}" ]]; then
+  echo ">> offline : scoring saved replies from ${RESCORE_DIR}"
+elif [[ "${SKIP_READY:-0}" == "1" ]]; then
   echo ">> ready   : SKIPPED (SKIP_READY=1) — a 0/N run may mean the stack, not the model"
 else
   for _c in ${READY_CONTAINERS}; do wait_ready "${_c}"; done
@@ -367,17 +385,24 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
   # Keep the raw capture separate so the scorer sees it as read-only.
   RUN_DIR="${OUT_DIR}/${STAMP}-${LABEL}"
   OUT_DIR="${RUN_DIR}/reports"
-  mkdir -m 700 "${RUN_DIR}" && mkdir -m 700 "${RUN_DIR}/raw" "${OUT_DIR}" \
+  mkdir -m 700 "${RUN_DIR}" && mkdir -m 700 "${OUT_DIR}" \
     || die "cannot create new benchmark directory ${RUN_DIR}."
-  docker rm "${CONTAINER}" >/dev/null 2>&1 || true
-  collector_id="$(docker run -d --name "${CONTAINER}" --network "${NETWORK}" \
-    "${DIRECT_RUNTIME[@]}" -v "${RUN_DIR}/raw:/raw" "${IMAGE}" \
-    /eval/eval_cloud_models.py collect "${DIRECT_ARGS[@]}" --capture /raw/responses.jsonl)" \
-    || die "could not start the Ollama collector."
+  collector_id=""
+  RAW_DIR="${RESCORE_DIR:-${RUN_DIR}/raw}"
+  if [[ -z "${RESCORE_DIR}" ]]; then
+    mkdir -m 700 "${RAW_DIR}" || die "cannot create ${RAW_DIR}."
+    docker rm "${CONTAINER}" >/dev/null 2>&1 || true
+    collector_id="$(docker run -d --name "${CONTAINER}" --network "${NETWORK}" \
+      "${DIRECT_RUNTIME[@]}" -v "${RAW_DIR}:/raw" "${IMAGE}" \
+      /eval/eval_cloud_models.py collect "${DIRECT_ARGS[@]}" --capture /raw/responses.jsonl)" \
+      || die "could not start the Ollama collector."
+    echo ">> collecting Ollama replies → ${RAW_DIR}/responses.jsonl"
+  fi
   if [[ -n "${DETACHED_PRESET}" ]]; then trap interrupt_benchmark INT TERM; fi
-  echo ">> collecting Ollama replies → ${RUN_DIR}/raw/responses.jsonl"
   notify_direct_start
-  if [[ -n "${DETACHED_PRESET}" ]]; then
+  if [[ -n "${RESCORE_DIR}" ]]; then
+    rc=0
+  elif [[ -n "${DETACHED_PRESET}" ]]; then
     docker wait "${collector_id}" > "${RUN_DIR}/collect.status" &
     if wait "$!"; then
       read -r rc < "${RUN_DIR}/collect.status" || rc=3
@@ -392,7 +417,7 @@ if [[ "${DIRECT_BAKEOFF}" == "1" ]]; then
     echo ">> scoring recorded replies offline → ${OUT_DIR}"
     SCORE_ARGS=(--rm --init --network none --pids-limit 64 --memory 512m \
       "${DIRECT_RUNTIME[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=64m \
-      -v "${RUN_DIR}/raw:/raw:ro" -v "${OUT_DIR}:/out" "${IMAGE}" \
+      -v "${RAW_DIR}:/raw:ro" -v "${OUT_DIR}:/out" "${IMAGE}" \
       /eval/eval_cloud_models.py score --capture /raw/responses.jsonl \
       --answers "/out/${SAVE_FILE}" --results "/out/${RESULTS_FILE}" \
       --compare "/out/${REPORT_FILE}")

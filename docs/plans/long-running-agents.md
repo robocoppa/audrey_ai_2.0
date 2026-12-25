@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 23, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
+**December 24, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -396,6 +396,10 @@ Each milestone ends with an observable result.
     saved failure before another open-ended model turn. Queue the edit
     and test together, recover the unfinished action on restart and use
     the new results to choose the next step. Check recovery offline.
+  - [x] Review the December 24 pause on attempt 7. The last visible test
+    was still revision 11. When an investigation repeats itself or ends
+    without an edit, use newly inspected implementation code for one
+    focused repair and retest. Pause if no valid change is available.
   - [ ] Confirm the coding agent repairs the Project on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat

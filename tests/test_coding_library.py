@@ -118,6 +118,26 @@ def test_file_assembly_preserves_identity_and_refuses_ambiguous_files(monkeypatc
         run_checks({"files": ["../a.py"]}, {"../a.py": ""})
 
 
+def test_unfenced_modules_need_unambiguous_filename_comments(monkeypatch):
+    monkeypatch.syspath_prepend(str(_EVALS))
+    from eval_coding import extract_files, run_checks
+
+    names = ["a.py", "b.py"]
+    first = '# File: a.py\ntext = """\n# b.py\n"""\nx = 3'
+    second = "# b.py\nfrom a import x\ny = x + 2"
+    files = extract_files(second + "\r\n" + first, names)
+    assert files == {"a.py": first, "b.py": second}
+    case = {"files": names, "checks": {"imports": "from b import y\nassert y == 5"}}
+    assert run_checks(case, files) == {"imports": ""}
+    for invalid in (
+        first, "x = 1\n" + second, "Example:\n" + first + "\n" + second, first + "\n" + first,
+        first + "\n# b.py", first + "\n# ../b.py\ny = 1", first + "\n# c.py\nc = 1\n" + second,
+        first + "\n    " + second, first + "\n" + second + '\ntext = """',
+    ):
+        with pytest.raises(ValueError):
+            extract_files(invalid, names)
+
+
 def test_scorer_requires_finished_checks_and_recovers_after_timeout(monkeypatch):
     monkeypatch.syspath_prepend(str(_EVALS))
     import eval_coding

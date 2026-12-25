@@ -1840,9 +1840,8 @@ class ResearchAgentExecutor:
                 return AgentReviewRepair(next_step, edited_revision=revision if edited else None)
             return AgentWorkCheckpoint(label=label, summary=summary, next_step=next_step)
 
-        async def repair_release(receipt: dict) -> AgentWorkCheckpoint | AgentReviewRepair | str:
+        async def repair_release(focus: dict | None, binding) -> AgentWorkCheckpoint | AgentReviewRepair | str:
             """One local decision with no tool selection, followed by host-owned actions."""
-            focus = release_repair_context(snapshot, receipt, [])
             if not focus:
                 return "The failed checks identified no implementation code for a focused edit."
             inputs = []
@@ -1867,12 +1866,43 @@ class ResearchAgentExecutor:
             reply, testing = await workflow.repair_and_test(edit, dispatch_native)
             if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
                 raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
-            revision = workspace.edited_revision
+            revision = binding.edited_revision
             if reply.is_error or revision is None:
                 return "The workspace rejected the proposed repair."
             if testing.is_error:
                 release_test_error(revision, json.loads(testing.content).get("error"))
             return await repair_handoff(revision, already_tested=True, edited=True)
+
+        async def finish_investigation(binding, tool_calls, *, cycling=False):
+            """Close a read-only investigation with at most one evidence-backed decision."""
+            nonlocal repair_fallback
+            with store._lock:
+                live = repository._lease(**lease)
+                check = release_check(live, starting_revision)
+                state = release_repair(live, starting_revision, step_id)
+            if not check:
+                raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
+            # An explicit retest may have superseded the starting diagnosis.
+            if verified_digest(live, starting_revision):
+                return await repair_handoff(starting_revision, already_tested=True, edited=False)
+            focus = None
+            if state and state.receipt and tool_calls:
+                focus = release_repair_context(snapshot, state.receipt, tool_calls, require_new_source=True)
+            if focus:
+                logger.info("Agent release repair task=%s stage=%s revision=%d action=inspected_source",
+                            task["id"], step_id, starting_revision)
+                outcome = await repair_release(focus, binding)
+                if not isinstance(outcome, str):
+                    return outcome
+                repair_fallback = outcome
+            if cycling:
+                problem = release_problem(live["test_result"], check.get("acceptance"))
+                reason = repair_fallback if focus else "No new implementation source was found."
+                raise AgentStalledError(
+                    f"Revision {starting_revision} needs repair. {problem} The investigation repeated earlier "
+                    f"tool calls. {reason} Saved work is retained. Change direction or resume to try again."
+                )
+            return None
 
         async def deliver_release(revision: int, report_text: str) -> str:
             with store._lock:
@@ -1959,7 +1989,7 @@ class ResearchAgentExecutor:
                 if not repair_state and state:
                     handoff = await repair_handoff(revision, already_tested=state.action != "test", edited=edited)
                     return None
-            return await rounds.after_tools(convo, offered, calls, results)
+            return await rounds.after_tools(convo, offered, calls, results, yield_on_cycle=repair_state is not None)
 
         async def generation_progress():
             # Only actual output and terminal usage refresh the timer here.
@@ -2049,7 +2079,8 @@ class ResearchAgentExecutor:
                                 "the same failing tests. Inspect Python tests and resume or change direction."
                             )
                         if repair_state.action == "repair":
-                            outcome = await repair_release(repair_state.receipt)
+                            focus = release_repair_context(snapshot, repair_state.receipt, [])
+                            outcome = await repair_release(focus, workspace)
                             if not isinstance(outcome, str):
                                 return outcome
                             repair_fallback = outcome
@@ -2130,6 +2161,8 @@ class ResearchAgentExecutor:
                         raise
                     if report.yielded_at_limit:
                         await authorize()
+                        if repair_state and rounds.cycling:
+                            return await finish_investigation(workspace, report.tool_calls, cycling=True)
                         if handoff is None:
                             raise AgentDispatchStoppedError("Work paused without a saved outcome.")
                         return handoff
@@ -2204,15 +2237,20 @@ class ResearchAgentExecutor:
                     )
                 if python_release:
                     revision = evidence["revision"]
+                    # An edit replayed by workflow.resume is already part of the starting revision.
+                    unchanged = repair_state is not None and revision == starting_revision
                     with (
+                        generation_budget(check_generation, record_generation, progress=generation_progress),
                         agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
-                        coding_workspace_scope(app=self.app, principal=principal, task=task),
+                        coding_workspace_scope(app=self.app, principal=principal, task=task) as repair,
                     ):
                         blocked = await check_release(revision)
+                        if blocked and unchanged and report.tool_calls:
+                            if outcome := await finish_investigation(repair, report.tool_calls):
+                                return outcome
                     if blocked:
                         problem, advice = blocked
                         message = f"Revision {revision} needs repair. {advice}"
-                        unchanged = repair_state is not None and workspace.edited_revision is None
                         if (step_id == "research" and not unchanged and previous_action != message
                                 and work_checkpoint_limit):
                             return AgentWorkCheckpoint(

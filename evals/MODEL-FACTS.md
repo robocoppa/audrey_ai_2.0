@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 24, 2026 · Measurements collected July–December 2026
+Updated December 25, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -15,9 +15,10 @@ conclusion. It is a small practical study, not a general leaderboard.
   (including 0813), GLM 5.4 for GLM 5.2 and 5.3, and Kimi K3.1 Pro for
   K2.6, K2.7 Code and K3. Earlier model and workflow results are historical.
 
-- **Qwen 4 matched Qwen 3.8 on eight local benchmark tasks** and took a
-  median of 2.59s to finish versus 3.65s for Qwen 3.8. Manual review caught
-  unsupported conclusions in its synthesis that the automated checks missed.
+- **For advanced Python, choose Kimi K3.1 Pro in the cloud or Qwen 3.8
+  locally.** Kimi passed 15/16. Qwen 3.8 passed 9/16 in a median 64s
+  against Qwen 4's 6/16 in 122s. Eleven two-file replies await rescoring,
+  including three from Bolt. These direct tests excluded agent tools and retries.
 
 - **Private** combines independent drafts from Qwen 4 and Qwen 3.8.
   Qwen 4 handles local tools and synthesis for chat and reasoning.
@@ -121,6 +122,38 @@ code. Manual inspection found both false failures and incorrect answers that
 passed. Timing comparisons apply to the measured workload and setup.
 
 ## 1. Local answers: strengths and weaknesses
+
+### Advanced Python coding with Qwen, Kimi and Nemotron 3.5 · December 24–25
+
+**Qwen 3.8 is the strongest local candidate for the next coding agent trial.**
+It solved both scheduling, async repair and profile merge attempts. Both maze
+solutions mishandled consumable chips. Qwen 4 passed both reservation ledgers
+but both of its generated regression suites rejected a correct implementation.
+Kimi's one miss involved shared ancestors in inherited settings.
+
+| Model | Full passes | Check groups | No code | Format rejected | Median | Source review /96 |
+|---|---:|---:|---:|---:|---:|---:|
+| Kimi K3.1 Pro Cloud | 15/16 | 63/64 | 0 | 0 | 105.40s | 95 |
+| Qwen 3.8 | 9/16 | 48/64 | 0 | 0 | 64.19s | 85 |
+| Nemotron 3.5 Super Cloud | 8/16 | 41/64 | 0 | 5 | 28.63s | 90 |
+| Nemotron 3.5 Bolt | 7/16 | 34/64 | 4 | 3 | 139.53s | 69 |
+| Qwen 4 | 6/16 | 31/64 | 2 | 1 | 122.28s | 65 |
+| Nemotron 3.5 Lightning | 2/16 | 23/64 | 1 | 3 | 382.32s | 57 |
+
+The [original comparison](results/2026-12-24-195601-nemotron35-code-onbox-compare.md)
+used eight prompts twice per model with provider defaults. Of 96
+[replies](results/2026-12-24-195601-nemotron35-code-onbox-answers.md), 47
+passed all four groups and 30 failed executed checks. Seven reached the length
+limit without visible code. Lightning spent 56 minutes 46 seconds on one such
+request. Twelve missed the file format. Eleven had both filenames but no
+Markdown fences, including all five Super format misses. The scorer can now
+split those files. Execution is pending. Kimi leads even if all eleven pass.
+
+The [blind source review](results/2026-12-24-195601-nemotron35-code-review.json)
+awarded partial credit for readable code and zero for missing responses.
+Bolt earned 58/60 on the ten draws with replies from every model. That subset
+excludes both maze and both profile draws. Tests gave no feedback to models.
+Scores measure a single submission, with agent performance still untested.
 
 ### Nemotron 3.5 Bolt, Lightning and Super · December 23
 
@@ -1609,7 +1642,7 @@ covers its intended use according to Ollama.
 | `kimi-k2.6:cloud` | Transcript summaries | Completed the short summary from a supplied transcript and visual description. |
 | `kimi-k2.7-code:cloud` | Code drafting | Its drafts had the highest overlap with the final answer in four of five code cases. |
 | `kimi-k3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
-| `kimi-k3.1-pro:cloud` | Complex coding and synthesis | Solved difficult coding and reasoning tasks. Kept caveats when combining sources. |
+| `kimi-k3.1-pro:cloud` | Complex coding and synthesis | Passed 15 of 16 advanced Python attempts. Kept caveats when combining sources. |
 | `laguna-s-2.1:latest` | Simple coding tasks | Passed all six easier coding cases in one run. Large memory footprint and slow outliers. |
 | `laguna-xs-2.1:latest` | Questions about documents | Passed 11 of 12 document questions in both runs. Added unsupported details. |
 | `llama4:latest` | General local chat | Large local model. Took longer to start on Tower and struggled with strict JSON. |
@@ -1619,10 +1652,10 @@ covers its intended use according to Ollama.
 | `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Loading took over a minute on several requests. |
 | `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Loading took over a minute on the first request. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
-| `nemotron-3.5-bolt:latest` | Short local answers | Strong local synthesis scores. Both capacity calculations took over four minutes. |
+| `nemotron-3.5-bolt:latest` | Regression tests and synthesis | Wrote effective tests. Four advanced Python requests ended without visible code. |
 | `nemotron-3.5-decision:latest` | Request classification | Chooses among supplied labels. Fast when warm, with 12.49 GB of GPU memory in the probe. |
-| `nemotron-3.5-lightning:latest` | Short Python functions | Passed 12 Python checks. Slow on harder problems and dropped facts in rewrites. |
-| `nemotron-3.5-super:cloud` | Fast cloud drafts | Fastest median. Check causal claims and code that combines expiry and eviction. |
+| `nemotron-3.5-lightning:latest` | Short Python functions | Passed 12 short Python checks. Slow and unreliable on larger programming tasks. |
+| `nemotron-3.5-super:cloud` | Fast cloud drafts | Fastest median. Solved both maze attempts. Check cancellation and replay logic. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
 | `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
 | `qwen3-embedding:0.6b` | Lightweight similarity search | Compact text embedding model for similarity search. |
@@ -1632,10 +1665,10 @@ covers its intended use according to Ollama.
 | `qwen3.8:27b-mtp-q4_K_M` | Faster code generation | Passed all 25 executable code checks with thinking enabled in the quantization test. |
 | `qwen3.8:27b-mtp-q8_0` | Code generation | Passed 24 of 25 executable code checks with thinking enabled. The tested Q4 tag was faster. |
 | `qwen3.8:32k` | Fast structured reports | Fastest of three in the structured report test. Verify claims about missing settings. |
-| `qwen3.8:latest` | Writing runnable code | Strong on executable code and tool selection in narrow tests. Verify arithmetic and sources. |
+| `qwen3.8:latest` | Local Python programming | Strong on async repair and scheduling. Check maze logic and streaming edge cases. |
 | `qwen3.8:q8-32k` | Structured reports | Higher-precision report-writing variant. Quality was similar to Q4, with longer runtimes. |
 | `qwen3-vl:32b` | Image and frame analysis | Local image and video-frame specialist. Descriptions improved with task-specific prompts. |
-| `qwen4:latest` | Python and arithmetic | Matched Qwen 3.8 on automated Python and arithmetic checks. Review found differences in code quality. |
+| `qwen4:latest` | Python and arithmetic | Passed both reservation ledgers. Its regression tests rejected correct code twice. |
 | `tev1:0.8b` | Fast classification | Small, fast decision model. Less accurate than Qwen 3.5 in the routing test. |
 
 ## How to use these results

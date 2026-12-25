@@ -155,8 +155,10 @@ _IMPORT = re.compile(r"(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+([\w.
 _DEFINITION = re.compile(r"(?m)^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)")
 
 
-def _test_dependencies(files: dict[str, str], tests: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Recover local source after a restart when the exception surfaces only in test code."""
+def _test_dependencies(
+    files: dict[str, str], tests: dict[str, list[str]], *, allow_fallback: bool,
+) -> dict[str, list[str]]:
+    """Find implementation candidates for failures that surface in test code."""
     # Import names are search hints only. Never resolve a path outside the
     # immutable file map or import, compile or run the submitted modules.
     imports = set()
@@ -179,12 +181,14 @@ def _test_dependencies(files: dict[str, str], tests: dict[str, list[str]]) -> di
             # A named call in a failing test anchors the excerpt even when
             # the implementation is deep inside a large module.
             matches.append((definition is None, not imported, path, definition.start() if definition else 0))
-    if not matches and len(sources) <= 3:
+    if allow_fallback and not matches and len(sources) <= 3:
         return {path: [text[:6000]] for path, text in sources.items()}
     return {path: [_excerpt(sources[path], offset, 6000)] for _, _, path, offset in sorted(matches)[:3]}
 
 
-def release_repair_context(snapshot: dict, receipt: dict, tool_calls: list) -> dict | None:
+def release_repair_context(
+    snapshot: dict, receipt: dict, tool_calls: list, *, require_new_source: bool = False,
+) -> dict | None:
     """Rebuild small, exact source windows without replaying a long Work transcript."""
     if not receipt.get("issues"):
         return None
@@ -214,6 +218,13 @@ def release_repair_context(snapshot: dict, receipt: dict, tool_calls: list) -> d
             include(tests, test, _excerpt(files[test], max(0, offset), 1600), 3)
     if not failures:
         return None
+    # A suite can fail inside one implementation and at a call to a different
+    # module in a test. Keep both leads. Discovery errors alone don't suffice.
+    inferred = {}
+    if (tests and receipt.get("tests_run") != 0
+            and any(group["example"]["path"] in tests for group in failures)):
+        inferred = _test_dependencies(files, tests, allow_fallback=not implementation)
+    initial_count = sum(map(len, implementation.values()))
     # A failure can originate in a dependency. Restore recently inspected
     # implementation pages, even when the stage client had to compact them.
     for call in reversed(tool_calls):
@@ -223,13 +234,18 @@ def release_repair_context(snapshot: dict, receipt: dict, tool_calls: list) -> d
             page = json.loads(call.content)
             path = page["path"]
             if (page["revision"] == snapshot["revision"] and path in files and _implementation(path)
-                    and page["text"] == files[path][page["start"]:page["end"]]):
+                    and page["text"] == files[path][page["start"]:page["end"]]
+                    and not any(page["text"] in window for window in inferred.get(path, ()))):
                 include(implementation, path, page["text"], 3)
         except (KeyError, TypeError, ValueError, RecursionError):
             continue
-    if not implementation and tests and receipt.get("tests_run") != 0:
-        # A test module that failed discovery has not exercised the library.
-        implementation = _test_dependencies(files, tests)
+    # A repeat, a shorter page inside a known excerpt or a retest of the
+    # same code cannot justify sending the same repair prompt again.
+    if require_new_source and sum(map(len, implementation.values())) == initial_count:
+        return None
+    for path, windows in inferred.items():
+        for window in windows:
+            include(implementation, path, window, 3)
     if not implementation:
         return None
     return {"revision": snapshot["revision"], "preset": receipt["preset"], "failures": failures,

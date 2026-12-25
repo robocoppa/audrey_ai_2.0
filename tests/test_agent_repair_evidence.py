@@ -4,6 +4,7 @@ import json
 import pytest
 
 from audrey.agent_code_repair import release_repair_context, validated_release_edit
+from audrey.tools.dispatch import ToolResult
 
 
 def _failure(path="test_acceptance.py", line=1, **changes):
@@ -76,3 +77,29 @@ def test_only_three_of_many_referenced_modules_are_quoted():
     evidence = release_repair_context({"revision": 8, "files": files}, _failure(line=11), [])
     assert len(evidence["implementation"]) == 3
     assert all(len(windows) == 1 and len(windows[0]) <= 6000 for windows in evidence["implementation"].values())
+
+
+def test_mixed_failure_sites_include_the_implementation_called_from_tests():
+    files = {
+        "test_acceptance.py": "from api import render\ndef test_value(): assert render(1) == '1'\n",
+        "storage.py": "raise ValueError\n", "api.py": "def render(n): return n\n",
+        "other.py": "value = 1\n",
+    }
+    receipt = _failure(line=2)
+    receipt["issues"].insert(0, {"path": "storage.py", "line": 1, "test_id": "test_acceptance.py::test_save"})
+    snapshot = {"revision": 8, "files": files}
+    focus = release_repair_context(snapshot, receipt, [])
+    assert focus["implementation"] == {path: [files[path]] for path in ("storage.py", "api.py")}
+
+    def read(path, *, failed=False, **changes):
+        page = {"path": path, "start": 0, "end": len(files[path]), "text": files[path], "revision": 8, **changes}
+        return ToolResult("coding_workspace", None, json.dumps(page), 0, failed)
+
+    reads = [
+        read("storage.py"), read("api.py", text="def render", end=10), read("other.py", revision=7),
+        read("other.py", text="value = 2\n"), read("other.py", failed=True), read("test_acceptance.py"),
+    ]
+    assert not release_repair_context(snapshot, receipt, reads, require_new_source=True)
+    reads.append(read("other.py"))
+    updated = release_repair_context(snapshot, receipt, reads, require_new_source=True)
+    assert updated["implementation"] == {**focus["implementation"], "other.py": [files["other.py"]]}

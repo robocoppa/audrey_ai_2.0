@@ -197,6 +197,31 @@ def test_nemotron_review_totals_use_the_correct_letter_for_every_draw():
         assert sum(sum(map(int, grades[case][letter])) for case, letter in key.items()) == total
 
 
+def test_advanced_coding_advice_tracks_blind_reviews_and_untested_submissions():
+    results = EVALS / "results"
+    review = json.loads((results / "2026-12-24-195601-nemotron35-code-review.json").read_text())
+    comparison = (results / review["comparison"]).read_text()
+    answers = (results / review["answer_key"]).read_text()
+    assert review["review_id"] in comparison and review["review_id"] in answers
+    grades = review["scores_by_case_and_letter"]
+    excluded = {case for case, row in grades.items() if None in row.values()}
+    assert excluded == set(review["excluded_attempts"])
+    assert len(grades) == 16 and len(grades) - len(excluded) == review["matched_attempts"]
+    assert sum(review["automated_passes_as_reported"].values()) == 47
+    for tag, total in review["points_all_draws"].items():
+        lines = [line for line in answers.splitlines() if line.endswith(f"| `{tag}` |")]
+        key = dict(line.strip("| ").split(" | ")[:2] for line in lines)
+        assert key.keys() == grades.keys()
+        points = {case: sum(map(int, grades[case][letter] or "000")) for case, letter in key.items()}
+        assert sum(points.values()) == total
+        assert sum(value for case, value in points.items() if case not in excluded) == review["matched_points"][tag]
+        for case, letter in key.items():
+            metadata = answers.split(f"## {case} [{tag}]\n\n")[1].split("\n\n")[0]
+            assert (grades[case][letter] is None) == ("done_reason=length" in metadata)
+    advice = model_advice_message("Which local model is best at coding?", [])["content"]
+    assert "48/64" in advice and "Qwen 3.8" in advice and "Execution is pending" in advice
+
+
 async def test_nemotron_repull_keeps_ratings_with_the_measured_tag_and_digest():
     expected = {
         "nemotron-3.5-bolt:latest": (8.8, 8.3, 8.3, 5.17),

@@ -207,6 +207,48 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
     assert "fake-token" not in launch_log.read_text()
 
 
+def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env):
+    root, env = runner_env
+    stamp = "2026-12-24-195601"
+    original = root / "testing-out" / f"{stamp}-nemotron35-code"
+    raw = original / "raw"
+    raw.mkdir(parents=True)
+    (raw / "responses.jsonl").write_text("fixture\n")
+    result = subprocess.run(
+        ["bash", str(_RUNNER), "--nemotron35-code", "--rescore", stamp],
+        env=env, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 0 and "no model calls" in result.stdout and "detached" in result.stdout
+    log = Path(result.stdout.split(">> log: ")[1].strip())
+    deadline = time.monotonic() + 8
+    while ">> comparison:" not in log.read_text() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ">> comparison:" in log.read_text(), log.read_text()
+    operations = _calls(root / "docker.jsonl")
+    assert not any(call[0] in {"inspect", "wait", "rm", "stop"} or "collect" in call for call in operations)
+    [score] = [call for call in operations if call[0] == "run"]
+    assert "score" in score and score[score.index("--network") + 1] == "none"
+    assert f"{raw}:/raw:ro" in score and "--env-file" not in score and "--read-only" in score
+    assert list(original.iterdir()) == [raw]
+    assert (raw / "responses.jsonl").read_text() == "fixture\n"
+    started, finished, compare, answers = _calls(root / "telegram.jsonl")
+    assert f"rescore-{stamp} started" in started["message"]
+    assert "finished (exit 1)" in finished["message"]
+    assert compare["document"].endswith(f"rescore-{stamp}-onbox-compare.md")
+    assert answers["document"].endswith(f"rescore-{stamp}-onbox-answers.md")
+
+
+@pytest.mark.parametrize("args", [[], ["../../other"], ["2026-01-01-100000"], ["2026-01-01-100000", "--check"]])
+def test_invalid_or_missing_rescore_never_runs_collection(runner_env, args):
+    root, env = runner_env
+    result = subprocess.run(
+        ["bash", str(_RUNNER), "--nemotron35-code", "--rescore", *args],
+        env=env, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 2
+    assert not any(call[0] == "run" for call in _calls(root / "docker.jsonl"))
+
+
 @pytest.mark.parametrize("preset", _DETACHED_PRESETS)
 def test_interrupt_stops_only_the_collector_and_reports_exit_130(runner_env, preset):
     root, env = runner_env

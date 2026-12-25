@@ -357,6 +357,85 @@ async def test_unsupported_stall_edit_never_retests_or_publishes(file_state, tmp
     assert saved["test_result"]["current"] and saved["test_result"]["revision"] == 1
 
 
+@pytest.mark.parametrize("ending", ["cycle", "report"])
+async def test_investigation_returns_new_source_to_repair_before_pausing(
+    file_state, tmp_path, monkeypatch, ending,
+):
+    s = file_state
+    files = {**_FILES, "counter.py": "import helper\ndef count(items): return helper.size(items)\n",
+             "helper.py": "def size(items): return 0\n"}
+    owner = await _create(s, private=True, files=files)
+    s.responses.extend([
+        _coding_call(action="test", revision=1),
+        _proposal(action="skip", path="", old_text="", new_text=""),
+        _coding_call(action="read", path="helper.py", revision=1),
+    ])
+    if ending == "cycle":
+        s.responses.extend(_coding_call(action="read", path="counter.py", revision=1)
+                           for _ in range(AgentRounds.STALL_THRESHOLD + 1))
+    else:
+        s.responses.append(_answer("Inspected source."))
+    s.responses.extend([
+        _proposal(path="helper.py"), _answer("Verified."), _coding_status(), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        assert s.app.state.gate.pressure_snapshot()["in_use"] == 0
+        if job["files"]["helper.py"] == files["helper.py"]:
+            return _implementation_failure(job)
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed", saved["error"]
+    assert not s.responses and not s.tool_requests
+    first, second = [_task_context(r) for r in _content_requests(s) if r.get("format", {}).get("title") == "_ReleaseEdit"]
+    assert first["implementation"] == {"counter.py": [files["counter.py"]]}
+    assert second["implementation"] == {**first["implementation"], "helper.py": [files["helper.py"]]}
+    assert [(j["revision"], j["preset"]) for j in jobs] == [
+        (1, "python-unittest"), (2, "python-unittest"), (2, "python-acceptance"),
+    ]
+    assert jobs[-1]["files"] == jobs[-2]["files"] == {**files, "helper.py": "def size(items): return len(items)\n"}
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+
+
+@pytest.mark.parametrize("read", ["counter.py", "test_acceptance.py", "missing.py", "helper.py"])
+async def test_stalled_investigation_pauses_without_a_valid_repair_and_resumes_on_saved_failure(
+    file_state, tmp_path, monkeypatch, read,
+):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "helper.py": "value = 0\n"})
+    s.responses.extend([_coding_call(action="test", revision=1), _proposal(action="skip")])
+    s.responses.extend(_coding_call(action="read", path=read, revision=1)
+                       for _ in range(AgentRounds.STALL_THRESHOLD + 1))
+    if read == "helper.py":
+        s.responses.append(_proposal(path="test_acceptance.py", old_text="2)", new_text="0)"))
+
+    async def answer(job):
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        runtime = AgentRuntime(s.store.agents, s.executor)
+        assert await runtime.run_once()
+        paused = await s.store.agents.get(**owner)
+        assert paused["status"] == "paused" and "Revision 1 needs repair" in paused["error"]
+        assert "repeated" in paused["error"] and "private failure" not in paused["error"]
+        assert not s.responses and not paused.get("outputs")
+        assert [j["revision"] for j in jobs] == [1]
+        proposals = [r for r in _content_requests(s) if r.get("format", {}).get("title") == "_ReleaseEdit"]
+        assert len(proposals) == (2 if read == "helper.py" else 1)
+        if read != "helper.py":
+            return
+        await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
+        s.responses.extend([_proposal(), _answer("Verified."), _coding_status(), _answer("Reviewed."), _coding_status()])
+        assert await runtime.run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and saved["steps"][0] == paused["steps"][0]
+    assert [j["revision"] for j in jobs] == [1, 2, 2]
+    assert jobs[-1]["files"]["test_acceptance.py"] == _FILES["test_acceptance.py"]
+
+
 async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s)
@@ -416,15 +495,24 @@ async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_sta
     assert jobs[-1]["files"]["test_acceptance.py"] == _FILES["test_acceptance.py"]
 
 
-async def test_late_repair_cannot_overwrite_a_newer_workspace(file_state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("investigate", [False, True])
+async def test_late_repair_cannot_overwrite_a_newer_workspace(file_state, tmp_path, monkeypatch, investigate):
     s = file_state
-    owner = await _create(s)
+    owner = await _create(s, files={**_FILES, "helper.py": "value = 0\n"})
     task = await s.store.agents.get(**owner)
     project = {"user_id": owner["user_id"], "project_id": task["project_context"]["project_id"]}
-    s.responses.extend([_answer("Done."), _proposal()])
+    s.responses.append(_answer("Done."))
+    if investigate:
+        s.responses.extend([
+            _proposal(action="skip"), _coding_call(action="read", path="helper.py", revision=1),
+            _answer("Inspected the helper."),
+        ])
+    s.responses.append(_proposal())
 
     async def concurrent_edit():
         if (requests := _content_requests(s)) and requests[-1].get("format", {}).get("title") == "_ReleaseEdit":
+            if investigate and "helper.py" not in _task_context(requests[-1])["implementation"]:
+                return
             _edit(s.store, **project, expected_revision=1, changes={"counter.py": "newer = True\n"})
 
     async def answer(job):
