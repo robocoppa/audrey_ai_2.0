@@ -79,6 +79,10 @@ class AgentStalledError(AgentDispatchStoppedError):
     """Pause with a server-authored reason and retain pending actions."""
 
 
+class AgentProposalRejectedError(AgentStalledError):
+    """A model decision was rejected before dispatch. Live authority failures are never this type."""
+
+
 class AgentClarificationRejectedError(AgentDispatchStoppedError):
     """A valid question envelope that the current task cannot ask."""
 

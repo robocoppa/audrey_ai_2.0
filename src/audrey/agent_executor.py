@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from contextlib import (
     AsyncExitStack,
     ExitStack,
@@ -22,14 +23,7 @@ from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
-from audrey.agent_code_repair import (
-    RepairFeedback,
-    release_repair_context,
-    release_repair_request,
-    repair_request,
-    validated_release_edit,
-    validated_repair,
-)
+from audrey.agent_code_repair import RepairFeedback, repair_request, validated_repair
 from audrey.agent_code_snapshots import (
     CodeSnapshotRequest,
     render_code_snapshot,
@@ -56,6 +50,7 @@ from audrey.agent_dispatch import (
     AgentClarificationRejectedError,
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentProposalRejectedError,
     AgentReleaseApproval,
     AgentReviewRepair,
     AgentStalledError,
@@ -74,8 +69,9 @@ from audrey.agent_python_release import (
     verification_report,
     verified_digest,
 )
+from audrey.agent_repair_plan import RepairPlan
 from audrey.agent_rounds import AgentRounds
-from audrey.agent_stream import agent_reply
+from audrey.agent_stream import InvalidAgentCallError, agent_reply
 from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agents import CODING_PERMISSIONS
 from audrey.app_state.titles import normalize_agent_title
@@ -994,7 +990,7 @@ class _StageClient:
                 logger.warning("Agent tool proposal rejected task=%s stage=%s reason=unoffered consecutive=%d",
                                self.local.task_id, stage, rejected)
                 if rejected >= self.rounds.STALL_THRESHOLD:
-                    raise AgentStalledError(
+                    raise AgentProposalRejectedError(
                         f"Paused because {stage} repeatedly requested unavailable tools. "
                         "Saved changes are retained. Resume or change direction to continue."
                     ) from None
@@ -1608,6 +1604,8 @@ class ResearchAgentExecutor:
                 await repository.reserve_operation(**lease, step_id=step_id)
                 return
             if private or name not in PUBLIC_RESEARCH_TOOLS or name not in endpoints:
+                if native_workspace and name not in endpoints:
+                    raise AgentProposalRejectedError("The proposed tool is outside this stage. Saved work is retained.")
                 raise AgentDispatchStoppedError("This tool is unavailable to the agent.")
             current = getattr(self.app.state, "tools", ToolRegistry()).get(name)
             if current is None or endpoints[name] != (current.server_url, current.path):
@@ -1840,42 +1838,60 @@ class ResearchAgentExecutor:
                 return AgentReviewRepair(next_step, edited_revision=revision if edited else None)
             return AgentWorkCheckpoint(label=label, summary=summary, next_step=next_step)
 
-        async def repair_release(focus: dict | None, binding) -> AgentWorkCheckpoint | AgentReviewRepair | str:
-            """One local decision with no tool selection, followed by host-owned actions."""
-            if not focus:
-                return "The failed checks identified no implementation code for a focused edit."
+        # Keep successful implementation reads outside the tool transcript.
+        # A rejected model turn has no ReactResult and must not lose these.
+        repair_reads = deque(maxlen=64)
+
+        async def try_repairs(plan: RepairPlan, binding, *, after_investigation=False):
+            """Try the remaining decisions for this failure, stopping at the first committed edit."""
+            nonlocal repair_fallback
             inputs = []
             if project_context is not None:
                 inputs.append(_project_message(project_context))
             if selected_files:
                 inputs.append(_file_input_message(selected_files))
-            request = release_repair_request(task_context, focus, inputs)
-            if request is None:
-                return "The source and instructions exceeded the space available for a focused edit."
-            try:
-                async with generation_gate.acquire(
-                    local.model, location="local", user_id=principal.storage_namespace,
-                ):
-                    response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
-            except _IncompleteAgentOutputError:
-                return "The local model returned an incomplete repair."
-            await authorize()
-            edit = await validated_release_edit(response, snapshot, focus)
-            if not edit:
-                return "The local model proposed no valid implementation edit."
-            reply, testing = await workflow.repair_and_test(edit, dispatch_native)
-            if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
-                raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
-            revision = binding.edited_revision
-            if reply.is_error or revision is None:
-                return "The workspace rejected the proposed repair."
-            if testing.is_error:
-                release_test_error(revision, json.loads(testing.content).get("error"))
-            return await repair_handoff(revision, already_tested=True, edited=True)
+            reads = list(repair_reads) if after_investigation else []
+            for decision in plan.decisions(after_investigation=after_investigation, reads=reads):
+                key = decision.key
+                if key in plan.tried:
+                    continue
+                request = await asyncio.to_thread(decision.request, task_context, inputs, snapshot)
+                if request is None:
+                    repair_fallback = "No complete source window fit the repair request."
+                    continue
+                logger.info("Agent release repair task=%s stage=%s revision=%d strategy=%s",
+                            task["id"], step_id, starting_revision, decision.strategy)
+                try:
+                    async with generation_gate.acquire(
+                        local.model, location="local", user_id=principal.storage_namespace,
+                    ):
+                        response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
+                except _IncompleteAgentOutputError:
+                    edit = None
+                    repair_fallback = "The local model returned an incomplete repair."
+                else:
+                    await authorize()
+                    edit = await decision.validate(response, snapshot)
+                    repair_fallback = "The local model proposed no valid implementation edit."
+                if edit:
+                    reply, testing = await workflow.repair_and_test(edit, dispatch_native)
+                    if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
+                        raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
+                    revision = binding.edited_revision
+                    if not reply.is_error and revision is not None:
+                        if testing.is_error:
+                            release_test_error(revision, json.loads(testing.content).get("error"))
+                        return await repair_handoff(revision, already_tested=True, edited=True)
+                    repair_fallback = "The workspace rejected the proposed repair."
+                # A rejection is memory, never progress. A crash cannot make an
+                # exhausted option the first choice over and over again.
+                await repository.record_repair_rejection(**lease, stage=step_id, revision=starting_revision, key=key)
+                plan.tried.add(key)
+            return None
 
-        async def finish_investigation(binding, tool_calls, *, cycling=False):
-            """Close a read-only investigation with at most one evidence-backed decision."""
-            nonlocal repair_fallback
+        async def finish_investigation(binding, *, cause=""):
+            """Return control to the coordinator on any unproductive investigation."""
+            await authorize()
             with store._lock:
                 live = repository._lease(**lease)
                 check = release_check(live, starting_revision)
@@ -1885,22 +1901,22 @@ class ResearchAgentExecutor:
             # An explicit retest may have superseded the starting diagnosis.
             if verified_digest(live, starting_revision):
                 return await repair_handoff(starting_revision, already_tested=True, edited=False)
-            focus = None
-            if state and state.receipt and tool_calls:
-                focus = release_repair_context(snapshot, state.receipt, tool_calls, require_new_source=True)
-            if focus:
-                logger.info("Agent release repair task=%s stage=%s revision=%d action=inspected_source",
-                            task["id"], step_id, starting_revision)
-                outcome = await repair_release(focus, binding)
-                if not isinstance(outcome, str):
+            if state and state.receipt:
+                plan = RepairPlan(snapshot, state)
+                if outcome := await try_repairs(plan, binding, after_investigation=True):
                     return outcome
-                repair_fallback = outcome
-            if cycling:
+                # A cancelled decision must be able to inspect dependencies
+                # again. Its source pages exist only in this worker.
+                if not plan.investigated:
+                    await repository.record_repair_rejection(
+                        **lease, stage=step_id, revision=starting_revision, key=plan.investigation_key,
+                    )
+            if cause:
                 problem = release_problem(live["test_result"], check.get("acceptance"))
-                reason = repair_fallback if focus else "No new implementation source was found."
                 raise AgentStalledError(
-                    f"Revision {starting_revision} needs repair. {problem} The investigation repeated earlier "
-                    f"tool calls. {reason} Saved work is retained. Change direction or resume to try again."
+                    f"Revision {starting_revision} needs repair. {problem} {cause} "
+                    "No safe implementation edit was found. See Python tests for details. "
+                    "Saved work is retained. Change direction or resume to try again."
                 )
             return None
 
@@ -1975,8 +1991,10 @@ class ResearchAgentExecutor:
         async def after_release_tools(convo, offered, calls, results):
             """A failed run or a repair edit is a scheduling boundary, even mid-turn."""
             nonlocal handoff
+            edited = workspace.edited_revision is not None and workspace.edited_revision > starting_revision
+            if repair_state:
+                repair_reads.extend(r for r in results if r.name == "coding_workspace" and not r.is_error)
             if any(r.name == "coding_workspace" and not r.is_error for r in results):
-                edited = workspace.edited_revision is not None and workspace.edited_revision > starting_revision
                 revision = workspace.edited_revision if edited else starting_revision
                 with store._lock:
                     live = repository._lease(**lease)
@@ -1989,7 +2007,21 @@ class ResearchAgentExecutor:
                 if not repair_state and state:
                     handoff = await repair_handoff(revision, already_tested=state.action != "test", edited=edited)
                     return None
-            return await rounds.after_tools(convo, offered, calls, results, yield_on_cycle=repair_state is not None)
+            return await rounds.after_tools(
+                convo, offered, calls, results, yield_on_cycle=repair_state is not None or edited,
+            )
+
+        async def recover_release_turn(cause: str):
+            """Use committed evidence even if the model stopped before requesting its first test."""
+            if not coordinate_release:
+                return None
+            revision = workspace.edited_revision
+            if revision is not None and revision > starting_revision:
+                await authorize()
+                return await repair_handoff(revision, already_tested=False, edited=True)
+            if repair_state:
+                return await finish_investigation(workspace, cause=cause)
+            return None
 
         async def generation_progress():
             # Only actual output and terminal usage refresh the timer here.
@@ -2073,19 +2105,20 @@ class ResearchAgentExecutor:
                                     task["id"], step_id, repair_state.revision, repair_state.action, repair_state.repeats)
                         if repair_state.action == "test":
                             return await repair_handoff(starting_revision, already_tested=False, edited=True)
-                        if repair_state.repeats >= AgentRounds.STALL_THRESHOLD:
+                        plan = RepairPlan(snapshot, repair_state)
+                        if plan.exhausted(AgentRounds.STALL_THRESHOLD):
                             raise AgentStalledError(
                                 f"Revision {starting_revision} needs repair. Different edits keep returning to "
                                 "the same failing tests. Inspect Python tests and resume or change direction."
                             )
-                        if repair_state.action == "repair":
-                            focus = release_repair_context(snapshot, repair_state.receipt, [])
-                            outcome = await repair_release(focus, workspace)
-                            if not isinstance(outcome, str):
-                                return outcome
-                            repair_fallback = outcome
-                        elif repair_state.repeats:
+                        if plan.investigated:
+                            return await finish_investigation(workspace, cause="The investigation left the source unchanged.")
+                        if outcome := await try_repairs(plan, workspace):
+                            return outcome
+                        if repair_state.repeats:
                             repair_fallback = "The last edit repeated an earlier verification failure."
+                        elif not repair_fallback and plan.tried:
+                            repair_fallback = "Resume the investigation after an unsuccessful repair."
                         if repair_fallback:
                             task_context["repair_investigation"] = repair_fallback
                             messages.insert(-1, {"role": "system", "content": (
@@ -2146,7 +2179,15 @@ class ResearchAgentExecutor:
                             location="local",
                             max_web_searches=4,
                         )
-                    except _RetryableAgentOutputError:
+                    except (AgentProposalRejectedError, InvalidAgentCallError, _RetryableAgentOutputError) as error:
+                        # Only rejected proposals and incomplete output transfer control.
+                        # Never intercept a revoked lease, changed permission or real tool failure.
+                        cause = ("The model could not finish a reply." if isinstance(error, _RetryableAgentOutputError)
+                                 else "The proposed tool calls were unusable.")
+                        if recovered := await recover_release_turn(cause):
+                            return recovered
+                        if isinstance(error, InvalidAgentCallError):
+                            raise
                         # Never save partial replies. A committed test or ZIP
                         # can also let Work resume without replaying its tools.
                         if step_id == "review" and workspace is not None and workspace.edited_revision is not None:
@@ -2161,8 +2202,11 @@ class ResearchAgentExecutor:
                         raise
                     if report.yielded_at_limit:
                         await authorize()
-                        if repair_state and rounds.cycling:
-                            return await finish_investigation(workspace, report.tool_calls, cycling=True)
+                        if rounds.cycling:
+                            if recovered := await recover_release_turn(
+                                "The investigation repeated earlier or unsuccessful tool calls.",
+                            ):
+                                return recovered
                         if handoff is None:
                             raise AgentDispatchStoppedError("Work paused without a saved outcome.")
                         return handoff
@@ -2171,6 +2215,10 @@ class ResearchAgentExecutor:
                         report.done_reason,
                         report.retrieved,
                     )
+                    # In a repair pass the tested source is the checkpoint.
+                    # A model summary alone cannot renew the same investigation.
+                    if repair_state and _has_root_control_key(result.strip(), "work_checkpoint"):
+                        return await finish_investigation(workspace, cause="The checkpoint left the source unchanged.")
                     # Refresh the ZIP only after Review has stopped editing.
                     if native_workspace and step_id == "review":
                         await finish_export()
@@ -2245,8 +2293,8 @@ class ResearchAgentExecutor:
                         coding_workspace_scope(app=self.app, principal=principal, task=task) as repair,
                     ):
                         blocked = await check_release(revision)
-                        if blocked and unchanged and report.tool_calls:
-                            if outcome := await finish_investigation(repair, report.tool_calls):
+                        if blocked and unchanged:
+                            if outcome := await finish_investigation(repair):
                                 return outcome
                     if blocked:
                         problem, advice = blocked
@@ -2264,7 +2312,9 @@ class ResearchAgentExecutor:
                             stop = "Review ended without saving a repair."
                         elif unchanged or previous_action == message:
                             stop = "Work stopped after a repair pass left the source unchanged."
-                            if repair_fallback:
+                            if repair_state and repair_state.repeats:
+                                stop += " The last edit repeated an earlier verification failure."
+                            elif repair_fallback:
                                 stop += " " + repair_fallback
                         else:
                             stop = "Work checkpoints are disabled."

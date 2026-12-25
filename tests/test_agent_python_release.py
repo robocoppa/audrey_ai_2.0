@@ -293,6 +293,133 @@ def _proposal(**changes):
                                "new_text": "return len(items)", **changes}))
 
 
+def _line_proposal(**changes):
+    return _answer(json.dumps({"action": "replace", "path": "counter.py", "start_line": 1, "end_line": 1,
+                               "new_text": "def count(items): return len(items)", **changes}))
+
+
+@pytest.mark.parametrize("stop", ["unoffered", "cycle", "length"])
+async def test_coordinator_tests_saved_source_when_the_first_test_was_never_requested(
+    file_state, tmp_path, monkeypatch, stop,
+):
+    s = file_state
+    owner = await _create(s)
+    if stop == "cycle":
+        s.responses.extend(_coding_call(action="read", path="counter.py", revision=1)
+                           for _ in range(AgentRounds.STALL_THRESHOLD + 1))
+    elif stop == "unoffered":
+        s.responses.extend(_coding_call("unavailable") for _ in range(AgentRounds.STALL_THRESHOLD))
+    else:
+        s.responses.extend([_answer("partial", done_reason="length")] * 2)
+    s.responses.extend([_proposal(), _answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
+
+    async def answer(job):
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses and not s.tool_requests, saved["error"]
+    assert [j["revision"] for j in jobs] == [1, 2, 2]
+    assert jobs[0]["files"] == _FILES
+    assert saved["outputs"][0]["workspace_revision"] == 2
+
+
+@pytest.mark.parametrize("ending", ["unoffered", "malformed", "length", "bad_reads", "checkpoint", "report"])
+async def test_unproductive_investigation_returns_to_host_for_a_tested_edit(
+    file_state, tmp_path, monkeypatch, ending,
+):
+    s = file_state
+    owner = await _create(s, private=True)
+    s.responses.extend([_coding_call(action="test", revision=1), _proposal(action="skip")])
+    if ending in {"unoffered", "malformed"}:
+        for i in range(AgentRounds.STALL_THRESHOLD if ending == "unoffered" else 1):
+            mixed = _coding_call(action="append", path="counter.py", expected_revision=1, new_text="# unsafe\n")
+            call = ({"name": f"unavailable_{i}", "arguments": {}} if ending == "unoffered"
+                    else {"name": "coding_workspace", "arguments": "{"})
+            mixed["message"]["tool_calls"].append({"function": call})
+            s.responses.append(mixed)
+    elif ending == "length":
+        s.responses.extend([_answer("partial", done_reason="length")] * 2)
+    elif ending == "bad_reads":
+        s.responses.extend(_coding_call(action="read", path=f"missing{i}.py", revision=1)
+                           for i in range(AgentRounds.STALL_THRESHOLD))
+    elif ending == "checkpoint":
+        s.responses.append(_answer('{"work_checkpoint":{"summary":"Read the failure."}}'))
+    else:
+        s.responses.append(_answer("No change needed."))
+    s.responses.extend([_line_proposal(), _answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
+
+    async def answer(job):
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses and not s.tool_requests, saved["error"]
+    decision, = [r for r in _content_requests(s) if r.get("format", {}).get("title") == "_LineEdit"]
+    assert not decision.get("tools")
+    assert _task_context(decision)["implementation"] == {"counter.py": ["1 | def count(items): return 0"]}
+    assert [j["revision"] for j in jobs] == [1, 2, 2]
+    assert jobs[-1]["files"] == jobs[-2]["files"] == {**_FILES, "counter.py": "def count(items): return len(items)\n"}
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+
+
+async def test_restart_skips_rejected_strategies_and_repairs_other_failure_first(file_state, tmp_path, monkeypatch):
+    s = file_state
+    files = {**_FILES, "formatter.py": "def label(n): return n\n"}
+    owner = await _create(s, private=True, files=files)
+    s.responses.extend([
+        _coding_call(action="test", revision=1), _proposal(action="skip"),
+        _line_proposal(path="test_acceptance.py", new_text="pass"),
+        _line_proposal(path="formatter.py", new_text="def label(n): return str(n)"), _proposal(),
+        _answer("Ready."), _coding_status(), _answer("Reviewed."), _coding_status(),
+    ])
+    record = s.store.agents.record_repair_rejection
+    rejected = []
+
+    async def interrupt(**kwargs):
+        await record(**kwargs)
+        rejected.append(kwargs["key"])
+        if len(rejected) == 2:
+            raise asyncio.CancelledError
+
+    async def answer(job):
+        if job["revision"] == 3:
+            return _result(job)
+        if job["revision"] == 2:
+            return _implementation_failure(job)
+        issue = _implementation_failure(job)["issues"][0]
+        issues = [{**issue, "path": "formatter.py", "test_id": "test_acceptance.py::Scenario.test_label"},
+                  issue, {**issue, "test_id": "test_acceptance.py::Scenario.test_other"}]
+        return _receipt(revision=1, tests_run=3, skipped=0, status="failed", exit_code=1,
+                        errors=3, issues=issues, omitted_issues=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        with monkeypatch.context() as scoped:
+            scoped.setattr(s.store.agents, "record_repair_rejection", interrupt)
+            with pytest.raises(asyncio.CancelledError):
+                await AgentRuntime(s.store.agents, s.executor).run_once()
+        path = s.store.path
+        s.store.close()
+        s.store = s.app.state.application_store = ApplicationStore(path)
+        queued = await s.store.agents.get(**owner)
+        assert queued["status"] == "queued" and not queued.get("outputs")
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses and not s.tool_requests, saved["error"]
+    assert saved["steps"][0] == queued["steps"][0]
+    edits = [_task_context(r) for r in _content_requests(s)
+             if r.get("format", {}).get("title") in {"_ReleaseEdit", "_LineEdit"}]
+    assert [(item["revision"], [group["example"]["path"] for group in item["failures"]]) for item in edits] == [
+        (1, ["counter.py", "formatter.py"]), (1, ["counter.py"]), (1, ["formatter.py"]), (2, ["counter.py"]),
+    ]
+    assert [j["revision"] for j in jobs] == [1, 2, 3, 3]
+    assert jobs[1]["files"] == {**files, "formatter.py": "def label(n): return str(n)\n"}
+    assert jobs[2]["files"] == jobs[3]["files"] == {**jobs[1]["files"], "counter.py": "def count(items): return len(items)\n"}
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [3]
+
+
 @pytest.mark.parametrize("failed_preset", ["python-unittest", "python-acceptance"])
 async def test_failed_release_goes_directly_to_local_repair_and_fresh_verification(
     file_state, tmp_path, monkeypatch, failed_preset,
@@ -357,7 +484,7 @@ async def test_unsupported_stall_edit_never_retests_or_publishes(file_state, tmp
     assert saved["test_result"]["current"] and saved["test_result"]["revision"] == 1
 
 
-@pytest.mark.parametrize("ending", ["cycle", "report"])
+@pytest.mark.parametrize("ending", ["cycle", "report", "unoffered", "restart"])
 async def test_investigation_returns_new_source_to_repair_before_pausing(
     file_state, tmp_path, monkeypatch, ending,
 ):
@@ -373,6 +500,8 @@ async def test_investigation_returns_new_source_to_repair_before_pausing(
     if ending == "cycle":
         s.responses.extend(_coding_call(action="read", path="counter.py", revision=1)
                            for _ in range(AgentRounds.STALL_THRESHOLD + 1))
+    elif ending == "unoffered":
+        s.responses.extend(_coding_call("unavailable") for _ in range(AgentRounds.STALL_THRESHOLD))
     else:
         s.responses.append(_answer("Inspected source."))
     s.responses.extend([
@@ -385,12 +514,29 @@ async def test_investigation_returns_new_source_to_repair_before_pausing(
             return _implementation_failure(job)
         return _result(job)
 
+    async def interrupt_inspected_repair():
+        requests = _content_requests(s)
+        if requests and requests[-1].get("format", {}).get("title") == "_ReleaseEdit":
+            if "helper.py" in _task_context(requests[-1])["implementation"]:
+                raise asyncio.CancelledError
+
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        if ending == "restart":
+            s.on_chat = interrupt_inspected_repair
+            with pytest.raises(asyncio.CancelledError):
+                await AgentRuntime(s.store.agents, s.executor).run_once()
+            path = s.store.path
+            s.store.close()
+            s.store = s.app.state.application_store = ApplicationStore(path)
+            s.on_chat = None
+            s.responses[:0] = [_coding_call(action="read", path="helper.py", revision=1), _answer("Inspected.")]
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
     assert saved["status"] == "completed", saved["error"]
     assert not s.responses and not s.tool_requests
-    first, second = [_task_context(r) for r in _content_requests(s) if r.get("format", {}).get("title") == "_ReleaseEdit"]
+    first, second, *resumed = [_task_context(r) for r in _content_requests(s)
+                               if r.get("format", {}).get("title") == "_ReleaseEdit"]
+    assert resumed == ([second] if ending == "restart" else [])
     assert first["implementation"] == {"counter.py": [files["counter.py"]]}
     assert second["implementation"] == {**first["implementation"], "helper.py": [files["helper.py"]]}
     assert [(j["revision"], j["preset"]) for j in jobs] == [
@@ -439,7 +585,7 @@ async def test_stalled_investigation_pauses_without_a_valid_repair_and_resumes_o
 async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s)
-    s.responses.extend([_answer("Done."), _proposal(), _answer("Still blocked.")])
+    s.responses.extend([_answer("Done."), _proposal(), _answer("Still blocked."), _line_proposal(action="skip")])
 
     async def answer(job):
         return _implementation_failure(job)
@@ -451,13 +597,16 @@ async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state,
     assert "The last edit repeated an earlier verification failure." in saved["error"]
     assert [j["revision"] for j in jobs] == [1, 2] and not saved.get("outputs") and not s.responses
     assert saved["steps"][1]["work_checkpoints"][-1]["label"] == "Python repair still blocked"
-    assert _task_context(_content_requests(s)[-1])["current_workspace"]["revision"] == 2
+    investigation, alternative = _content_requests(s)[-2:]
+    assert _task_context(investigation)["current_workspace"]["revision"] == 2
+    assert alternative["format"]["title"] == "_LineEdit" and _task_context(alternative)["revision"] == 2
 
 
 async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s, files={**_FILES, "formatter.py": "def label(n): return n\n"})
-    s.responses.extend([_answer("Done."), _proposal(action="skip"), _answer("Investigated.")])
+    s.responses.extend([_answer("Done."), _proposal(action="skip"), _line_proposal(action="skip"),
+                        _line_proposal(action="skip"), _answer("Investigated.")])
 
     async def answer(job):
         if job["revision"] == 3:

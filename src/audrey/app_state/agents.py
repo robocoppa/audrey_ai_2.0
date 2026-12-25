@@ -37,6 +37,7 @@ from audrey.agent_python_release import (
     publishable_digest,
     record_release_failure,
     release_approval,
+    release_repair,
     verified_digest,
 )
 from audrey.app_state.agent_actions import AgentActions
@@ -875,6 +876,32 @@ class AgentsRepository:
         })
         return {**saved, "current": True}
 
+    async def record_repair_rejection(
+        self, *, task_id: str, lease_token: str, fence: int, stage: str, revision: int, key: str,
+    ) -> None:
+        """Remember a rejected decision on this tested revision without crediting progress."""
+        _integer(revision, 1, 2**63 - 1)
+        _validate_digests((key,))
+        if stage not in ("research", "review"):
+            raise AgentTaskError("Only Work and Review can record a rejected repair.")
+
+        def work() -> None:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            step = next(item for item in record["steps"] if item["id"] == stage)
+            state = release_repair(record, revision, stage)
+            if step["status"] != "running" or not state or not state.receipt:
+                raise AgentTaskConflictError("The Python repair stage or tested revision changed.")
+            if key in state.tried_repairs:
+                return
+            check = record["steps"][1]["release_check"]
+            check["tried_repairs"] = [*state.tried_repairs, key][-RECENT_WORK_RESULTS:]
+            self._save(record, revision=False)
+
+        await asyncio.to_thread(self._transaction, work)
+
     def _new_workspace_content(self, record: dict, revision: int) -> bool:
         """Compare the just-written head against this Project's retained trees."""
         # apply_locked serializes a sorted file map. A revert to a recent tree
@@ -942,6 +969,7 @@ class AgentsRepository:
         work = next(step for step in record["steps"] if step["id"] == "research")
         review = _review_step(record["steps"])
         review.pop("release_download", None)
+        work.get("release_check", {}).pop("tried_repairs", None)
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
         if renew:
@@ -964,7 +992,7 @@ class AgentsRepository:
                 step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
         if last_id:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
-        if last_id or advanced or renew:
+        if last_id or advanced or renew or record.get("python_release"):
             self._save(record)
         self.actions.commit_locked(record, "workspace_edit", revision=revision, changed=True)
 
@@ -2041,6 +2069,7 @@ class AgentsRepository:
                 if check := work.get("release_check"):
                     check.pop("repeats", None)
                     check.pop("outcomes", None)
+                    check.pop("tried_repairs", None)
             if action in {"approve", "decline"}:
                 if not approval or approval["status"] != "pending" or approval["id"] != approval_id:
                     raise AgentTaskConflictError("This ZIP approval is no longer pending.")

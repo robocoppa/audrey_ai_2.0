@@ -106,7 +106,10 @@ class AgentRounds:
         batch = _digest(sorted(_digest(call.get("function")) for call in calls))
         if changed:
             self.recent.clear()
-        if not fresh and batch in self.recent:
+        # During a repair the coordinator can take over even if the model
+        # keeps varying malformed arguments. Distinct errors aren't progress.
+        rejected = yield_on_cycle and bool(results) and all(result.is_error for result in results)
+        if not fresh and (batch in self.recent or rejected):
             self.repeated += 1
         else:
             self.repeated = 0

@@ -10,18 +10,22 @@ from audrey.metrics import agent_discarded_replies
 from audrey.models.ollama import OllamaClient, OllamaError
 
 
+class InvalidAgentCallError(OllamaError):
+    """A complete model response contained an unusable batch. No call was dispatched."""
+
+
 def _validate_call(call: dict) -> None:
     function = call.get("function") if isinstance(call, dict) else None
     if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"]:
-        raise OllamaError("Invalid agent tool call.")
+        raise InvalidAgentCallError("Invalid agent tool call.")
     args = function.get("arguments")
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except (ValueError, RecursionError):
-            raise OllamaError("Invalid agent tool arguments.") from None
+            raise InvalidAgentCallError("Invalid agent tool arguments.") from None
     if not isinstance(args, dict):
-        raise OllamaError("Invalid agent tool arguments.")
+        raise InvalidAgentCallError("Invalid agent tool arguments.")
 
 
 async def agent_reply(client: OllamaClient, *, step_id: str, **kwargs) -> tuple[dict, int]:

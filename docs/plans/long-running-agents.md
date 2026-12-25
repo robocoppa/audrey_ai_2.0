@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 24, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
+**December 25, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -400,8 +400,16 @@ Each milestone ends with an observable result.
     was still revision 11. When an investigation repeats itself or ends
     without an edit, use newly inspected implementation code for one
     focused repair and retest. Pause if no valid change is available.
-  - [ ] Confirm the coding agent repairs the Project on Tower. Check that
-    both Python runs pass on the published revision.
+  - [x] Compare Tower's files after attempt 8. The checkout was at
+    `cf1e7e2`. The executor in the image matched `4d8271c`, which predates
+    three recovery changes. Add a check of the installed Agent package.
+  - [x] Let the coordinator try independent failure locations, translate
+    numbered source edits into exact replacements and test each saved
+    change. Remember rejected options for the tested revision across
+    worker restarts. Return stalled investigations to the coordinator.
+  - [ ] Confirm the installed code with `scripts/ops/check-agent-build-onbox.sh`
+    after rebuilding Audrey on Tower. Check that the coding agent repairs
+    the Project and both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
   - [ ] Compare latency, load time and progress before changing policy.

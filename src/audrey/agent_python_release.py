@@ -78,13 +78,17 @@ def record_release_failure(work: dict, check: dict, suite: dict) -> None:
         return
     check["failure"] = {key: result[key] for key in ("revision", "failures", "errors")}
     seen = prior.get("outcomes", [])
-    if not seen and (old := _failure(work.get("test_result"), prior.get("acceptance"))):
+    old = _failure(work.get("test_result"), prior.get("acceptance"))
+    if not seen and old:
         # Tasks saved before the coordinator tracked outcomes.
         seen = [_failure_signature(old)]
     key = _failure_signature(result)
     repeats = prior.get("repeats", 0)
     if prior.get("revision") != suite["revision"]:
         repeats = repeats + 1 if key in seen else 0
+    elif prior.get("tried_repairs") and old and key == _failure_signature(old):
+        # Retesting the same failing snapshot must not reopen exhausted options.
+        check["tried_repairs"] = prior["tried_repairs"]
     check["outcomes"] = [*(item for item in seen if item != key), key][-RECENT_WORK_RESULTS:]
     check["repeats"] = repeats
 
@@ -97,6 +101,7 @@ class ReleaseRepair:
     revision: int
     receipt: dict | None = None
     repeats: int = 0
+    tried_repairs: tuple[str, ...] = ()
 
 
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
@@ -108,7 +113,7 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
     if check := release_check(record, revision):
         repeats = check.get("repeats", 0)
         action = "investigate" if repeats or not receipt.get("issues") else "repair"
-        return ReleaseRepair(action, revision, receipt, repeats)
+        return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())))
     # An interrupted edit may predate the paired edit + test queue. Never
     # apply an old diagnosis to, or automatically test, another agent's edit.
     active = next(step for step in record["steps"] if step["id"] == stage)
