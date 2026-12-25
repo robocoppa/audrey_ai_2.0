@@ -36,6 +36,8 @@ async def _worker(tmp_path, monkeypatch, answer):
             request = json.loads(await reader.readline())
             received.append(request)
             response = await answer(request)
+            if response == b"":
+                return  # Close without replying, as on a broker restart.
             if response is not None:
                 writer.write(json.dumps(response).encode() + b"\n")
                 await writer.drain()
@@ -47,6 +49,57 @@ async def _worker(tmp_path, monkeypatch, answer):
     monkeypatch.setattr(agent_test_worker, "SOCKET", str(path))
     async with await asyncio.start_unix_server(handle, path=path, limit=2**21):
         yield received, closed
+
+
+@pytest.mark.parametrize("response", [b"", {"error": "busy"}, {"error": "unavailable"}, {"error": "runner_stopped"}])
+async def test_interruption_replays_only_the_same_worker_request(tmp_path, monkeypatch, response, caplog):
+    monkeypatch.setattr(agent_test_worker, "_RETRY_DELAY", 0)
+    snapshot = {"revision": 1, "files": {"test_a.py": "# private source"}}
+    failed = _receipt(status="failed", failures=1, exit_code=1, output="private diagnostic")
+
+    async def answer(_):
+        return response if len(jobs) == 1 else failed
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await agent_test_worker.run_workspace_tests(snapshot, lambda: None) == failed
+    assert len(jobs) == 2 and jobs[0] == jobs[1]
+    assert "retry=True" in caplog.text and "private" not in caplog.text
+
+
+@pytest.mark.parametrize(("response", "reason"), [
+    ({"error": "invalid_result"}, "invalid_result"),
+    ({"error": "invalid"}, "invalid"),
+    ({"error": "private data"}, "invalid_reply"),
+    ({"error": "busy", "output": "private data"}, "invalid_reply"),
+    (_receipt(revision=2), "mismatch"),
+    (_receipt(preset="python-acceptance"), "mismatch"),
+    (_receipt(tests_run=0, output="private data"), "invalid_reply"),
+])
+async def test_untrusted_or_unrelated_worker_reply_is_never_retried(tmp_path, monkeypatch, response, reason, caplog):
+    async def answer(_):
+        return response
+
+    snapshot = {"revision": 1, "files": {"test_a.py": "# private source"}}
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        with pytest.raises(agent_test_worker.TestWorkerUnavailableError) as exc:
+            await agent_test_worker.run_workspace_tests(snapshot, lambda: None)
+    assert len(jobs) == 1 and exc.value.reason == reason
+    assert "retry=False" in caplog.text and "private" not in str(exc.value) + caplog.text
+
+
+async def test_worker_retry_drops_stale_revision_before_reconnecting(state, tmp_path, monkeypatch):
+    app, task, owner = await _coding_task(state, "print(123)")
+    monkeypatch.setattr(agent_test_worker, "_RETRY_DELAY", 0)
+
+    async def answer(_):
+        _edit(state.store, **owner, expected_revision=1, changes={"pkg/data.py": "print(456)"})
+        return {"error": "busy"}
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        with coding_workspace_scope(app=app, principal=state.owner, task=task):
+            handle = coding_workspace_handler(user_id=state.owner.storage_namespace)
+            result = await handle({"action": "test", "revision": 1})
+    assert result["error"] == "workspace_changed" and len(jobs) == 1
 
 
 @pytest.mark.parametrize(("path", "line", "valid"), [

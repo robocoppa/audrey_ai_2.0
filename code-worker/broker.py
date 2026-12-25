@@ -33,6 +33,10 @@ _CANARY = {"test_canary.py": (
 )}
 
 
+class _RunnerStoppedError(RuntimeError):
+    """The runtime process exited without confirming a guest outcome."""
+
+
 def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -118,6 +122,11 @@ def _result(raw: bytes, files: dict[str, str]) -> dict:
         raise ValueError
     if status == "failed" and (code != 1 or not (result["failures"] or result["errors"])):
         raise ValueError
+    if status == "no_tests" and (code != 5 or result["tests_run"] > result["skipped"]
+                                or result["errors"] or result["failures"]):
+        raise ValueError
+    if status == "timeout" and (code is not None or any(result[k] for k in _COUNTS)):
+        raise ValueError
     if "issues" in result:
         _check_issues(result, files)
     return result
@@ -148,7 +157,7 @@ async def run_job(files: dict[str, str], *, preset: str = PRESET) -> dict:
                 if code == -signal.SIGXCPU:
                     raise TimeoutError
                 if code != 0:
-                    raise ValueError
+                    raise _RunnerStoppedError
                 result = _result(raw, files)
                 if preset == ACCEPTANCE and result["status"] == "passed" and result["skipped"]:
                     # unittest can exit zero when only some tests ran. Keep
@@ -197,7 +206,13 @@ async def _reply(reader: asyncio.StreamReader, slot: asyncio.Lock) -> dict:
         if disconnect.done():
             return {"error": "invalid"}
         return execution.result()
-    except (OSError, ValueError, RecursionError):
+    # Only fixed categories cross the socket. Never include child output,
+    # exception strings or submitted file names in a broker error.
+    except _RunnerStoppedError:
+        return {"error": "runner_stopped"}
+    except (ValueError, RecursionError):
+        return {"error": "invalid_result"}
+    except OSError:
         return {"error": "unavailable"}
     finally:
         disconnect.cancel()

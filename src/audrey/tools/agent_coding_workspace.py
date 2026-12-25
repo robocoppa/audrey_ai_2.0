@@ -316,8 +316,9 @@ def coding_workspace_handler(*, user_id: str | None):
         try:
             response = (await _test_revision(binding, user_id, request.revision)
                         if request.action == "test" else await asyncio.to_thread(run))
-        except TestWorkerUnavailableError:
-            response = {"error": "test_worker_unavailable", "detail": "The isolated test worker is unavailable. No run was verified."}
+        except TestWorkerUnavailableError as error:
+            response = {"error": "test_worker_unavailable", "detail": str(error),
+                        "reason": error.reason, "acceptance": error.acceptance}
         except CodingWorkspaceConflictError as error:
             response = {"error": "workspace_changed", "detail": "Read the current revision and reapply the intended changes.",
                         "revision": error.current_revision}

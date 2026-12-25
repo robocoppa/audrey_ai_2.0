@@ -796,6 +796,35 @@ async def test_rerun_of_tool_failure_uses_legacy_test_receipt_before_open_work(
     assert [j["revision"] for j in jobs] == [1, 2, 2]
 
 
+@pytest.mark.parametrize("preset", ["python-unittest", "python-acceptance"])
+async def test_transient_worker_loss_retries_only_the_interrupted_check(file_state, tmp_path, monkeypatch, preset):
+    s = file_state
+    owner = await _create(s)
+    s.responses.extend([
+        _coding_call(action="test", revision=1), _proposal(),
+        _answer("Verified."), _coding_status(), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["revision"] == 1:
+            return _implementation_failure(job)
+        # There are no new model calls, source edits or GPU reservations between attempts.
+        assert len(_content_requests(s)) == 4 and s.app.state.gate.pressure_snapshot()["in_use"] == 0
+        if job["preset"] == preset and jobs.count(job) == 1:
+            return {"error": "runner_stopped"}
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert [(job["revision"], job["preset"]) for job in jobs] == [
+        (1, "python-unittest"), (2, "python-unittest"), (2, preset), (2, "python-acceptance"),
+    ]
+    assert jobs[1]["files"] == jobs[2]["files"] == jobs[3]["files"]
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+
+
 async def test_unavailable_worker_retries_saved_repair_without_rewriting(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s)
@@ -809,18 +838,36 @@ async def test_unavailable_worker_retries_saved_repair_without_rewriting(file_st
 
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         runtime = AgentRuntime(s.store.agents, s.executor)
-        for _ in range(2):
-            assert await runtime.run_once()
-            paused = await s.store.agents.get(**owner)
-            assert paused["status"] == "paused" and "Revision 2 was saved" in paused["error"]
-            assert not paused.get("outputs") and not paused["test_result"]["current"]
-            await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
+        assert await runtime.run_once()
+        paused = await s.store.agents.get(**owner)
+        assert paused["status"] == "paused" and "Revision 2 was saved" in paused["error"]
+        assert "Python suite could not be verified" in paused["error"]
+        assert not paused.get("outputs") and not paused["test_result"]["current"]
+        assert [j["revision"] for j in jobs] == [1, 2, 2]
+        await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
         s.responses.extend([_answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
         assert await runtime.run_once()
     saved = await s.store.agents.get(**owner)
     assert saved["status"] == "completed" and not s.responses
     assert [j["revision"] for j in jobs] == [1, 2, 2, 2, 2]
     assert saved["outputs"][0]["workspace_revision"] == 2
+
+
+async def test_invalid_acceptance_result_names_the_check_and_withholds_zip(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s)
+    s.responses.append(_answer("Done."))
+
+    async def answer(job):
+        return {"error": "invalid_result"} if job["preset"] == "python-acceptance" else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    paused = await s.store.agents.get(**owner)
+    assert paused["status"] == "paused" and "Separate acceptance run" in paused["error"]
+    assert "worker rejected" in paused["error"]
+    assert not paused.get("outputs") and not paused.get("test_result")
+    assert [job["preset"] for job in jobs] == ["python-unittest", "python-acceptance"]
 
 
 async def test_failed_revisions_cannot_fund_an_endless_edit_cycle(file_state, tmp_path, monkeypatch):

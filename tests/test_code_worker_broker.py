@@ -46,10 +46,17 @@ if mode.startswith("hang"):
 if mode == "flood":
     sys.stdout.buffer.write(b"X" * 2**21)
     time.sleep(30)
+if mode == "crash-once" and not (home / "stopped-child").exists():
+    (home / "stopped-child").write_text(json.dumps([os.getpid(), os.getcwd()]))
+    sys.exit(1)
 if mode == "crash":
     sys.exit(1)
+if mode in ("signal", "cpu-limit"):
+    import resource, signal
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    os.kill(os.getpid(), signal.SIGTERM if mode == "signal" else signal.SIGXCPU)
 if mode == "malformed":
-    print("not-json")
+    print("SECRET NOT JSON")
     sys.exit()
 receipt = dict(status="passed", exit_code=0, tests_run=1, failures=0, errors=0, skipped=0,
                output="", truncated=False)
@@ -63,6 +70,14 @@ if mode == "failed":
     receipt.update(status="failed", failures=1, exit_code=1, output="an assertion failed")
 if mode == "mixed":
     receipt.update(tests_run=2, skipped=1)
+if mode == "false-empty":
+    receipt.update(status="no_tests", exit_code=5)
+if mode == "skipped":
+    receipt.update(status="no_tests", exit_code=5, skipped=1)
+if mode == "false-timeout":
+    receipt.update(status="timeout", exit_code=None)
+if mode == "fuel":
+    receipt.update(status="timeout", exit_code=None, tests_run=0)
 print(json.dumps(receipt))
 ''')
     monkeypatch.setenv("PARENT_SECRET", "sensitive")
@@ -284,11 +299,62 @@ async def test_acceptance_round_trip_uses_separate_guest_and_same_files(runtime,
             assert "skipped" in replay["output"]
 
 
-@pytest.mark.parametrize("mode", ["flood", "crash", "malformed", "extra", "false-pass", "oversize"])
-async def test_child_failure_cannot_forge_or_flood_receipts(runtime, mode):
+@pytest.mark.parametrize("mode", [
+    "flood", "malformed", "extra", "false-pass", "oversize", "false-empty", "false-timeout",
+])
+async def test_child_failure_cannot_forge_or_flood_receipts(runtime, mode, capfd):
     async with _serving(runtime) as path:
-        assert await _receive(*await _submit(path, mode)) == {"error": "unavailable"}
+        assert await _receive(*await _submit(path, mode)) == {"error": "invalid_result"}
         _assert_reaped(*await _marker(runtime / mode))
+    assert "SECRET" not in str(capfd.readouterr())
+
+
+@pytest.mark.parametrize("mode", ["crash", "signal"])
+async def test_child_exit_is_distinct_from_a_guest_test_failure(runtime, mode, capfd):
+    async with _serving(runtime) as path:
+        assert await _receive(*await _submit(path, mode)) == {"error": "runner_stopped"}
+        _assert_reaped(*await _marker(runtime / mode))
+        assert (await _receive(*await _submit(path, "failed")))["status"] == "failed"
+    assert "SECRET" not in str(capfd.readouterr())
+
+
+async def test_backend_recovers_a_lost_runner_through_the_real_broker(runtime, monkeypatch, caplog):
+    from audrey import agent_test_worker
+
+    async with _serving(runtime) as path:
+        # Wait until the broker has finished its own startup test.
+        assert (await _receive(*await _submit(path, "ready")))["status"] == "passed"
+        monkeypatch.setattr(agent_test_worker, "SOCKET", str(path))
+        monkeypatch.setattr(agent_test_worker, "_RETRY_DELAY", 0)
+        result = await agent_test_worker.run_workspace_tests(_request("crash-once"), lambda: None)
+        assert result["status"] == "passed" and result["revision"] == 12
+        assert "reason=runner_stopped retry=True" in caplog.text
+        assert "SECRET" not in caplog.text and "crash-once" not in caplog.text
+        first = await _marker(runtime / "stopped-child")
+        second = await _marker(runtime / "crash-once")
+        assert first[0] != second[0]
+        _assert_reaped(*first)
+        _assert_reaped(*second)
+
+
+@pytest.mark.parametrize("mode, status", [("cpu-limit", "timeout"), ("fuel", "timeout"), ("skipped", "no_tests")])
+async def test_expected_guest_limits_keep_their_receipts(runtime, mode, status):
+    async with _serving(runtime) as path:
+        result = await _receive(*await _submit(path, mode))
+        assert result["status"] == status and result["revision"] == 12
+        _assert_reaped(*await _marker(runtime / mode))
+
+
+async def test_transient_os_failure_preserves_unavailable_response(runtime, monkeypatch, capfd):
+    async def unavailable(files, *, preset):
+        raise OSError("SECRET OS ERROR")
+
+    async with _serving(runtime) as path:
+        reader, writer = await _connect(path)  # Wait for the startup canary first.
+        monkeypatch.setattr(broker, "run_job", unavailable)
+        writer.write(_line(_request()))
+        assert await _receive(reader, writer) == {"error": "unavailable"}
+    assert "SECRET" not in str(capfd.readouterr())
 
 
 async def test_hard_timeout_reaps_process_and_frees_slot(runtime, monkeypatch):

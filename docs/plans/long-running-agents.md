@@ -407,9 +407,18 @@ Each milestone ends with an observable result.
     numbered source edits into exact replacements and test each saved
     change. Remember rejected options for the tested revision across
     worker restarts. Return stalled investigations to the coordinator.
-  - [ ] Confirm the installed code with `scripts/ops/check-agent-build-onbox.sh`
-    after rebuilding Audrey on Tower. Check that the coding agent repairs
-    the Project and both Python runs pass on the published revision.
+  - [x] Review the final Dungeon Generator recovery attempt. Attempt 9
+    preserved the Plan and advanced from revision 11 to 16. Revision 15
+    reported one failure and eight errors. Revision 16 has no verified
+    result. Tower showed no container restart or memory kill. The earlier
+    worker protocol lost the reason for the interruption.
+  - [x] Distinguish a stopped test process, a full queue and an invalid
+    result. Retry a temporary interruption once on the same snapshot and
+    test preset. Verify that cancellation and revision changes prevent
+    replay, and that failed checks still block publication.
+  - [ ] After rebuilding the worker and backend, start a clean Project
+    with the original assignment. Confirm both Python runs pass on the
+    revision published in the ZIP. Leave the earlier Agent paused.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
   - [ ] Compare latency, load time and progress before changing policy.

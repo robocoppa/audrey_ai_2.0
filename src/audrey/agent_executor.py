@@ -72,6 +72,7 @@ from audrey.agent_python_release import (
 from audrey.agent_repair_plan import RepairPlan
 from audrey.agent_rounds import AgentRounds
 from audrey.agent_stream import InvalidAgentCallError, agent_reply
+from audrey.agent_test_worker import worker_problem
 from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agents import CODING_PERMISSIONS
 from audrey.app_state.titles import normalize_agent_title
@@ -1775,12 +1776,18 @@ class ResearchAgentExecutor:
                 })
             return f"**ZIP saved and verified.** The current download matches workspace revision {revision}."
 
-        def release_test_error(revision: int, error: str):
+        def release_test_error(revision: int, payload: dict):
+            error = payload.get("error")
             if error == "workspace_changed":
                 raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
-            if error == "test_worker_unavailable" and repair_state:
+            if error == "test_worker_unavailable":
+                problem = worker_problem(payload.get("reason", ""), acceptance=payload.get("acceptance") is True)
+                if payload.get("reason") == "mismatch":
+                    raise AgentDispatchStoppedError(
+                        f"Revision {revision} was saved. {problem} No verified ZIP was published."
+                    )
                 raise AgentStalledError(
-                    f"Revision {revision} was saved but could not be tested. Check the Python worker and resume."
+                    f"Revision {revision} was saved. {problem} Check the Python test worker and resume."
                 )
             raise AgentDispatchStoppedError(
                 "Python ZIP verification could not run. Check the isolated test worker and retry."
@@ -1797,10 +1804,10 @@ class ResearchAgentExecutor:
             if not check and not already_tested:
                 testing = await native_call("coding_workspace", {"action": "test", "revision": revision})
                 if testing.is_error:
-                    error = json.loads(testing.content).get("error")
-                    if error == "workspace_empty":
+                    payload = json.loads(testing.content)
+                    if payload.get("error") == "workspace_empty":
                         return missing
-                    release_test_error(revision, error)
+                    release_test_error(revision, payload)
                 with store._lock:
                     live = repository._lease(**lease)
                     check = release_check(live, revision)
@@ -1880,7 +1887,7 @@ class ResearchAgentExecutor:
                     revision = binding.edited_revision
                     if not reply.is_error and revision is not None:
                         if testing.is_error:
-                            release_test_error(revision, json.loads(testing.content).get("error"))
+                            release_test_error(revision, json.loads(testing.content))
                         return await repair_handoff(revision, already_tested=True, edited=True)
                     repair_fallback = "The workspace rejected the proposed repair."
                 # A rejection is memory, never progress. A crash cannot make an
