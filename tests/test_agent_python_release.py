@@ -21,7 +21,10 @@ from test_agent_test_receipts import _receipt
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
+from audrey.agent_dispatch import MAX_WORK_CHECKPOINTS, AgentDispatchStoppedError
+from audrey.agent_rounds import AgentRounds
 from audrey.agent_runtime import AgentRuntime
+from audrey.app_state import ApplicationStore
 from audrey.kb.user_store import sanitize_user
 
 _FILES = {
@@ -183,9 +186,7 @@ async def test_failed_module_load_keeps_exact_source_for_repair_on_resume(file_s
     owner = await _create(s, files={
         "counter.py": "def count(items): return len(items)\n", "test_acceptance.py": broken,
     })
-    s.responses.extend([
-        _coding_call(action="test", revision=1), _answer("Done."), _answer("No change."),
-    ])
+    s.responses.extend([_coding_call(action="test", revision=1), _answer("No change.")])
 
     async def answer(job):
         if job["revision"] == 1:
@@ -209,17 +210,18 @@ async def test_failed_module_load_keeps_exact_source_for_repair_on_resume(file_s
         for value in (paused["error"], str(paused["steps"][1]["work_checkpoints"])):
             assert "missing_default" not in value and "Untrusted console" not in value
         calls = _content_requests(s)
-        direct = next(json.loads(m["content"]) for req in calls for m in req["messages"]
-                      if m["role"] == "tool" and "release_next_step" in m["content"])
-        source = direct["repair_source"]
+        # The committed failure immediately ends this conversation. The
+        # next model turn gets only the fresh, revision-bound diagnosis.
+        assert len(calls) == 4 and not s.responses
+        assert not any(m["role"] == "tool" for m in calls[-1]["messages"])
+        source = _task_context(calls[-1])["repair_source"]
         assert source["revision"] == 1 and source["path"] == "test_acceptance.py"
         assert source["line"] == 1 and source["text"] == broken
-        assert _task_context(calls[-1])["repair_source"] == source
         await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
         s.responses.extend([
             _coding_call(action="replace", expected_revision=1, path="test_acceptance.py",
                          old_text="setting = missing_default", new_text="setting = 1"),
-            _answer("Fixed the module."), _answer("Reviewed."), _coding_status(),
+            _answer("Fixed the module."), _coding_status(), _answer("Reviewed."), _coding_status(),
         ])
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     requests = _content_requests(s)
@@ -253,10 +255,11 @@ async def test_unoffered_tool_discards_whole_batch_then_repairs_failed_revision(
     )
     s.responses.extend([
         _coding_call(action="test", revision=1),
+        _proposal(action="skip", old_text="", new_text="", path=""),
         _coding_call(action="read", path="counter.py", revision=1),
         mixed,
         _coding_call(action="replace", path="counter.py", expected_revision=1, old_text="0", new_text="len(items)"),
-        _answer("Fixed the implementation."), _answer("Reviewed."), _coding_status(),
+        _answer("Fixed the implementation."), _coding_status(), _answer("Reviewed."), _coding_status(),
     ])
 
     async def answer(job):
@@ -291,14 +294,13 @@ def _proposal(**changes):
 
 
 @pytest.mark.parametrize("failed_preset", ["python-unittest", "python-acceptance"])
-async def test_stalled_release_gets_one_local_edit_and_fresh_verification(
+async def test_failed_release_goes_directly_to_local_repair_and_fresh_verification(
     file_state, tmp_path, monkeypatch, failed_preset,
 ):
     s = file_state
     owner = await _create(s, private=True)
     s.responses.extend([
-        _answer("Complete."), _coding_call(action="read", path="counter.py", revision=1),
-        _answer("Source inspected. No edit."), _proposal(),
+        _coding_call(action="test", revision=1), _proposal(),
         _answer("Verified the repair."), _coding_status(), _answer("Reviewed."), _coding_status(),
     ])
 
@@ -316,6 +318,7 @@ async def test_stalled_release_gets_one_local_edit_and_fresh_verification(
     calls = _content_requests(s)
     focused = [call for call in calls if call.get("format", {}).get("title") == "_ReleaseEdit"]
     assert len(focused) == 1
+    assert calls[3] == focused[0]  # Plan, apply, test, repair. No narrative or reads in between.
     assert focused[0]["model"] == calls[0]["model"] and not focused[0].get("tools")
     focus = _task_context(focused[0])
     assert focus["revision"] == 1 and focus["preset"] == failed_preset
@@ -341,7 +344,7 @@ async def test_stalled_release_gets_one_local_edit_and_fresh_verification(
 async def test_unsupported_stall_edit_never_retests_or_publishes(file_state, tmp_path, monkeypatch, proposal):
     s = file_state
     owner = await _create(s)
-    s.responses.extend([_answer("Done."), _answer("Inspected."), proposal])
+    s.responses.extend([_answer("Done."), proposal, _answer("Inspected.")])
 
     async def answer(job):
         return _implementation_failure(job)
@@ -357,7 +360,7 @@ async def test_unsupported_stall_edit_never_retests_or_publishes(file_state, tmp
 async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s)
-    s.responses.extend([_answer("Done."), _answer("Inspected."), _proposal(), _answer("Still blocked.")])
+    s.responses.extend([_answer("Done."), _proposal(), _answer("Still blocked.")])
 
     async def answer(job):
         return _implementation_failure(job)
@@ -366,7 +369,7 @@ async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state,
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
     assert saved["status"] == "paused" and "Revision 2 needs repair" in saved["error"]
-    assert "The last focused edit did not improve verification." in saved["error"]
+    assert "The last edit repeated an earlier verification failure." in saved["error"]
     assert [j["revision"] for j in jobs] == [1, 2] and not saved.get("outputs") and not s.responses
     assert saved["steps"][1]["work_checkpoints"][-1]["label"] == "Python repair still blocked"
     assert _task_context(_content_requests(s)[-1])["current_workspace"]["revision"] == 2
@@ -375,7 +378,7 @@ async def test_unsuccessful_focused_edit_allows_work_but_cannot_loop(file_state,
 async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s, files={**_FILES, "formatter.py": "def label(n): return n\n"})
-    s.responses.extend([_answer("Done."), _answer("Investigated."), _proposal(action="skip")])
+    s.responses.extend([_answer("Done."), _proposal(action="skip"), _answer("Investigated.")])
 
     async def answer(job):
         if job["revision"] == 3:
@@ -395,7 +398,7 @@ async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_sta
         queued = await s.store.agents.control(**owner, action="resume", expected_revision=stopped["revision"])
         assert queued["steps"][0] == stopped["steps"][0]
         s.responses.extend([
-            _answer("Read the code."), _proposal(), _answer("Another problem."),
+            _proposal(),
             _proposal(path="formatter.py", old_text="return n", new_text="return str(n)"),
             _answer("Ready."), _coding_status(), _answer("Reviewed."), _coding_status(),
         ])
@@ -418,7 +421,7 @@ async def test_late_repair_cannot_overwrite_a_newer_workspace(file_state, tmp_pa
     owner = await _create(s)
     task = await s.store.agents.get(**owner)
     project = {"user_id": owner["user_id"], "project_id": task["project_context"]["project_id"]}
-    s.responses.extend([_answer("Done."), _answer("Read."), _proposal()])
+    s.responses.extend([_answer("Done."), _proposal()])
 
     async def concurrent_edit():
         if (requests := _content_requests(s)) and requests[-1].get("format", {}).get("title") == "_ReleaseEdit":
@@ -437,6 +440,211 @@ async def test_late_repair_cannot_overwrite_a_newer_workspace(file_state, tmp_pa
     assert head["revision"] == 2 and head["files"]["counter.py"] == "newer = True\n"
 
 
+@pytest.mark.parametrize("interrupted", ["workspace_edit", "workspace_test"])
+async def test_worker_restart_finishes_repair_before_another_model_call(
+    file_state, tmp_path, monkeypatch, interrupted,
+):
+    s = file_state
+    owner = await _create(s)
+    s.responses.extend([
+        _coding_call(action="test", revision=1), _proposal(),
+        _answer("Rechecked the source."), _coding_status(), _answer("Reviewed."), _coding_status(),
+    ])
+    reconcile = s.store.agents.actions.reconcile
+
+    async def crash(lease, action, *, failed):
+        result = await reconcile(lease, action, failed=failed)
+        if action.command.kind == interrupted and action.command.arguments.get("revision", 2) == 2:
+            if action.command.arguments["action"] in {"replace", "test"}:
+                assert result
+                raise asyncio.CancelledError
+        return result
+
+    async def answer(job):
+        assert len(_content_requests(s)) == (3 if job["revision"] == 1 else 4)
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        with monkeypatch.context() as scoped:
+            scoped.setattr(s.store.agents.actions, "reconcile", crash)
+            with pytest.raises(asyncio.CancelledError):
+                await AgentRuntime(s.store.agents, s.executor).run_once()
+        path = s.store.path
+        s.store.close()
+        s.store = s.app.state.application_store = ApplicationStore(path)
+        queued = await s.store.agents.get(**owner)
+        assert queued["status"] == "queued" and not queued.get("outputs")
+        rows = s.store._conn.execute(
+            "SELECT kind,base_revision FROM app_agent_actions WHERE task_id=? AND state='pending'",
+            (owner["task_id"],),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == ([("workspace_test", 2)] if interrupted == "workspace_edit" else [])
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, (saved["error"], s.responses)
+    assert saved["steps"][0] == queued["steps"][0]
+    assert [j["revision"] for j in jobs] == [1, 2, 2]
+    assert _task_context(_content_requests(s)[4])["current_workspace"]["test_result"]["status"] == "passed"
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [2]
+
+
+async def test_new_failure_at_same_count_continues_without_intermediate_work_reports(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "counter.py": "def count(items): return 0\ndef label(n): return n\n"})
+    s.responses.extend([
+        _coding_call(action="test", revision=1), _proposal(),
+        _proposal(old_text="return n", new_text="return str(n)"),
+        _answer("Both issues fixed."), _coding_status(), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["revision"] == 1:
+            return _implementation_failure(job)
+        if job["revision"] == 2:
+            result = _implementation_failure(job)
+            result["issues"][0].update(path="test_acceptance.py", line=5, exception="TypeError")
+            return result
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, (saved["error"], s.responses)
+    assert [j["revision"] for j in jobs] == [1, 2, 3, 3]
+    assert all(job["files"]["test_acceptance.py"] == _FILES["test_acceptance.py"] for job in jobs)
+    for revision, call in enumerate(_content_requests(s)[3:5], 1):
+        assert call["format"]["title"] == "_ReleaseEdit" and not call.get("tools")
+        assert _task_context(call)["revision"] == revision
+    assert saved["outputs"][0]["workspace_revision"] == 3
+
+
+async def test_rerun_of_tool_failure_uses_legacy_test_receipt_before_open_work(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s)
+    s.responses.extend([_coding_call(action="test", revision=1)])
+
+    async def answer(job):
+        return _implementation_failure(job) if job["revision"] == 1 else _result(job)
+
+    async def old_executor(task, stage):
+        outcome = await s.executor(task, stage)
+        if stage == "research":
+            raise AgentDispatchStoppedError("This tool is unavailable to the agent.")
+        return outcome
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, old_executor).run_once()
+        failed = await s.store.agents.get(**owner)
+        assert failed["status"] == "failed" and failed["test_result"]["errors"] == 1
+        with s.store._lock, s.store._conn:
+            s.store._conn.execute(
+                "UPDATE app_agent_tasks SET steps_json=json_remove(steps_json,"
+                "'$[1].release_check.outcomes','$[1].release_check.repeats') WHERE task_id=?",
+                (owner["task_id"],),
+            )
+        queued = await s.store.agents.control(**owner, action="rerun", expected_revision=failed["revision"])
+        assert queued["steps"][0] == failed["steps"][0]
+        start = len(_content_requests(s))
+        s.responses.extend([_proposal(), _answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    first = _content_requests(s)[start]
+    assert first["format"]["title"] == "_ReleaseEdit" and not first.get("tools")
+    assert _task_context(first)["revision"] == 1
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses
+    assert [j["revision"] for j in jobs] == [1, 2, 2]
+
+
+async def test_unavailable_worker_retries_saved_repair_without_rewriting(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s)
+    s.responses.extend([_coding_call(action="test", revision=1), _proposal()])
+
+    async def answer(job):
+        if job["revision"] == 1:
+            return _implementation_failure(job)
+        assert len(_content_requests(s)) == 4
+        return {"error": "unavailable"} if len(jobs) <= 3 else _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        runtime = AgentRuntime(s.store.agents, s.executor)
+        for _ in range(2):
+            assert await runtime.run_once()
+            paused = await s.store.agents.get(**owner)
+            assert paused["status"] == "paused" and "Revision 2 was saved" in paused["error"]
+            assert not paused.get("outputs") and not paused["test_result"]["current"]
+            await s.store.agents.control(**owner, action="resume", expected_revision=paused["revision"])
+        s.responses.extend([_answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
+        assert await runtime.run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses
+    assert [j["revision"] for j in jobs] == [1, 2, 2, 2, 2]
+    assert saved["outputs"][0]["workspace_revision"] == 2
+
+
+async def test_failed_revisions_cannot_fund_an_endless_edit_cycle(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s)
+    limit = AgentRounds.STALL_THRESHOLD
+    s.responses.extend([_coding_call(action="test", revision=1), _proposal()])
+    for revision in range(2, limit + 1):
+        s.responses.append(_coding_call(action="append", expected_revision=revision,
+                                        path="counter.py", new_text=f"# try {revision}\n"))
+
+    async def answer(job):
+        result = _implementation_failure(job)
+        result["issues"][0]["message"] = f"Different console text {job['revision']}"
+        return result
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "paused" and "same failing tests" in saved["error"]
+    assert not saved.get("outputs") and not s.responses
+    assert [j["revision"] for j in jobs] == list(range(1, limit + 2))
+    assert all("repair_investigation" in _task_context(r) for r in _content_requests(s)[4:])
+
+
+async def test_progress_continues_past_the_checkpoint_history_window(file_state, tmp_path, monkeypatch):
+    s = file_state
+    names = [f"count_{i}" for i in range(MAX_WORK_CHECKPOINTS + 2)]
+    source = "".join(f"def {name}(xs): return 0\n" for name in names)
+    tests = "import counter, unittest\nclass Counts(unittest.TestCase):\n" + "".join(
+        f"    def test_{name}(self): self.assertEqual(counter.{name}([1]), 1)\n" for name in names
+    )
+    owner = await _create(s, files={"counter.py": source, "test_acceptance.py": tests})
+    s.responses.append(_coding_call(action="test", revision=1))
+    for name in names:
+        s.responses.append(_proposal(old_text=f"{name}(xs): return 0", new_text=f"{name}(xs): return len(xs)"))
+    s.responses.extend([_answer("Fixed."), _coding_status(), _answer("Reviewed."), _coding_status()])
+
+    async def answer(job):
+        assert job["files"]["test_acceptance.py"] == tests
+        issues = [
+            {"kind": "failure", "test_id": f"test_acceptance.py::Counts.test_{name}",
+             "exception": "AssertionError", "message": "0 != 1", "path": "counter.py", "line": line}
+            for line, name in enumerate(names, 1) if f"{name}(xs): return 0" in job["files"]["counter.py"]
+        ]
+        if issues:
+            return _receipt(revision=job["revision"], tests_run=len(names), skipped=0, exit_code=1,
+                            status="failed", failures=len(issues), issues=issues, omitted_issues=0)
+        return _receipt(revision=job["revision"], preset=job["preset"], tests_run=len(names), skipped=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert len(saved["steps"][1]["work_checkpoints"]) == MAX_WORK_CHECKPOINTS
+    final = len(names) + 1
+    assert [job["revision"] for job in jobs] == [*range(1, final + 1), final]
+    assert saved["outputs"][0]["workspace_revision"] == final
+    assert jobs[-1]["files"]["counter.py"] == source.replace("return 0", "return len(xs)")
+
+
 @pytest.mark.parametrize("private", [False, True])
 async def test_failed_test_overrides_success_claim_then_retests_and_publishes_exact_bytes(
     file_state, tmp_path, monkeypatch, private,
@@ -447,7 +655,7 @@ async def test_failed_test_overrides_success_claim_then_retests_and_publishes_ex
         _coding_call("create_file", format="zip", filename="library.zip", workspace_revision=1),
         _answer("All checks passed."),  # no manual test, force Audrey's own check
         _coding_call(action="replace", expected_revision=1, path="counter.py", old_text="0", new_text="len(items)"),
-        _answer("Corrected the count implementation."),
+        _answer("Corrected the count implementation."), _coding_status(),
         _answer("The corrected release is ready."), _coding_status("zip_missing"),
     ])
 
@@ -555,6 +763,34 @@ async def test_review_edit_invalidates_green_suite_and_requires_repair(file_stat
     assert [j["revision"] for j in jobs] == [1, 1, 2, 3, 3]
     assert saved["outputs"][0]["workspace_revision"] == 3 and "failed at revision 2" in saved["result"]
     assert len(saved["outputs"]) == 1 and not s.responses
+
+
+async def test_review_rechecks_each_new_failure_even_after_a_previous_repair(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "counter.py": "def count(items): return len(items)\n"})
+    s.responses.extend([
+        _answer("Ready for review."),
+        _coding_call(action="replace", path="counter.py", expected_revision=1, old_text="len(items)", new_text="0"),
+        _coding_call(action="test", revision=2), _proposal(),
+        _coding_call(action="append", path="counter.py", expected_revision=3, new_text="def size(xs): return -1\n"),
+        _coding_call(action="test", revision=4), _proposal(old_text="return -1", new_text="return count(xs)"),
+        _answer("Reviewed both fixes."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["revision"] in {2, 4}:
+            result = _implementation_failure(job)
+            result["issues"][0]["line"] = 1 if job["revision"] == 2 else 2
+            return result
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert [j["revision"] for j in jobs] == [1, 1, 2, 3, 3, 4, 5, 5]
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [5]
+    assert "return count(xs)" in jobs[-1]["files"]["counter.py"]
 
 
 async def test_rerun_of_completed_release_keeps_plan_and_rechecks_unchanged_archive(file_state, tmp_path, monkeypatch):

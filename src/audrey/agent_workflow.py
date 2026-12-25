@@ -11,7 +11,11 @@ import json
 from collections.abc import Awaitable, Callable, Collection
 
 from audrey.agent_code_snapshots import CodeSnapshotRequest
-from audrey.agent_dispatch import AgentActionReplyLostError, AgentDispatchStoppedError
+from audrey.agent_dispatch import (
+    AgentActionReplyLostError,
+    AgentDispatchStoppedError,
+    AgentStalledError,
+)
 from audrey.app_state.agent_actions import Action, AgentActions, Command, executing
 from audrey.file_rendering import MAX_INPUT_BYTES, CreateFileRequest
 from audrey.tools.dispatch import ToolResult
@@ -115,7 +119,30 @@ class AgentWorkflow:
         results = iter(await self.dispatch_batch(allowed, dispatch))
         return [deferred[i] if i in deferred else next(results) for i in range(len(calls))]
 
+    async def repair_and_test(self, edit: dict, dispatch: Dispatch) -> tuple[ToolResult, ToolResult]:
+        """Queue one checked replacement and its verification as a single durable decision.
+
+        An edit advances the workspace by exactly one revision. Its transaction
+        moves the pending test's base to that revision. An edit rejection
+        invalidates the test, even if another writer created the same number.
+        """
+        command = self._command({"function": {"name": "coding_workspace", "arguments": edit}})
+        if command is None or command.kind != "workspace_edit" or edit.get("action") != "replace":
+            raise AgentDispatchStoppedError("The proposed Python repair is unavailable.")
+        test = {"action": "test", "revision": edit["expected_revision"] + 1}
+        saved, checked = await self.dispatch_batch([
+            {"function": {"name": "coding_workspace", "arguments": args}} for args in (edit, test)
+        ], dispatch)
+        return saved, checked
+
     async def dispatch_batch(self, calls: list[dict], dispatch: Dispatch) -> list[ToolResult]:
+        if self.coding and any((call.get("function") or {}).get("name") not in self.tools for call in calls):
+            # Protect the durable queue even if a new caller bypasses the
+            # streaming client's schema validation. Never enqueue a prefix.
+            raise AgentStalledError(
+                "Paused before dispatch. The proposed batch contained a tool outside this stage. "
+                "No action from that batch ran. Resume to continue from saved work."
+            )
         commands = [self._command(call) for call in calls]
         writes = [command for command in commands if command is not None]
         if not writes:

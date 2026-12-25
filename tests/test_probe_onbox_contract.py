@@ -304,6 +304,21 @@ def test_detached_clock_rollover_preserves_parent_run_identity(identity_runner):
     assert sends[1]["document_content"] == captured
 
 
+def test_router_config_warning_survives_the_log_trailer(identity_runner):
+    environment, _, notifications, _ = identity_runner
+    warning = "Router comparison incomplete. Audrey configuration unavailable."
+    environment.update(FOREGROUND="1", NOTIFY="1", TEST_PROBE_EXIT="1", TEST_PROBE_STDERR=warning)
+    result = subprocess.run(
+        ["bash", str(_SCRIPT), "identity_probe.py"], env=environment,
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 1, result.stderr
+    message, document = [json.loads(line) for line in notifications.read_text().splitlines()]
+    text = next(arg for arg in message["arguments"] if arg.startswith("text="))
+    assert "FINDINGS" in text and text.endswith(warning)
+    assert warning in document["document_content"]
+
+
 def test_fresh_foreground_invocation_replaces_inherited_run_identity(identity_runner):
     environment, calls, notifications, _ = identity_runner
     environment["FOREGROUND"] = "1"

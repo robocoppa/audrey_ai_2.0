@@ -6,6 +6,8 @@ Audrey's real ``router_classify`` function and calls decision models through
 Ollama's typed ``/v1/systemone`` endpoint. It does not edit ``config.yaml`` or
 change production classification. ``--summary`` prints compact JSON; the default
 retains every sample for the existing Telegram log/report workflow.
+If Audrey's configuration cannot be read, the raw comparison is retained
+and the probe exits 1 to flag the missing routing-rule replay.
 
 The probe deliberately unloads each model before its cold sample, so run it
 while the box is otherwise idle. Candidates run first and the incumbent runs
@@ -849,6 +851,7 @@ def compact_report(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def _print_summary(report: dict[str, Any]) -> None:
+    counts = []
     print(
         f"Ollama {report['ollama']['version']} | {report['cases']['count']} cases | "
         f"{report['settings']['rounds']} warm round(s)",
@@ -872,6 +875,7 @@ def _print_summary(report: dict[str, Any]) -> None:
         groups = result["by_production_reachability"]
         if groups.get("status") == "available":
             reached = groups["model_reached"]
+            counts.append(f"{result['model']} {reached['correct']}/{reached['samples']}")
             print(
                 f"  production model-reached cases: {reached['correct']}/"
                 f"{reached['samples']} correct, failures={reached['response_failures']}, "
@@ -880,7 +884,14 @@ def _print_summary(report: dict[str, Any]) -> None:
                 f"{groups['guarded']['case_count']} fixture cases bypass the model",
                 file=sys.stderr,
             )
-    print("Measurement completed; this is not an automatic model acceptance.", file=sys.stderr)
+    if counts:
+        print("Router comparison after routing rules · " + " · ".join(counts), file=sys.stderr)
+    else:
+        print(
+            "Router comparison incomplete. Audrey configuration unavailable. "
+            "Raw decisions saved without a routing-rule replay.",
+            file=sys.stderr,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -911,6 +922,8 @@ def main(argv: list[str] | None = None) -> int:
     if report_path:
         Path(report_path).write_text(rendered + "\n", encoding="utf-8")
         print(f"saved report to {report_path}", file=sys.stderr)
+    if report["cases"].get("production_reachability", {}).get("status") == "unavailable":
+        return 1
     return 0
 
 

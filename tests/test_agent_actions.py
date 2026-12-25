@@ -9,7 +9,7 @@ from test_agent_store import _control, _create, _lease, _step
 from test_agent_store import state as state
 from test_coding_workspaces import _coding_task, _snapshot
 
-from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
 from audrey.agent_workflow import AgentWorkflow
 from audrey.app_state.agent_actions import Command, executing
 from audrey.app_state.agents import AgentTaskConflictError
@@ -152,3 +152,22 @@ async def test_queue_only_persists_valid_native_intents_and_requires_real_commit
     disabled = AgentWorkflow(tasks.actions, lease=_lease(task), stage="research", tools=set(), coding=False)
     with pytest.raises(AgentDispatchStoppedError, match="no longer available"):
         await disabled.resume(dispatch)
+
+
+async def test_coding_batch_checks_the_whole_capability_set_before_queueing(state):
+    _, task, _ = await _coding_task(state, "initial", stage="review")
+    workflow = AgentWorkflow(state.store.agents.actions, lease=_lease(task), stage="review",
+                             tools={"coding_workspace"}, coding=True)
+    calls = [
+        {"function": {"name": "coding_workspace", "arguments": {
+            "action": "append", "expected_revision": 1, "path": "pkg/data.py", "new_text": "# change",
+        }}},
+        {"function": {"name": "unavailable", "arguments": {}}},
+    ]
+
+    async def unexpected(call):
+        pytest.fail("No part of the batch can run")
+
+    with pytest.raises(AgentStalledError, match="outside this stage"):
+        await workflow.dispatch_release_model_batch(calls, unexpected)
+    assert not _rows(state)

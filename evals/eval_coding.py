@@ -1,0 +1,167 @@
+"""Direct programming benchmark. Only the offline scorer executes submissions."""
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from eval_research import CaseResult
+
+PRESET = "nemotron35-code"
+_FILE = re.compile(r"[a-z][a-z0-9_]*\.py")
+_HEADER = re.compile(r"#\s*(?:file:\s*)?(\S+\.py)\s*", re.I)
+_BLOCK = re.compile(r"^[ \t]*```(?:py(?:thon3?)?)?[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
+_GROUP = "test_"
+_TIMEOUT = 8
+
+
+def load_cases() -> list[dict]:
+    from cases import coding_algorithms, coding_library, coding_repair, coding_state
+
+    cases = []
+    for module in (coding_algorithms, coding_library, coding_repair, coding_state):
+        for case in module.CASES:
+            files = case["files"]
+            if (not files or len(files) != len(set(files)) or not all(_FILE.fullmatch(f) for f in files)
+                    or len(case["checks"]) != 4 or len(case["rubric"]) != 3):
+                raise ValueError(f"invalid coding case {case['name']}")
+            for name, source in case["checks"].items():
+                compile(source, name, "exec")
+            prompt = (
+                case["prompt"].strip() + "\n\nUse only the Python 3.12 standard library. "
+                "Return one complete fenced Python code block per file in this order: " + ", ".join(files)
+                + ". Begin each block with a filename comment such as '# " + files[0]
+                + "'. Use ordinary imports between files. Return only the requested code."
+            )
+            cases.append({**case, "category": "Coding", "prompt": prompt, "allow_user_attribution": True})
+    if len(cases) != 8 or len({case["name"] for case in cases}) != len(cases):
+        raise ValueError("expected eight distinct coding challenges")
+    return cases
+
+
+def extract_files(answer: str, names: list[str]) -> dict[str, str]:
+    """Accept labelled blocks in any order or unlabelled blocks in prompt order."""
+    text = answer.strip().replace("\r\n", "\n")
+    blocks = _BLOCK.findall(text)
+    if text.count("```") != 2 * len(blocks):
+        raise ValueError("malformed or unexpected code fences")
+    if not blocks and len(names) == 1 and "```" not in text:
+        blocks = [text]
+    if len(blocks) != len(names):
+        raise ValueError(f"expected {len(names)} source blocks, received {len(blocks)}")
+    files = {}
+    for name, block in zip(names, blocks, strict=True):
+        block = block.lstrip("\n")
+        header = _HEADER.fullmatch(block.partition("\n")[0])
+        if header:
+            name = header[1]
+        if name not in names or name in files or not block.strip():
+            raise ValueError("unexpected, empty or duplicate file")
+        files[name] = block
+    return files
+
+
+# The launcher isolates the entire scorer from the network and credentials.
+# Each check gets fresh files, imports, and interpreter state. Require positive
+# evidence of return from the assertions, even for code calling exit(0).
+_BOOTSTRAP = """\
+import os, resource, runpy, sys
+resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
+resource.setrlimit(resource.RLIMIT_AS, (256 * 1024**2, 256 * 1024**2))
+sys.path.insert(0, os.getcwd())
+runpy.run_path('_check.py', run_name='__main__')
+os.write(2, b'\\nCHECK_COMPLETED\\n')
+"""
+
+
+def _run_group(files: dict[str, str], source: str) -> str:
+    with tempfile.TemporaryDirectory(prefix="audrey-code-") as td, tempfile.TemporaryFile() as errors:
+        for filename, content in files.items():
+            (Path(td) / filename).write_text(content, encoding="utf-8")
+        (Path(td) / "_check.py").write_text(source, encoding="utf-8")
+        with subprocess.Popen(
+            [sys.executable, "-ISB", "-c", _BOOTSTRAP],
+            cwd=td, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=errors, start_new_session=True,
+        ) as proc:
+            try:
+                returncode = proc.wait(timeout=_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return f"timeout after {_TIMEOUT}s"
+            finally:
+                # Do not leave children behind if the submission spawned workers.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+        errors.seek(0)
+        lines = errors.read().decode("utf-8", "replace").strip().splitlines()
+        if returncode == 0 and "CHECK_COMPLETED" in lines:
+            return ""
+        if returncode == 0:
+            return "exited before checks completed"
+        return " ".join(line.strip() for line in lines[-2:])[-240:] or f"exit {returncode}"
+
+
+def run_checks(case: dict, files: dict[str, str]) -> dict[str, str]:
+    """Return a diagnostic for every failed group, even after an earlier failure."""
+    if set(files) != set(case["files"]) or not all(_FILE.fullmatch(f) for f in files):
+        raise ValueError("invalid submission filenames")
+    return {label: _run_group(files, source) for label, source in case["checks"].items()}
+
+
+def assess(case: dict, result: CaseResult) -> None:
+    result.checks.update({_GROUP + label: None for label in case["checks"]})
+    if result.error or result.checks.get("not_truncated") is False or not result.answer.strip():
+        result.code_detail = "No complete submission to test"
+        result.ok = False
+        return
+    try:
+        files = extract_files(result.answer, case["files"])
+    except ValueError as exc:
+        result.checks["code_block"] = False
+        result.code_detail = str(exc)
+        result.ok = False
+        return
+    result.checks["code_block"] = True
+    diagnostics = run_checks(case, files)
+    for label, detail in diagnostics.items():
+        result.checks[_GROUP + label] = not detail
+    failed = [f"{label}: {detail}" for label, detail in diagnostics.items() if detail]
+    result.checks["code_runs"] = not failed
+    result.code_detail = f"{len(diagnostics) - len(failed)}/{len(diagnostics)} groups passed"
+    if failed:
+        result.code_detail += " · " + " · ".join(failed)
+    result.ok = result.ok and not failed
+
+
+def overview(records: list[dict], models: list[str], *, title: str) -> str:
+    lines = [
+        f"# {title}", "",
+        "Each fresh submission gets four independent groups of hidden Python checks. "
+        "A task counts as consistent only if every attempt passes all checks. "
+        "Missing, malformed or incomplete replies earn zero groups. "
+        "These are direct model responses with no agent tools or test feedback.", "",
+        "| Model | Full passes | Consistent tasks | Groups passed | Untested replies | Worst request |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for model in models:
+        rows = [row for row in records if row["model"] == model]
+        tasks = defaultdict(list)
+        groups = []
+        for row in rows:
+            tasks[row["name"].removesuffix(f" [{model}]").partition("#")[0]].append(row["ok"])
+            groups.extend(v for k, v in row["checks"].items() if k.startswith(_GROUP))
+        successful = sum(row["ok"] for row in rows)
+        consistent = sum(all(attempts) for attempts in tasks.values())
+        untested = sum(row["checks"].get("code_runs") is None for row in rows)
+        worst = max(row["total_s"] for row in rows)
+        lines.append(f"| {model} | {successful}/{len(rows)} | {consistent}/{len(tasks)} | "
+                     f"{groups.count(True)}/{len(groups)} | {untested} | {worst:.2f}s |")
+    return "\n".join(lines)

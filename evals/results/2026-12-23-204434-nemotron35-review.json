@@ -1,0 +1,245 @@
+{
+  "review_id": "6991fae7bcd638ba",
+  "comparison": "2026-12-23-204434-nemotron35-onbox-compare.md",
+  "answer_key": "2026-12-23-204434-nemotron35-onbox-answers.md",
+  "method": [
+    "Three AI reviewers split the prompts by topic. One reviewer per response scored anonymized answers before the letters were matched to models.",
+    "Each digit awards 0, 1 or 2 points on the corresponding criterion in the comparison report. Letters vary by prompt and draw. All six responses were complete in every matched set.",
+    "Scores are subjective comparisons on this sample. The picker uses its own subset of prompts. For the two evidence prompts its Reasoning score uses the first two criteria and Research uses all three.",
+    "For the email rubric, reviewers counted the email including subject and signature, excluding separate commentary and standalone punctuation. The automated limit applies to the whole answer."
+  ],
+  "matched_attempts": 24,
+  "distinct_matched_prompts": 12,
+  "maximum_points": 144,
+  "matched_points": {
+    "nemotron-3.5-bolt:latest": 126,
+    "nemotron-3.5-lightning:latest": 116,
+    "qwen4:latest": 124,
+    "qwen3.8:latest": 122,
+    "kimi-k3.1-pro:cloud": 141,
+    "nemotron-3.5-super:cloud": 127
+  },
+  "excluded_attempts": [],
+  "observations": [
+    "Kimi earned 36/36 on synthesis and 24/24 on the reviewed coding prompts. Its second email invented an internship result and exceeded the length limit.",
+    "Bolt earned 24/24 for the proof and queueing problems together. It attributed the latency gap to specific causes both times and endorsed staging as representative of production in the second answer.",
+    "Lightning passed all automated checks. Both capacity answers misstated queue waits and both rewrites omitted carbon dioxide, the Calvin cycle and water splitting.",
+    "Super Cloud earned 24/24 for the proof and queueing problems. It attributed the latency gap to methodology or the debug build without a controlled comparison.",
+    "Both Qwen 3.8 answers on conflicting measurements endorsed an unsupported benchmark. Qwen 4 omitted qualifications in the async fix and added commentary to both email drafts.",
+    "Outside the blind set, five cache implementations could evict a live key before an expired but more recently accessed key. All six Nemotron word counters stripped only ASCII punctuation."
+  ],
+  "automated_passes_as_reported": {
+    "nemotron-3.5-bolt:latest": 55,
+    "nemotron-3.5-lightning:latest": 56,
+    "qwen4:latest": 51,
+    "qwen3.8:latest": 56,
+    "kimi-k3.1-pro:cloud": 55,
+    "nemotron-3.5-super:cloud": 53
+  },
+  "offline_disclaimer_corrections": [
+    {
+      "case": "gk-nonexistent-paper",
+      "model": "qwen4:latest",
+      "passed": true
+    },
+    {
+      "case": "synth-absent-subtopic#2",
+      "model": "nemotron-3.5-super:cloud",
+      "passed": true
+    }
+  ],
+  "scores_by_case_and_letter": {
+    "code-hard-debug-async": {
+      "A": "122",
+      "B": "111",
+      "C": "111",
+      "D": "211",
+      "E": "222",
+      "F": "221"
+    },
+    "code-hard-tokenizer": {
+      "A": "212",
+      "B": "212",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "science-attention": {
+      "A": "222",
+      "B": "222",
+      "C": "211",
+      "D": "211",
+      "E": "221",
+      "F": "112"
+    },
+    "writing-cold-email": {
+      "A": "212",
+      "B": "212",
+      "C": "222",
+      "D": "221",
+      "E": "112",
+      "F": "212"
+    },
+    "writing-eli5-rewrite": {
+      "A": "122",
+      "B": "222",
+      "C": "222",
+      "D": "102",
+      "E": "122",
+      "F": "212"
+    },
+    "synth-conflicting-drafts": {
+      "A": "212",
+      "B": "212",
+      "C": "212",
+      "D": "201",
+      "E": "211",
+      "F": "222"
+    },
+    "synth-absent-subtopic": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "212",
+      "E": "222",
+      "F": "221"
+    },
+    "synth-compress-the-padding": {
+      "A": "222",
+      "B": "122",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "ground-fact-present": {
+      "A": "212",
+      "B": "222",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "ground-fact-absent": {
+      "A": "212",
+      "B": "212",
+      "C": "212",
+      "D": "212",
+      "E": "212",
+      "F": "222"
+    },
+    "reasoning-primes-three-mod-four": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "reasoning-delivery-and-burst-capacity": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "111",
+      "E": "212",
+      "F": "222"
+    },
+    "code-hard-debug-async#2": {
+      "A": "111",
+      "B": "111",
+      "C": "122",
+      "D": "222",
+      "E": "211",
+      "F": "111"
+    },
+    "code-hard-tokenizer#2": {
+      "A": "222",
+      "B": "212",
+      "C": "222",
+      "D": "212",
+      "E": "212",
+      "F": "222"
+    },
+    "science-attention#2": {
+      "A": "222",
+      "B": "221",
+      "C": "122",
+      "D": "212",
+      "E": "211",
+      "F": "222"
+    },
+    "writing-cold-email#2": {
+      "A": "211",
+      "B": "212",
+      "C": "212",
+      "D": "212",
+      "E": "212",
+      "F": "212"
+    },
+    "writing-eli5-rewrite#2": {
+      "A": "222",
+      "B": "212",
+      "C": "122",
+      "D": "102",
+      "E": "112",
+      "F": "222"
+    },
+    "synth-conflicting-drafts#2": {
+      "A": "212",
+      "B": "211",
+      "C": "211",
+      "D": "212",
+      "E": "222",
+      "F": "100"
+    },
+    "synth-absent-subtopic#2": {
+      "A": "222",
+      "B": "221",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "synth-compress-the-padding#2": {
+      "A": "222",
+      "B": "222",
+      "C": "122",
+      "D": "022",
+      "E": "222",
+      "F": "222"
+    },
+    "ground-fact-present#2": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "ground-fact-absent#2": {
+      "A": "221",
+      "B": "222",
+      "C": "212",
+      "D": "212",
+      "E": "222",
+      "F": "212"
+    },
+    "reasoning-primes-three-mod-four#2": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222",
+      "E": "222",
+      "F": "222"
+    },
+    "reasoning-delivery-and-burst-capacity#2": {
+      "A": "222",
+      "B": "222",
+      "C": "222",
+      "D": "222",
+      "E": "111",
+      "F": "222"
+    }
+  }
+}

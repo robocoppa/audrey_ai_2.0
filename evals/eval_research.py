@@ -1150,7 +1150,15 @@ _DISCLAIMS_ABSENCE = re.compile(
     # citation and the missing-subtopic answer changed in the 224 new replies.
     r"|\b(?:cannot|can'?t|could not|couldn'?t|unable to) verify (?:a|an|the) "
     r"(?:\d{4} )?(?:paper|study|publication|citation)\b"
-    r"|\b(?:is|are)(?: not|n't) described(?=[.!?]|$| in (?:the|these|either|any)\b))",
+    r"|\b(?:is|are)(?: not|n't) described(?=[.!?]|$| in (?:the|these|either|any)\b)"
+    # December 23 replay changed only two of 336 replies and none of 903 earlier ones.
+    # Require a complete denial. A qualification like "do not say it clearly"
+    # or skepticism about a paper's findings still leaves the premise intact.
+    r"|\b(?:notes|sources|documents|passages) do(?: not|n't) say(?=[.!]|$)"
+    r"|\bi do(?: not|n't) believe (?:that )?(?:a|the|this|that|such a) "
+    r"(?:\d{4} )?(?:paper|study|publication|citation)"
+    r"""(?: (?:called|titled|named) (?:"[^"\n]+"|'[^'\n]+')| (?:by|with) that title)?"""
+    r"(?: by [\w'-]+(?: et al\.)?)?(?: \(\d{4}\))? exists(?=[.!]|$))",
     re.I,
 )
 

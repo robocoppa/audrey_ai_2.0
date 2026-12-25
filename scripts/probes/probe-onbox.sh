@@ -87,7 +87,7 @@ notify_probe() {
       # not "improve" it by inlining a log tail (tried 2026-08-15, reverted).
       # Text messages cap at 4096 chars anyway, which is why the log goes as
       # sendDocument rather than in the body.
-      summary="$(grep -E 'parse rate|NOT ON THE BOX|every model named|reclaimable|DISQUALIFIED' \
+      summary="$(grep -E '^Router comparison |parse rate|NOT ON THE BOX|every model named|reclaimable|DISQUALIFIED' \
                    "${LOG}" 2>/dev/null | tail -1)"
       [[ -z "${summary}" ]] && summary="$(grep -v '^[[:space:]]*$' "${LOG}" 2>/dev/null | tail -1)"
       api="https://api.telegram.org/bot${WATCHDOG_TOKEN}"

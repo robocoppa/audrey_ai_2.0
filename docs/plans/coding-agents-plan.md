@@ -19,7 +19,7 @@ A user starts a Coding project from Agents, gives it a library objective, and ca
 
 ## Next milestone — Audrey manages the repair loop
 
-Tower recorded **4 failures and 5 errors on revision 24**. Work stopped with repairs outstanding. Audrey now collects a test baseline independently of the model. A verified Python ZIP task can attempt a focused fix against the current source after a stalled repair pass. If it cannot make progress it pauses with the failed checks available.
+Tower recorded **4 failures and 5 errors on revision 24**. Work stopped with repairs outstanding. For verified Python ZIPs, the coordinator now uses saved test failures before requesting another Work or Review report. It queues a validated implementation edit with its test, then uses the result to choose the next repair or request a wider investigation. An interrupted edit is retested before further inference. Saving a revision still precedes testing it. Testing a disposable candidate before committing remains open.
 
 Earlier laptop runs passed 50 of 57 tests for v2 and 57 of 60 for v2.1. Revision 24 closes the broken docstring from revision 23. Inspection found unequal row widths in shared setup, three misplaced obstacles and a door timing test without a door or echo. These are leads to verify against the failing tests. One setup defect can cause several errors.
 

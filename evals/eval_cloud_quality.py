@@ -83,8 +83,14 @@ def render_quality_review(
                 review.extend(("Response unavailable for scoring.", ""))
             elif result.error or result.checks.get("not_truncated") is False:
                 review.extend(("Incomplete response.", ""))
+            groups = {key.removeprefix("test_"): value for key, value in result.checks.items()
+                      if key.startswith("test_")}
             code_runs = result.checks.get("code_runs")
-            if code_runs is not None:
+            if groups:
+                status = {True: "passed", False: "failed", None: "unrun"}
+                summary = " · ".join(f"{name} {status[ok]}" for name, ok in groups.items())
+                review.extend((summary, ""))
+            elif code_runs is not None:
                 review.extend((f"Executed Python assertions {'passed' if code_runs else 'failed'}.", ""))
             if result.answer.strip():
                 review.extend((_fenced_text(result.answer), ""))

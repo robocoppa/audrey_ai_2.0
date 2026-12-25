@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 from statistics import median
 
+import eval_coding as coding
 import eval_local_general as local
 import httpx
 from eval_cloud_quality import load_quality_rubrics, render_quality_review
@@ -48,7 +49,8 @@ NEMOTRON_MODELS = (
     "kimi-k3.1-pro:cloud",
     "nemotron-3.5-super:cloud",
 )
-_GENERAL_PRESETS = (local.PRESET, NEMOTRON_PRESET)
+_NEMOTRON_PRESETS = (NEMOTRON_PRESET, coding.PRESET)
+_GENERAL_PRESETS = (local.PRESET, *_NEMOTRON_PRESETS)
 QWEN4_PRESET = "qwen4-performance"
 CLOUD_REFRESH_PRESET = "cloud-refresh-performance"
 CLOUD_QUALITY_PRESET = "cloud-refresh-quality"
@@ -66,12 +68,14 @@ QWEN4_MODELS = (
 PERFORMANCE_MODELS = {
     local.PRESET: local.MODELS,
     NEMOTRON_PRESET: NEMOTRON_MODELS,
+    coding.PRESET: NEMOTRON_MODELS,
     QWEN4_PRESET: QWEN4_MODELS,
     CLOUD_REFRESH_PRESET: _CLOUD_REFRESH_MODELS,
 }
 _PERFORMANCE_TITLES = {
     local.PRESET: "Mistral 5 Nano and local alternatives",
     NEMOTRON_PRESET: "Nemotron 3.5, Qwen and Kimi",
+    coding.PRESET: "Advanced Python comparison · Nemotron 3.5, Qwen and Kimi",
     QWEN4_PRESET: "Qwen 4",
     CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
 }
@@ -120,7 +124,7 @@ def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, preset:
     if missing:
         raise ValueError(f"missing Ollama tags: {', '.join(missing)}")
     if preset in _GENERAL_PRESETS:
-        local.verify_tags(client, rows, models, allow_cloud=preset == NEMOTRON_PRESET)
+        local.verify_tags(client, rows, models, allow_cloud=preset in _NEMOTRON_PRESETS)
     return {tag: tags[tag] for tag in models}
 
 
@@ -197,9 +201,11 @@ def collect(args: argparse.Namespace) -> int:
     if quality and args.full:
         raise ValueError("the quality preset already includes every rubric case; omit --full")
     models = _selected_models(args.models, preset=args.preset)
-    cases = json.loads(SUITE.read_text())
+    cases = coding.load_cases() if args.preset == coding.PRESET else json.loads(SUITE.read_text())
     quality_rubrics = {}
-    if general:
+    if args.preset == coding.PRESET:
+        quality_rubrics = {case["name"]: case["rubric"] for case in cases}
+    elif general:
         cases = local.general_cases(cases)
         quality_rubrics = load_quality_rubrics()
     elif quality:
@@ -260,7 +266,7 @@ def collect(args: argparse.Namespace) -> int:
                         raise ValueError(f"{kind} tag changed since preflight: {model}")
                     print(f"priming: {model}…", file=sys.stderr)
                     response = fetch(client, model, _WARMUP_PROMPT)
-                    if args.preset == NEMOTRON_PRESET:
+                    if args.preset in _NEMOTRON_PRESETS:
                         if response["error"]:
                             skipped.add(model)
                             print(f"Skipping {model} after warm-up failed: {response['error']}", file=sys.stderr)
@@ -475,7 +481,7 @@ def score(args: argparse.Namespace) -> int:
         raise ValueError("performance capture manifest is missing the warm-up policy")
     skipped = {
         row["model"] for row in replies
-        if preset == NEMOTRON_PRESET and row.get("warmup") is True and row.get("error")
+        if preset in _NEMOTRON_PRESETS and row.get("warmup") is True and row.get("error")
     }
     measured, warmups = _match_capture(cases, replies, performance=performance, skipped=skipped)
     warning = ""
@@ -510,7 +516,9 @@ def score(args: argparse.Namespace) -> int:
             result.ollama.update({
                 field: reply.get(field) for field in ("load_s", "prompt_eval_s", "eval_s", "provider_total_s")
             })
-        if general:
+        if preset == coding.PRESET:
+            coding.assess(case, result)
+        elif general:
             local.check_skills(case, reply, result)
         results.append(result)
     reveal_key = ""
@@ -526,10 +534,11 @@ def score(args: argparse.Namespace) -> int:
     save_json(results, args.results)
     if general:
         records = json.loads(args.results.read_text())
-        parts = [local.overview(records, list(tags), title=_PERFORMANCE_TITLES[preset])]
+        overview = coding.overview if preset == coding.PRESET else local.overview
+        parts = [overview(records, list(tags), title=_PERFORMANCE_TITLES[preset])]
         single = [row for row in records if row["skill"] != local.TOOLS]
         if single:
-            if preset == NEMOTRON_PRESET and (memory := _memory_report(single, warmups)):
+            if preset in _NEMOTRON_PRESETS and (memory := _memory_report(single, warmups)):
                 parts.append(memory)
             parts.append(performance_comparison(single, tags, warmups, title="Single-request"))
         rubrics = manifest["quality_rubrics"]

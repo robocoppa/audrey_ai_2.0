@@ -86,6 +86,20 @@ Reports and raw captures stay under `testing-out/<stamp>-nemotron35/`.
 To retry a single model, add `--models nemotron-3.5-super:cloud` to both
 commands that start with `evals/`, substituting the affected tag.
 
+For the harder **Python comparison**, use the same six models and launcher.
+
+```bash
+evals/eval-onbox.sh --nemotron35-code --check
+evals/eval-onbox.sh --nemotron35-code
+```
+
+Expect 96 submissions from eight tasks tried twice, plus six warm-ups.
+Only the offline scorer runs submitted code. The comparison reports full
+passes, tasks solved on every attempt, and four independent check groups per
+submission. The blind review covers all eight tasks. Each request starts
+fresh, so these scores measure direct coding ability. To narrow a run,
+append e.g. `--only batch-fetch` to both commands.
+
 ### Nemotron 3.5 Decision on Tower
 
 Run this separately while Tower is idle. The router probe unloads each

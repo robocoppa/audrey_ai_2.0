@@ -15,7 +15,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
 _QUALITY_PRESET = "cloud-refresh-quality"
-_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "cloud-refresh-performance", _QUALITY_PRESET)
+_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "nemotron35-code",
+                     "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
 import json
@@ -153,6 +154,8 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
             assert "Mistral 5 Nano benchmark running detached." in result.stdout
         if preset == "nemotron35":
             assert "Nemotron 3.5 benchmark running detached." in result.stdout
+        if preset == "nemotron35-code":
+            assert "Nemotron 3.5 advanced Python benchmark running detached." in result.stdout
         launch_log = Path(next(
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")
@@ -193,7 +196,7 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
         assert report["document"] in finished["message"]
         assert report["content"] == "# Fixture anonymous review\n"
         assert "Anonymous response key" in answers["content"]
-    elif preset == "nemotron35":
+    elif preset.startswith("nemotron35"):
         assert report["document"] in finished["message"]
         assert "incomplete comparison" in finished["message"]
         assert "1/6 models excluded from scores" in finished["message"]

@@ -35,6 +35,7 @@ from audrey.agent_dispatch import (
 from audrey.agent_python_release import (
     passed,
     publishable_digest,
+    record_release_failure,
     release_approval,
     verified_digest,
 )
@@ -860,14 +861,7 @@ class AgentsRepository:
                 if acceptance["revision"] != saved["revision"]:
                     raise AgentTaskConflictError("The Python acceptance revision changed.")
             check = {"revision": saved["revision"], "sha256": archive_sha256, "acceptance": acceptance}
-            # Only an actual failed test run on earlier source counts as repair
-            # evidence. Skips, absent tests and worker outages still block release.
-            previous = work.get("release_check", {}).get("failure")
-            last = acceptance or saved
-            if last["status"] == "failed" and last["exit_code"] == 1 and (last["failures"] or last["errors"]):
-                check["failure"] = {key: last[key] for key in ("revision", "failures", "errors")}
-            elif previous and previous["revision"] < saved["revision"]:
-                check["failure"] = previous
+            record_release_failure(work, check, saved)
             work["release_check"] = check
             _review_step(live["steps"]).pop("release_download", None)
         work["test_result"] = saved
@@ -956,6 +950,8 @@ class AgentsRepository:
             work["coding_edit_revision"] = revision
             if renew:
                 work["coding_checkpoint_count"] = 0
+        elif review["status"] == "running" and record.get("python_release"):
+            review["coding_edit_revision"] = revision
         last_id = review.get("pending_zip", {}).get("file_id")
         archives = {item["file_id"] for item in record["outputs"] if item["filename"].lower().endswith(".zip")}
         for step in record["steps"]:
@@ -2038,6 +2034,13 @@ class AgentsRepository:
                 self._budget(record)
             if action == "redirect":
                 self._redirect(record, instruction)
+            if action in {"resume", "rerun"} and record.get("python_release"):
+                # An explicit owner retry keeps the diagnosis and starts a
+                # fresh investigation. Worker restarts preserve cycle detection.
+                work = next(step for step in record["steps"] if step["id"] == "research")
+                if check := work.get("release_check"):
+                    check.pop("repeats", None)
+                    check.pop("outcomes", None)
             if action in {"approve", "decline"}:
                 if not approval or approval["status"] != "pending" or approval["id"] != approval_id:
                     raise AgentTaskConflictError("This ZIP approval is no longer pending.")

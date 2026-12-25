@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 23, 2026 · Measurements collected July–December 2026
+Updated December 24, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -34,14 +34,15 @@ conclusion. It is a small practical study, not a general leaderboard.
   in a narrow test.** It still made arithmetic, attribution, and source-handling
   mistakes. Higher precision weights did not establish better quality.
 
-- **Nemotron 3.5** has a new comparison pending. Tower runs Bolt and
-  Lightning locally and uses the `:cloud` tag for Super.
-  Only the earlier Lightning weights (`e7a64ff15fb1`) have the scores below.
-  With thinking disabled that version was fast but invented missing numbers.
+- **Nemotron 3.5** Super Cloud gave the fastest median answer at 1.71s.
+  Kimi led the blind review at 141/144. Bolt narrowly led the local models
+  at 126/144 but took nearly six minutes on one reasoning problem.
+  Lightning passed all automated checks and lost important facts in rewrites.
 
-- **Qwen 3.5 4B remains the best fit for request routing on Tower.** AutoTrust
-  JEV matched all 69 model-reached decisions but used 3.7 times the GPU memory
-  and took more than twice as long on its first cold request.
+- **Keep Qwen 3.5 4B for routing on Tower.** Nemotron 3.5 Decision saved
+  about 97 ms per warm decision at the median and got one more distinct
+  prompt right in the December 24 replay. It used 12.49 GB of GPU memory
+  against Qwen's 4.21 GB and took about five seconds longer to load and answer.
 
 - **Qwen3 Embedding 4B ranked document evidence better than Nomic.** A matched
   follow-up confirmed this with both page-based and upload-style chunks; 8B
@@ -123,32 +124,83 @@ passed. Timing comparisons apply to the measured workload and setup.
 
 ### Nemotron 3.5 Bolt, Lightning and Super · December 23
 
-Audrey offers [Bolt](https://ollama.com/library/nemotron-3.5-bolt/tags) and
-[Lightning](https://ollama.com/library/nemotron-3.5-lightning/tags) for
-direct use. [Super](https://ollama.com/library/nemotron-3.5-super/tags) has
-distinct local and cloud versions. On December 23 the owner removed the
-**90 GB** local Super (`8a58f3e60082`) and kept Super Cloud (`fa8199a1ecf9`).
-The local package exceeded Tower's 48 GB of GPU memory. No local Super
-speed measurement is available.
+**Choose Kimi for synthesis and Super Cloud for a fast draft.** Kimi earned
+36/36 on synthesis and full marks on both async fixes. Super Cloud failed
+the expiring cache twice and assumed a cause for conflicting timings.
+It can fill a missing cloud draft slot in Deep, Cloud or Research.
 
-Tower reported Bolt at 24 GB (`d6d3deeca271`) and Lightning at 25 GB
-(`e6905fffe2e2`). The latter differs from the December 20 Lightning
-weights. The earlier scores do not apply to this installation.
+| Model | Original checks | Blind review | Python | Median | p95 |
+|---|---:|---:|---:|---:|---:|
+| Kimi K3.1 Pro Cloud | 55/56 | 141/144 | 12/12 | 2.96s | 31.03s |
+| Nemotron 3.5 Super Cloud | 53/56 | 127/144 | 10/12 | 1.71s | 13.71s |
+| Nemotron 3.5 Bolt | 55/56 | 126/144 | 11/12 | 5.17s | 52.59s |
+| Qwen 4 | 51/56 | 124/144 | 10/12 | 6.37s | 44.65s |
+| Qwen 3.8 | 56/56 | 122/144 | 12/12 | 6.35s | 38.34s |
+| Nemotron 3.5 Lightning | 56/56 | 116/144 | 12/12 | 12.86s | 244.55s |
 
-Super 3.5 Cloud replaces the retired Super 3 Cloud in Audrey. It can fill
-an unavailable cloud draft slot in Deep, Cloud or Research. Private chat
-and local Agents keep their existing models. None of these new selections
-has an answer-quality ranking yet. Always match Lightning's full digest
-before applying any previous results.
+**Bolt** handled both capacity calculations correctly but took 287s and
+348s. Its mean was 20.5s against 10.2s for Qwen 4. Bolt also treated a
+staging result as representative of production without evidence.
+**Lightning** confused wait times with drain times and omitted key steps
+in both science rewrites. Qwen 3.8 matched its Python results with much
+shorter waits. These direct tests leave Agent performance unmeasured.
 
-### Nemotron 3.5 Decision and MedGemma 2 · December 23
+Super has distinct local and cloud versions. The owner removed the 90 GB
+local Super (`8a58f3e60082`). Only Super Cloud (`fa8199a1ecf9`) ran here.
+Tower tested Bolt (`d6d3deeca271`, 24 GB) and Lightning (`e6905fffe2e2`,
+25 GB) locally. Always match Lightning's full digest. Earlier results with
+thinking disabled used different weights (`e7a64ff15fb1`).
 
-Tower also reported [Nemotron 3.5 Decision](https://ollama.com/library/nemotron-3.5-decision)
-at 8.9 GB (`a01f9cae4622`). It scores supplied alternatives through
-`/v1/systemone`. Compare routing decisions with Qwen 3.5 4B separately.
+Tower ran 28 prompts twice per model with Ollama defaults. The
+[comparison](results/2026-12-23-204434-nemotron35-onbox-compare.md)
+reports timing for 54 single requests per model after warm-up. All models
+also recovered from a simulated stock lookup error twice. Three AI reviewers
+split 12 anonymized prompts by topic and scored both draws, one reviewer
+per answer. Small differences in this [blind review](results/2026-12-23-204434-nemotron35-review.json)
+are weak evidence for changing defaults. Vision and multi-model workflows
+were outside the test.
+
+Of 336 [saved attempts](results/2026-12-23-204434-nemotron35-onbox-answers.md),
+326 passed originally. Five cache implementations could evict a live key
+while retaining an expired one. Three email answers exceeded the automated
+word budget, which includes extra commentary. Two valid answers missed a
+phrase check. Qwen 4 rejected a fictitious sequel and Super Cloud identified
+missing information about back-pressure. Counting both gives 328/336.
+
+### Nemotron 3.5 Decision vs Qwen 3.5 4B for routing · December 24
+
+[Nemotron 3.5 Decision](https://ollama.com/library/nemotron-3.5-decision)
+(`a01f9cae4622`, 8.9 GB on disk) chooses among supplied options through
+`/v1/systemone`. The [Tower probe](results/2026-12-24-070850-nemotron-3.5-decision-router-results.json)
+ran 36 text prompts three times per model. Both returned valid decisions
+on every warm call. The raw totals were 105/108 for Decision and 99/108
+for Qwen.
+
+The probe reported a stale file handle for `/app/config.yaml`. The figures
+below use an **offline replay** of the saved labels against the December 24
+checkout. The fixture digest, classifier prompt, schema, thinking setting,
+timeout and confidence threshold matched. Audrey's rules handled 13 prompts,
+leaving 23 distinct prompts for a model. This replay assumes text only and
+no registered tool names. Tower's active rules were unavailable to the probe.
+
+| Model | Correct on those 23 × 3 | Warm median / p95 | Cold request | GPU memory |
+|---|---:|---:|---:|---:|
+| Nemotron 3.5 Decision | 69/69 | 81 / 91 ms | 12.37s | 12.49 GB |
+| Qwen 3.5 4B | 66/69 | 179 / 188 ms | 7.28s | 4.21 GB |
+
+The sole difference was a train word problem that Qwen classified as general
+on all three passes. Qwen got all 69 decisions right in November. The rules
+sent two coding prompts to reasoning regardless of model, leaving 102/108
+correct for Decision and 99/108 for Qwen when combined with the rules.
+On the first warm pass, median latency was 82 ms for Decision and 182 ms for
+Qwen. Keep Qwen as the default while GPU memory is shared. Neither concurrent
+answer generation nor downstream answer quality was measured.
+
+### MedGemma 2 · December 23
+
 [MedGemma 2 26B](https://ollama.com/library/medgemma2:26b) at 18 GB
 (`7c9577954411`) is a separate text and image specialist. Earlier
-`medgemma:27b` scores do not apply. Neither has Tower benchmark results yet.
+`medgemma:27b` scores do not apply. Tower benchmarks are pending.
 
 ### Mistral 5 Nano compared with local models, December 21
 
@@ -1449,6 +1501,13 @@ gave full credit on conflicting evidence and flagged jargon in a rewrite.
 One tokenizer accepted extra whitespace. Separate inspection of both word
 counters found they missed Unicode quotation marks. Vision was untested.
 
+The three Nemotron 3.5 cards also use two attempts on each shared prompt.
+Bolt scored **8.8, 8.3, 8.3**, Lightning **8.8, 5.0, 9.2** and Super Cloud
+**8.3, 8.3, 8.8** in picker order. All six word counters missed Unicode
+quotation marks. Both Bolt tokenizers and one Super tokenizer accepted tabs.
+The broader comparison also tested cache expiry, async error handling and
+queueing. Those cases contribute to the field report only.
+
 Muse Glimmer 1.5 uses the December 20 comparison and carries an asterisk.
 The two code answers passed five checks each. The writing and reasoning
 scores include the original email with invented details and the incomplete
@@ -1560,14 +1619,15 @@ covers its intended use according to Ollama.
 | `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Loading took over a minute on several requests. |
 | `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Loading took over a minute on the first request. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
-| `nemotron-3.5-bolt:latest` | Local text and images | Direct local option for coding and visual questions. Benchmark pending. |
-| `nemotron-3.5-lightning:latest` | Local text | Earlier weights were fast on short passages with thinking off. Check missing facts. |
-| `nemotron-3.5-super:cloud` | Cloud text and images | Available directly and as a backup cloud drafter. Benchmark pending. |
+| `nemotron-3.5-bolt:latest` | Short local answers | Strong local synthesis scores. Both capacity calculations took over four minutes. |
+| `nemotron-3.5-decision:latest` | Request classification | Chooses among supplied labels. Fast when warm, with 12.49 GB of GPU memory in the probe. |
+| `nemotron-3.5-lightning:latest` | Short Python functions | Passed 12 Python checks. Slow on harder problems and dropped facts in rewrites. |
+| `nemotron-3.5-super:cloud` | Fast cloud drafts | Fastest median. Check causal claims and code that combines expiry and eviction. |
 | `nomic-embed-text:latest` | Conversation search | Text embeddings for conversation retrieval. Ranked the relevant exchange highly in a small test. |
 | `ornith-1.5:35b` | Analysis of supplied evidence | Strong on supplied evidence with thinking enabled. General answers weakened with it off. |
 | `qwen3-embedding:0.6b` | Lightweight similarity search | Compact text embedding model for similarity search. |
 | `qwen3-embedding:4b` | Document search | Ranked document passages ahead of Nomic in matched retrieval tests. |
-| `qwen3.5:4b` | Lightweight request routing | Lightweight request classifier with 69 of 69 correct decisions in the matched routing test. |
+| `qwen3.5:4b` | Lightweight request routing | Correct on 22 of 23 distinct prompts in December and all 23 in November. |
 | `qwen3.8:16k` | Structured writing | Produced repeatable structured narratives in a quiet-host test with fixed settings. |
 | `qwen3.8:27b-mtp-q4_K_M` | Faster code generation | Passed all 25 executable code checks with thinking enabled in the quantization test. |
 | `qwen3.8:27b-mtp-q8_0` | Code generation | Passed 24 of 25 executable code checks with thinking enabled. The tested Q4 tag was faster. |
@@ -1635,6 +1695,7 @@ the report can be read without opening them.
   [Nimble v3 three-round comparison](results/2026-10-15-082632-nimble-v3-router-results.json),
   [Nimble v3 five-round comparison](results/2026-10-15-082843-nimble-v3-router-results.json),
   [November AutoTrust JEV comparison](results/2026-11-27-085742-autotrust-jev-router-results.json),
+  [December Nemotron 3.5 Decision comparison](results/2026-12-24-070850-nemotron-3.5-decision-router-results.json),
   [broader Clef decisions](results/2026-10-03-clef-systemone-decision-results.json),
   and [historical workflow-selection study](results/2026-10-06-skill-selection-v3-prospective-full.json).
 - **Hosted writing/documents:** [July writer comparison](results/2026-07-14-writer-ab-report.md),

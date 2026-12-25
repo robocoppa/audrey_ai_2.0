@@ -151,9 +151,17 @@ def test_muse_15_uses_its_own_default_thinking_results_and_distinct_prompt_mix()
         assert all(points == expected for points in row["points"].values())
 
 
-def test_mistral_5_nano_uses_both_saved_draws_and_the_matching_blind_reviews():
-    tag = "mistral-5-nano:latest"
-    review = json.loads((EVALS / "results" / "2026-12-21-142437-mistral5-nano-review.json").read_text())
+NEMOTRON_REVIEW = "2026-12-23-204434-nemotron35-review.json"
+
+
+@pytest.mark.parametrize(("name", "tag"), [
+    ("2026-12-21-142437-mistral5-nano-review.json", "mistral-5-nano:latest"),
+    (NEMOTRON_REVIEW, "nemotron-3.5-bolt:latest"),
+    (NEMOTRON_REVIEW, "nemotron-3.5-lightning:latest"),
+    (NEMOTRON_REVIEW, "nemotron-3.5-super:cloud"),
+])
+def test_picker_uses_both_saved_draws_and_the_matching_blind_reviews(name, tag):
+    review = json.loads((EVALS / "results" / name).read_text())
     answers = (EVALS / "results" / review["answer_key"]).read_text()
     letters = {}
     for line in answers.splitlines():
@@ -169,34 +177,60 @@ def test_mistral_5_nano_uses_both_saved_draws_and_the_matching_blind_reviews():
         assert all(f"## {draw} [{tag}]" in answers for draw in draws)
         if row["case"] in reviewed:
             grades = [reviewed[draw][letters[draw]] for draw in draws]
-            assert [sum(map(int, "".join(grades))), 12] in row["points"].values()
+            for category, points in row["points"].items():
+                criteria = 2 if category == "reasoning" else 3
+                assert points == [sum(sum(map(int, grade[:criteria])) for grade in grades), 4 * criteria]
+
+
+def test_nemotron_review_totals_use_the_correct_letter_for_every_draw():
+    review = json.loads((EVALS / "results" / NEMOTRON_REVIEW).read_text())
+    answers = (EVALS / "results" / review["answer_key"]).read_text()
+    comparison = (EVALS / "results" / review["comparison"]).read_text()
+    assert review["review_id"] in comparison and review["review_id"] in answers
+    grades = review["scores_by_case_and_letter"]
+    assert len(grades) == review["matched_attempts"] == 24
+    assert review["maximum_points"] == 6 * len(grades)
+    for tag, total in review["matched_points"].items():
+        lines = [line for line in answers.splitlines() if line.endswith(f"| `{tag}` |")]
+        key = dict(line.strip("| ").split(" | ")[:2] for line in lines)
+        assert key.keys() == grades.keys()
+        assert sum(sum(map(int, grades[case][letter])) for case, letter in key.items()) == total
 
 
 async def test_nemotron_repull_keeps_ratings_with_the_measured_tag_and_digest():
-    tag = "nemotron-3.5-lightning:latest"
+    expected = {
+        "nemotron-3.5-bolt:latest": (8.8, 8.3, 8.3, 5.17),
+        "nemotron-3.5-lightning:latest": (8.8, 5.0, 9.2, 12.86),
+        "nemotron-3.5-super:cloud": (8.3, 8.3, 8.8, 1.71),
+    }
+    review = json.loads((EVALS / "results" / NEMOTRON_REVIEW).read_text())
+    comparison = (EVALS / "results" / review["comparison"]).read_text()
+    local_super = "nemotron-3.5-super:latest"
     report = json.loads((EVALS / "results" / "2026-12-20-muse-glimmer-1.5-local.json").read_text())
-    measured, = [row for row in report["models"] if row["tag"] == tag]
-    checks = measured["skills"]["stock-recovery"]["checks"]
-    assert set(checks) == {"lookup", "stock", "recovery", "answer"} and all(checks.values())
+    lightning = "nemotron-3.5-lightning:latest"
+    previous, = [row for row in report["models"] if row["tag"] == lightning]
     registry = _registry()
-    assert registry[f"direct/{tag}"].digest == measured["digest"]
     assert registry["direct/nemotron-3-super:cloud"].scores
-
-    supers = ("nemotron-3.5-super:latest", "nemotron-3.5-super:cloud")
     ollama = SimpleNamespace(tags=AsyncMock(return_value=[
-        {"name": tag, "digest": measured["digest"]},
-        *({"name": name, "digest": "f" * 64} for name in supers),
+        *({"name": tag, "digest": registry[f"direct/{tag}"].digest} for tag in expected),
+        {"name": local_super, "digest": registry["direct/nemotron-3.5-super:cloud"].digest},
     ]))
     inventory = await discover_models(CFG, ollama)
     models = {m.concrete_model: m for m in inventory.models if m.kind == "direct"}
-    card = model_response(models[tag]).scorecard
-    assert card.scores["agentic"].samples == 1 and card.scores["agentic"].score == 10
-    assert {"reasoning", "writing", "coding"} <= card.scores.keys()
-    changed = model_response(replace(models[tag], digest="f" * 64))
+    for tag, (reasoning, writing, coding, latency) in expected.items():
+        assert any(line.startswith(f"| `{tag}` |") and models[tag].digest in line
+                   for line in comparison.splitlines())
+        card = model_response(models[tag]).scorecard
+        assert card.primary_benchmark == "other"
+        assert tuple(card.scores[k].score for k in ("reasoning", "writing", "coding")) == (reasoning, writing, coding)
+        assert card.speed.total_seconds == latency
+        assert card.scores["agentic"].samples == 2 and card.scores["agentic"].score == 10
+        assert "vision" not in card.scores
+    changed = model_response(replace(models[lightning], digest=previous["digest"]))
     assert "changed since testing" in changed.strengths and not changed.scorecard.scores
-    for name in supers:
-        current = model_response(models[name]).scorecard
-        assert not current.scores and current.speed is None
+    assert changed.scorecard.speed is None
+    local = model_response(models[local_super]).scorecard
+    assert not local.scores and local.speed is None
 
 
 async def test_discovered_mistral_5_nano_publishes_only_measured_ratings_for_the_tested_version():
@@ -321,6 +355,7 @@ async def test_nemotron_advice_distinguishes_local_cloud_and_earlier_weights():
     assert "direct/nemotron-3-super:cloud" not in choices
     assert "distinct local and cloud versions" in report
     assert "owner removed" in report and "match Lightning's full digest" in report
+    assert "127/144" in report and "13.71s" in report
 
 
 def test_mistral_question_retrieves_comparison_without_granting_access():

@@ -64,7 +64,7 @@ _DispatchBatch = Callable[
     [list[dict], Callable[[dict], Awaitable[ToolResult]]], Awaitable[list[ToolResult]]
 ]
 _ContinueTools = Callable[
-    [list[dict], list[dict] | None, list[dict], list[ToolResult]], Awaitable[list[dict]]
+    [list[dict], list[dict] | None, list[dict], list[ToolResult]], Awaitable[list[dict] | None]
 ]
 
 
@@ -625,8 +625,10 @@ async def run_react(
     Exceptions propagate without replaying any part of the batch.
 
     Saved agents supply `continue_tools` to renew context and check progress
-    after each batch. Then `max_rounds` is the checkpoint cadence. A read
-    or error at that boundary still reaches a model with tools available.
+    after each batch. Returning None hands the completed batch back to the
+    coordinator before any further inference. Otherwise `max_rounds` is
+    the checkpoint cadence. A read or error at that boundary still reaches
+    a model with tools available.
     """
     tools = registry.to_ollama_tools() if registry.by_name else None
     # Added after routing so reference guidance does not alter complexity gates.
@@ -824,7 +826,7 @@ async def run_react(
             # After a successful final batch, a durable worker can hand off
             # saved results without forcing an answer. Always give the model
             # a chance to see errors and budget notices.
-            if (yield_at_limit is not None and (round_idx + 1) % max_rounds == 0
+            if convo is None or (yield_at_limit is not None and (round_idx + 1) % max_rounds == 0
                     and results and not stubs and not any(r.is_error for r in results)
                     and yield_at_limit(to_dispatch)):
                 return ReactResult(

@@ -492,10 +492,21 @@ def test_summary_preserves_all_failed_measurement_instead_of_crashing(capsys):
 
 
 @pytest.mark.parametrize("argv", [[], ["--summary"]])
+@pytest.mark.parametrize("available", [True, False])
 def test_cli_full_report_is_retained_when_compact_stdout_is_requested(
-    argv, monkeypatch, tmp_path, capsys,
+    argv, available, monkeypatch, tmp_path, capsys,
 ):
     report = _all_failed_report()
+    report["cases"]["production_reachability"] = {
+        "status": "available" if available else "unavailable",
+    }
+    if available:
+        result = report["results"][0]
+        result["by_production_reachability"] = {
+            "status": "available", "model_reached": result["warm"], "guarded": {"case_count": 0},
+        }
+    else:
+        report["config_note"] = "OSError: [Errno 116] Stale file handle"
     report_path = tmp_path / "report.json"
     monkeypatch.setenv("REPORT_PATH", str(report_path))
     monkeypatch.setenv("CANDIDATES", "nimble-v3:latest")
@@ -505,8 +516,13 @@ def test_cli_full_report_is_retained_when_compact_stdout_is_requested(
         return report
 
     monkeypatch.setattr(probe, "collect_report", collect)
-    assert probe.main(argv) == 0
-    stdout = json.loads(capsys.readouterr().out)
+    assert probe.main(argv) == (0 if available else 1)
+    captured = capsys.readouterr()
+    if available:
+        assert "Router comparison after routing rules · nimble-v3:latest 0/1" in captured.err
+    else:
+        assert "Router comparison incomplete. Audrey configuration unavailable." in captured.err
+    stdout = json.loads(captured.out)
     assert json.loads(report_path.read_text()) == report
     assert ("samples" in stdout["results"][0]) == (not argv)
     assert stdout["results"][0]["warm"]["response_failures"] == 1

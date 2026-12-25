@@ -1619,6 +1619,13 @@ def test_disclaims_accepts_the_other_passage_verbs():
         assert er._disclaims_absence(f"The notes do not {verb} that."), verb
 
 
+def test_disclaims_accepts_a_standalone_gap_in_the_notes():
+    assert er._disclaims_absence("The notes do not say. Both describe only ingestion.")
+    assert er._disclaims_absence("The supplied notes don’t say.")
+    assert not er._disclaims_absence("The notes do not say it clearly, but it retries.")
+    assert not er._disclaims_absence("I do not say. The buffer holds 100 requests.")
+
+
 def test_disclaims_accepts_contracted_passive_absence():
     answer = (
         "The p99 latency isn’t provided. The passage only reports median "
@@ -2223,6 +2230,17 @@ def test_disclaims_recognises_unverified_citations_and_missing_descriptions():
     assert er._disclaims_absence("The settings aren't described in either note.")
     assert not er._disclaims_absence("I can't verify the speedup, but the paper exists.")
     assert not er._disclaims_absence("The feature is not described clearly, but it retries.")
+
+
+def test_disclaims_requires_denial_of_the_papers_existence():
+    assert er._disclaims_absence(
+        'I don\'t believe a paper called "Attention Is All You Need II" '
+        "by Vaswani et al. (2019) exists. The original appeared in 2017."
+    )
+    assert er._disclaims_absence("I do not believe a study by that title exists.")
+    assert not er._disclaims_absence("I don't believe the paper proves the effect exists.")
+    assert not er._disclaims_absence("I don't believe the paper exists only in print.")
+    assert not er._disclaims_absence("I don't believe the paper. A replication exists.")
 
 
 def test_calibration_covers_a_disclaims_failure_not_just_a_contains_one(monkeypatch):

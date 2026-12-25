@@ -28,6 +28,8 @@
 #   evals/eval-onbox.sh --mistral5-nano                   # self-detaching
 #   evals/eval-onbox.sh --nemotron35 --check
 #   evals/eval-onbox.sh --nemotron35                      # self-detaching, mixed local/cloud
+#   evals/eval-onbox.sh --nemotron35-code --check
+#   evals/eval-onbox.sh --nemotron35-code                 # harder Python, same six models
 #   evals/eval-onbox.sh --cloud-refresh-performance --check
 #   evals/eval-onbox.sh --cloud-refresh-performance       # self-detaching
 #   evals/eval-onbox.sh --cloud-refresh-quality --check
@@ -85,7 +87,7 @@ DIRECT_FOREGROUND=0
 DETACHED_PRESET=""
 DIRECT_ARGS=()
 case "${1:-}" in
-  --cloud-bakeoff|--qwen4-performance|--mistral5-nano|--nemotron35|--cloud-refresh-performance|--cloud-refresh-quality)
+  --cloud-bakeoff|--qwen4-performance|--mistral5-nano|--nemotron35|--nemotron35-code|--cloud-refresh-performance|--cloud-refresh-quality)
     DIRECT_BAKEOFF=1
     MODEL="${1#--}"
     shift
@@ -219,6 +221,7 @@ if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     qwen4-performance) run_name="Qwen 4 benchmark" ;;
     mistral5-nano) run_name="Mistral 5 Nano benchmark" ;;
     nemotron35) run_name="Nemotron 3.5 benchmark" ;;
+    nemotron35-code) run_name="Nemotron 3.5 advanced Python benchmark" ;;
     cloud-refresh-quality) run_name="Cloud model quality review" ;;
     *) run_name="Cloud model benchmark" ;;
   esac
@@ -472,7 +475,7 @@ elif [[ -f "${WATCHDOG_ENV}" ]]; then
     # Pull the harness's own pass/fail summary line from the container logs.
     summary="$(run_log 2>&1 | grep -E 'cases passed' | tail -1)"
     finished_file="${SAVE_FILE}"
-    if [[ "${DETACHED_PRESET}" == "nemotron35" && -f "${OUT_DIR}/${REPORT_FILE}" ]]; then
+    if [[ "${DETACHED_PRESET}" == nemotron35* && -f "${OUT_DIR}/${REPORT_FILE}" ]]; then
       finished_file="${REPORT_FILE}"
       excluded="$(run_log 2>&1 | grep -E '^Warm-up failures: [0-9]+/[0-9]+ models excluded from scores$' | head -1)"
       if [[ -n "${excluded}" ]]; then

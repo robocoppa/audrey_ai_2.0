@@ -27,7 +27,7 @@ def suite(monkeypatch, tmp_path):
         return harness.main()
 
     def collect(*args, chat=None, rows=None, metadata=None, preset="mistral5-nano", ps=None):
-        models = NEMOTRON if preset == "nemotron35" else MODELS
+        models = NEMOTRON if preset.startswith("nemotron35") else MODELS
 
         def service(request):
             assert "authorization" not in request.headers
@@ -37,7 +37,7 @@ def suite(monkeypatch, tmp_path):
                     {"name": model, "digest": str(i) * 64} for i, model in enumerate(models)
                 ]})
             if request.url.path == "/api/ps":
-                assert preset == "nemotron35" and ps is not None
+                assert preset.startswith("nemotron35") and ps is not None
                 return ps()
             body = json.loads(request.content)
             if request.url.path == "/api/show":
@@ -193,19 +193,114 @@ def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome
     assert "Simulated inventory lookup" in report and "Single-request performance" not in report
 
 
-def test_nemotron_preflight_checks_local_weights_and_requires_only_super_cloud(suite, capsys):
+@pytest.mark.parametrize(("preset", "cases", "calls"), [
+    ("nemotron35", 336, 378),
+    ("nemotron35-code", 96, 102),
+])
+def test_nemotron_preflight_checks_local_weights_and_requires_only_super_cloud(suite, capsys, preset, cases, calls):
     collect, _, capture = suite
-    assert collect("--check", preset="nemotron35") == 0
+    assert collect("--check", preset=preset) == 0
     output = capsys.readouterr().out
     assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(NEMOTRON)
-    assert "336 planned cases · up to 378 calls including 6 warm-ups" in output
+    assert f"{cases} planned cases · up to {calls} calls including 6 warm-ups" in output
     rows = [{"name": tag, "digest": "a" * 64}
             for tag in (*NEMOTRON[:-1], "nemotron-3-super:cloud", "nemotron-3.5-super:latest")]
-    assert collect("--check", preset="nemotron35", rows=rows) == 2
+    assert collect("--check", preset=preset, rows=rows) == 2
     assert "missing Ollama tags: nemotron-3.5-super:cloud" in capsys.readouterr().err
-    assert collect("--check", preset="nemotron35", metadata={"remote_host": "elsewhere"}) == 2
+    assert collect("--check", preset=preset, metadata={"remote_host": "elsewhere"}) == 2
     assert "cannot verify local execution" in capsys.readouterr().err
     assert not capture.exists()
+
+
+def test_coding_prompts_are_matched_and_keep_checks_off_the_wire(suite):
+    collect, score, capture = suite
+    seen = {tag: [] for tag in NEMOTRON}
+
+    def chat(body):
+        [message] = body["messages"]
+        assert message["role"] == "user" and "tools" not in body
+        seen[body["model"]].append(message["content"])
+        return _reply("incomplete", reason="length")
+
+    assert collect(preset="nemotron35-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
+    manifest = json.loads(capture.read_text().splitlines()[0])
+    cases = manifest["cases"]
+    assert len(cases) == 16 and len(manifest["quality_rubrics"]) == 8
+    assert sum(len(case["files"]) > 1 for case in cases) == 6
+    prompts = [case["prompt"] for case in cases]
+    assert prompts[:8] == prompts[8:] and len(set(prompts)) == 8
+    assert all(calls[1:] == prompts for calls in seen.values())
+    assert all(len(case["checks"]) == 4 and
+               all(src not in case["prompt"] for src in case["checks"].values()) for case in cases)
+    report, answers, results = score(1)
+    assert len(results) == 96 and all(not row["ok"] for row in results)
+    assert "0/16 | 0/8 | 0/64 | 16 |" in report
+    assert "Blind review answer key" in answers
+    review = report.split("# Blind answer review")[1]
+    assert review.count("### Response F") == 16 and all(tag not in review for tag in NEMOTRON)
+
+
+def test_coding_runs_both_modules_offline_and_distinguishes_missing_sources(suite, monkeypatch):
+    import eval_coding
+
+    collect, score, _ = suite
+    layers = """```python
+# layers.py
+def overlay(base, changes):
+    return {**base, **changes}
+```"""
+    profiles = """```python
+# profiles.py
+from layers import overlay
+def resolve(profiles, name):
+    settings = []
+    while name is not None:
+        settings.append(profiles[name]["settings"])
+        name = profiles[name].get("extends")
+    result = {}
+    for layer in reversed(settings):
+        result = overlay(result, layer)
+    return result
+```"""
+    replies = iter([_reply("ready"), _reply(layers + "\n" + profiles), _reply(layers)])
+    with monkeypatch.context() as block:
+        block.setattr(eval_coding, "run_checks", lambda *_: pytest.fail("code ran in collector"))
+        assert collect("--only", "profile-merge", "--models", NEMOTRON[0], preset="nemotron35-code",
+                       ps=lambda: httpx.Response(503), chat=lambda _: next(replies)) == 0
+    report, answers, (partial, missing) = score(1)
+    assert partial["checks"]["test_deep-chain"] is True
+    assert partial["checks"]["test_inheritance"] is False
+    assert missing["checks"]["code_block"] is False
+    assert missing["checks"]["test_deep-chain"] is None
+    assert "expected 2 source blocks" in answers and "1/8 | 1 |" in report
+
+
+def test_coding_scores_partial_progress_and_consistency_from_held_out_checks(suite):
+    collect, score, _ = suite
+    valid = """```python
+# test_shipments.py
+import unittest
+from shipments import plan
+class Tests(unittest.TestCase):
+    def test_batches(self):
+        rows = [('Z', 4), ('A', 1), ('A', 1), ('Z', 4)]
+        expected = rows.copy()
+        self.assertEqual(plan(rows, 5, 4), [('Z','A'), ('A','Z')])
+        self.assertEqual(rows, expected)
+        self.assertEqual(plan(rows, 20, 2), [('Z','A'), ('A','Z')])
+        for w in (True, 6):
+            with self.assertRaises(ValueError):
+                plan([('A', w)], 5, 1)
+```"""
+    replies = iter([_reply("ready"), _reply(valid), _reply(valid.replace("(True, 6)", "(6,)")),
+                    _reply("ready"), _reply(valid), _reply(valid)])
+    assert collect("--only", "regression-tests", "--models", ",".join(NEMOTRON[-2:]),
+                   preset="nemotron35-code", chat=lambda _: next(replies)) == 0
+    report, answers, results = score(1)
+    assert [r["ok"] for r in results] == [True, False, True, True]
+    assert "1/2 | 0/1 | 7/8 | 0 |" in report and "2/2 | 1/1 | 8/8 | 0 |" in report
+    assert results[1]["checks"]["test_contracts"] is False
+    assert "missed defect: bool" in answers and "contracts failed" in report
 
 
 @pytest.mark.parametrize("all_failed", [True, False])

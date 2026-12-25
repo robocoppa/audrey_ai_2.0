@@ -390,7 +390,12 @@ Each milestone ends with an observable result.
     access changes still stop dispatch. Verified with simulated replies.
   - [x] Review the December 23 Tower report. The last recorded suite at
     revision 11 had seven errors across four locations. Attempt 5 stopped
-    at a tool availability check. The report omitted the requested tool.
+    at a tool availability check. Attempt 6 stopped with the same message
+    and still showed the earlier run. Neither report named the tool.
+  - [x] Give the coordinator control of verified Python repairs. Use the
+    saved failure before another open-ended model turn. Queue the edit
+    and test together, recover the unfinished action on restart and use
+    the new results to choose the next step. Check recovery offline.
   - [ ] Confirm the coding agent repairs the Project on Tower. Check that
     both Python runs pass on the published revision.
   - [ ] Measure the 20% background GPU time target under sustained chat

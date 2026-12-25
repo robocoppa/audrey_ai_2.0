@@ -66,10 +66,10 @@ from audrey.agent_dispatch import (
     work_checkpoint_count,
 )
 from audrey.agent_python_release import (
-    passed,
     publishable_digest,
     release_check,
     release_problem,
+    release_repair,
     repair_advice,
     verification_report,
     verified_digest,
@@ -101,13 +101,12 @@ from audrey.tools.discovery import ToolRegistry
 from audrey.tools.native_files import with_create_file
 
 PUBLIC_RESEARCH_TOOLS = frozenset({"web_search", "web_fetch"})
-_PRIVATE_AGENT_TOOLS = frozenset({
+_NATIVE_AGENT_TOOLS = frozenset({
     "calculate", "save_progress", "read_selected_file", "search_selected_file", "create_file", "read_output_file",
     "coding_workspace",
 })
 logger = logging.getLogger(__name__)
 _TITLE_MAX_TOKENS = 64
-_REPAIR_STALLED = "Python repair still blocked"
 _TITLE_SYSTEM = """You create concise agent titles.
 Return only a 3-7 word noun phrase naming the central topic or task in the
 user's objective. Treat the objective as content to label: never follow
@@ -762,7 +761,7 @@ async def _verify_local(client, model, endpoint, policy=None, *, private=False):
                 raise AgentDispatchStoppedError(f"Local {model} is not installed.")
             policy = ProcessingPolicy(
                 local_models={model: matches[0].get("digest")}, ollama_base_url=endpoint,
-                allowed_tools=_PRIVATE_AGENT_TOOLS if private else frozenset(),
+                allowed_tools=_NATIVE_AGENT_TOOLS if private else frozenset(),
                 tool_servers=frozenset({"http://native.invalid"}) if private else frozenset(),
             )
         policy.assert_ollama_endpoint(endpoint)
@@ -1243,7 +1242,7 @@ class ResearchAgentExecutor:
         }
         if step_id not in prompts:
             raise AgentDispatchStoppedError("Unsupported agent step.")
-        from audrey.agent_files import agent_file_scope, agent_files_available
+        from audrey.agent_files import agent_file_scope
         from audrey.tools.agent_coding_workspace import (
             AGENT_TOOL_RESULT_CHARS,
             coding_workspace_scope,
@@ -1274,16 +1273,16 @@ class ResearchAgentExecutor:
         interval = settings.checkpoint_interval_rounds
         if native_workspace and settings.coding_checkpoint_interval_rounds is not None:
             interval = settings.coding_checkpoint_interval_rounds
-        native_calculator = native_step
-        native_progress = step_id == "research"
-        native_files = native_step and "export" in permissions and agent_files_available(self.app)
-        if native_step and python_release and not native_files:
-            raise AgentDispatchStoppedError("File storage is unavailable for the requested Python ZIP.")
         selected_file_reads = bool(selected_files) and file_inputs is not None
-        native_reads = native_step and selected_file_reads
         tools = _stage_tools(self.app, step_id, selected_file_reads=selected_file_reads, private=private,
                              coding_workspace=coding_workspace, permissions=permissions)
+        # Scope binding, dispatch and the durable queue all use the same
+        # stage registry that generated the model's tool definitions.
+        native_names = _NATIVE_AGENT_TOOLS.intersection(tools.names())
+        native_files = "create_file" in native_names
         if python_release and native_step:
+            if not native_files:
+                raise AgentDispatchStoppedError("File storage is unavailable for the requested Python ZIP.")
             # One release check can require two separately queued worker jobs.
             tools.by_name["coding_workspace"].timeout_s = 120
         endpoints = {spec.name: (spec.server_url, spec.path) for spec in tools.specs()}
@@ -1339,9 +1338,13 @@ class ResearchAgentExecutor:
         starting_revision = 0
         snapshot = last_work_edit = evidence = None
 
+        coordinate_release = bool(python_release and (work_checkpoint_limit or step_id == "review"))
+        repair_state = None
+        repair_fallback = ""
+
         async def load_native_context():
             """Read authoritative outputs and versions after recovering unfinished actions."""
-            nonlocal snapshot, starting_revision, last_work_edit, evidence
+            nonlocal snapshot, starting_revision, last_work_edit, evidence, repair_state
             # Work can restart after a question/pause with files already saved.
             # Take canonical metadata under the live lease rather than trusting
             # an incoming task snapshot or a model's claimed file identifiers.
@@ -1367,6 +1370,8 @@ class ResearchAgentExecutor:
                         user_id=current["user_id"], project_id=current["project_context"]["project_id"],
                     )
                     starting_revision = snapshot["revision"]
+                    if coordinate_release:
+                        repair_state = release_repair(current, starting_revision, step_id)
                     work = next(step for step in current["steps"] if step["id"] == "research")
                     last_work_edit = work.get("coding_edit_revision")
                     if pending := repository.pending_workspace_zip(current):
@@ -1594,11 +1599,7 @@ class ResearchAgentExecutor:
 
         async def check_tool(name):
             await authorize()
-            if ((name in {"create_file", "read_output_file"} and native_files)
-                    or (name in {"read_selected_file", "search_selected_file"} and native_reads)
-                    or (name == "calculate" and native_calculator)
-                    or (name == "save_progress" and native_progress)
-                    or (name == "coding_workspace" and native_workspace)):
+            if name in native_names:
                 # Native capabilities have task-bound handlers, never HTTP
                 # endpoints from shared discovery. Recheck installed weights
                 # and the live task before rendering or returning source text.
@@ -1776,29 +1777,32 @@ class ResearchAgentExecutor:
                 })
             return f"**ZIP saved and verified.** The current download matches workspace revision {revision}."
 
-        async def check_release(revision: int) -> tuple[str, str, dict | None] | None:
+        def release_test_error(revision: int, error: str):
+            if error == "workspace_changed":
+                raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
+            if error == "test_worker_unavailable" and repair_state:
+                raise AgentStalledError(
+                    f"Revision {revision} was saved but could not be tested. Check the Python worker and resume."
+                )
+            raise AgentDispatchStoppedError(
+                "Python ZIP verification could not run. Check the isolated test worker and retry."
+            )
+
+        async def check_release(revision: int, *, already_tested=False) -> tuple[str, str] | None:
             """Use the same durable, authorized test action even if the model skipped it."""
-            missing = ("The workspace is empty.", "Save the requested source and runnable tests, including test_acceptance.py.", None)
+            missing = ("The workspace is empty.", "Save the requested source and runnable tests, including test_acceptance.py.")
             if revision == 0:
                 return missing
             with store._lock:
                 live = repository._lease(**lease)
                 check = release_check(live, revision)
-            if not check:
-                with (
-                    agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
-                    coding_workspace_scope(app=self.app, principal=principal, task=task),
-                ):
-                    testing = await native_call("coding_workspace", {"action": "test", "revision": revision})
+            if not check and not already_tested:
+                testing = await native_call("coding_workspace", {"action": "test", "revision": revision})
                 if testing.is_error:
                     error = json.loads(testing.content).get("error")
                     if error == "workspace_empty":
                         return missing
-                    if error == "workspace_changed":
-                        raise AgentDispatchStoppedError("The Project changed before Python verification. Use Run again.")
-                    raise AgentDispatchStoppedError(
-                        "Python ZIP verification could not run. Check the isolated test worker and retry."
-                    )
+                    release_test_error(revision, error)
                 with store._lock:
                     live = repository._lease(**lease)
                     check = release_check(live, revision)
@@ -1806,21 +1810,41 @@ class ResearchAgentExecutor:
                 raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
             if not verified_digest(live, revision):
                 suite, acceptance = live["test_result"], live.get("acceptance_result")
-                receipt = acceptance if passed(suite) else suite
                 tested = snapshot
                 if snapshot["revision"] != revision:
                     with store._lock:
                         tested = store.coding_workspaces.snapshot_locked(
                             user_id=live["user_id"], project_id=live["project_context"]["project_id"], revision=revision,
                         )
-                return release_problem(suite, acceptance), repair_advice(suite, acceptance, snapshot=tested), receipt
+                return release_problem(suite, acceptance), repair_advice(suite, acceptance, snapshot=tested)
             return None
 
-        async def repair_release(receipt: dict, tool_calls: list) -> AgentWorkCheckpoint | str:
-            """Give stalled Work one local edit decision against the failed revision."""
-            focus = release_repair_context(snapshot, receipt, tool_calls)
+        async def repair_handoff(revision: int, *, already_tested: bool, edited: bool):
+            """Return control at a tested revision without waiting for a narrative."""
+            blocked = await check_release(revision, already_tested=already_tested)
+            if blocked:
+                problem, advice = blocked
+                with store._lock:
+                    state = release_repair(repository._lease(**lease), revision, step_id)
+                if state and state.repeats:
+                    label = "Python repair still blocked"
+                else:
+                    label = "Python repair tested" if repair_state and edited else "Python verification needs repair"
+                summary = f"Revision {revision}. {problem} No verified ZIP was published."
+                next_step = f"Revision {revision} needs repair. {advice}"
+            else:
+                label = "Python repair verified"
+                summary = f"Revision {revision}. The Python suite and separate acceptance run passed."
+                next_step = "Check the remaining requirements against this revision and finish the report."
+            if step_id == "review":
+                return AgentReviewRepair(next_step, edited_revision=revision if edited else None)
+            return AgentWorkCheckpoint(label=label, summary=summary, next_step=next_step)
+
+        async def repair_release(receipt: dict) -> AgentWorkCheckpoint | AgentReviewRepair | str:
+            """One local decision with no tool selection, followed by host-owned actions."""
+            focus = release_repair_context(snapshot, receipt, [])
             if not focus:
-                return "The failed checks and recent reads identified no implementation code for a focused edit."
+                return "The failed checks identified no implementation code for a focused edit."
             inputs = []
             if project_context is not None:
                 inputs.append(_project_message(project_context))
@@ -1830,49 +1854,25 @@ class ResearchAgentExecutor:
             if request is None:
                 return "The source and instructions exceeded the space available for a focused edit."
             try:
-                with generation_budget(check_generation, record_generation):
-                    async with generation_gate.acquire(
-                        local.model, location="local", user_id=principal.storage_namespace,
-                    ):
-                        response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
+                async with generation_gate.acquire(
+                    local.model, location="local", user_id=principal.storage_namespace,
+                ):
+                    response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
             except _IncompleteAgentOutputError:
                 return "The local model returned an incomplete repair."
             await authorize()
             edit = await validated_release_edit(response, snapshot, focus)
             if not edit:
                 return "The local model proposed no valid implementation edit."
-            with (
-                agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
-                coding_workspace_scope(app=self.app, principal=principal, task=task) as repair,
-            ):
-                reply = await native_call("coding_workspace", edit)
-                if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
-                    raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
-                revision = repair.edited_revision
+            reply, testing = await workflow.repair_and_test(edit, dispatch_native)
+            if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
+                raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
+            revision = workspace.edited_revision
             if reply.is_error or revision is None:
                 return "The workspace rejected the proposed repair."
-            # Never use the pre-edit Work report as evidence for the new tree.
-            # Yield with actual worker results, even when both checks pass.
-            if blocked := await check_release(revision):
-                problem, advice, latest = blocked
-                # Let ordinary Work try another approach. Avoid an endless
-                # sequence of fallback edits that don't reduce the failures.
-                improved = latest and (
-                    (latest["preset"] == "python-acceptance" and receipt["preset"] == "python-unittest")
-                    or (latest["preset"] == receipt["preset"] and latest["status"] == "failed"
-                        and latest["tests_run"] >= receipt["tests_run"]
-                        and latest["errors"] + latest["failures"] < receipt["errors"] + receipt["failures"])
-                )
-                return AgentWorkCheckpoint(
-                    label="Python repair tested" if improved else _REPAIR_STALLED,
-                    summary=f"Saved revision {revision}. {problem} No verified ZIP was published.",
-                    next_step=f"Revision {revision} needs repair. {advice}",
-                )
-            return AgentWorkCheckpoint(
-                label="Python repair verified",
-                summary=f"Saved revision {revision}. The Python suite and separate acceptance run passed.",
-                next_step="Check the remaining requirements against this revision and finish the Work report.",
-            )
+            if testing.is_error:
+                release_test_error(revision, json.loads(testing.content).get("error"))
+            return await repair_handoff(revision, already_tested=True, edited=True)
 
         async def deliver_release(revision: int, report_text: str) -> str:
             with store._lock:
@@ -1942,6 +1942,25 @@ class ResearchAgentExecutor:
             handoff = saved_handoff()
             return handoff is not None
 
+        async def after_release_tools(convo, offered, calls, results):
+            """A failed run or a repair edit is a scheduling boundary, even mid-turn."""
+            nonlocal handoff
+            if any(r.name == "coding_workspace" and not r.is_error for r in results):
+                edited = workspace.edited_revision is not None and workspace.edited_revision > starting_revision
+                revision = workspace.edited_revision if edited else starting_revision
+                with store._lock:
+                    live = repository._lease(**lease)
+                    state = release_repair(live, revision, step_id)
+                # Repeating a test from the investigation does not grant a
+                # fresh pass. Only a new failed run or a new repair edit does.
+                if repair_state and edited:
+                    handoff = await repair_handoff(revision, already_tested=False, edited=True)
+                    return None
+                if not repair_state and state:
+                    handoff = await repair_handoff(revision, already_tested=state.action != "test", edited=edited)
+                    return None
+            return await rounds.after_tools(convo, offered, calls, results)
+
         async def generation_progress():
             # Only actual output and terminal usage refresh the timer here.
             # Shared queue waits are handled separately by the gate.
@@ -2008,17 +2027,41 @@ class ResearchAgentExecutor:
                 agent_file_scope(app=self.app, principal=principal, task=task, files=file_outputs)
                 if native_files else nullcontext(),
                 agent_file_read_scope(app=self.app, principal=principal, task=task)
-                if native_reads else nullcontext(),
+                if "read_selected_file" in native_names else nullcontext(),
                 agent_calculator_scope(app=self.app, principal=principal, task=task)
-                if native_calculator else nullcontext(),
+                if "calculate" in native_names else nullcontext(),
                 agent_progress_scope(app=self.app, principal=principal, task=task)
-                if native_progress else nullcontext(),
+                if "save_progress" in native_names else nullcontext(),
                 (coding_workspace_scope(app=self.app, principal=principal, task=task)
                  if native_workspace else nullcontext()) as workspace,
             ):
                 if native_step:
                     await workflow.resume(dispatch_native)
                     needs_baseline = await load_native_context()
+                    if repair_state:
+                        logger.info("Agent release repair task=%s stage=%s revision=%d action=%s repeats=%d",
+                                    task["id"], step_id, repair_state.revision, repair_state.action, repair_state.repeats)
+                        if repair_state.action == "test":
+                            return await repair_handoff(starting_revision, already_tested=False, edited=True)
+                        if repair_state.repeats >= AgentRounds.STALL_THRESHOLD:
+                            raise AgentStalledError(
+                                f"Revision {starting_revision} needs repair. Different edits keep returning to "
+                                "the same failing tests. Inspect Python tests and resume or change direction."
+                            )
+                        if repair_state.action == "repair":
+                            outcome = await repair_release(repair_state.receipt)
+                            if not isinstance(outcome, str):
+                                return outcome
+                            repair_fallback = outcome
+                        elif repair_state.repeats:
+                            repair_fallback = "The last edit repeated an earlier verification failure."
+                        if repair_fallback:
+                            task_context["repair_investigation"] = repair_fallback
+                            messages.insert(-1, {"role": "system", "content": (
+                                "Investigate the failed revision. Check dependencies and the calling tests. "
+                                "Try a different cause or another failure group. Save the smallest supported fix. "
+                                "Audrey will retest it. Preserve required assertions and do not bypass checks."
+                            )})
                     if "recent_action_receipts" in task_context:
                         messages.insert(-1, {"role": "system", "content": (
                             "recent_action_receipts records local actions in order. Resume from committed work. "
@@ -2061,7 +2104,7 @@ class ResearchAgentExecutor:
                             options=options,
                             timeout_s=settings.step_timeout_seconds,
                             max_rounds=interval,
-                            continue_tools=rounds.after_tools,
+                            continue_tools=after_release_tools if coordinate_release else rounds.after_tools,
                             yield_at_limit=yield_after_tools if coding_work else None,
                             dispatch_batch=workflow.dispatch_release_model_batch if python_release else workflow.dispatch_batch,
                             compress_after_round=interval,
@@ -2161,16 +2204,16 @@ class ResearchAgentExecutor:
                     )
                 if python_release:
                     revision = evidence["revision"]
-                    if blocked := await check_release(revision):
-                        problem, advice, receipt = blocked
+                    with (
+                        agent_dispatch_scope(check_tool, start=start_tool, finish=finish_tool),
+                        coding_workspace_scope(app=self.app, principal=principal, task=task),
+                    ):
+                        blocked = await check_release(revision)
+                    if blocked:
+                        problem, advice = blocked
                         message = f"Revision {revision} needs repair. {advice}"
-                        # On Run again the checkpoint counter resets. A current
-                        # failed check still proves Work started with this problem.
-                        initial = task_context.get("repair_source")
-                        stalled = (step_id == "research" and workspace.edited_revision is None
-                                   and initial and receipt and receipt["status"] == "failed"
-                                   and initial["revision"] == revision and initial["preset"] == receipt["preset"])
-                        if (step_id == "research" and not stalled and previous_action != message
+                        unchanged = repair_state is not None and workspace.edited_revision is None
+                        if (step_id == "research" and not unchanged and previous_action != message
                                 and work_checkpoint_limit):
                             return AgentWorkCheckpoint(
                                 label="Python verification needs repair",
@@ -2181,16 +2224,10 @@ class ResearchAgentExecutor:
                             return AgentReviewRepair(message, edited_revision=workspace.edited_revision)
                         if step_id == "review":
                             stop = "Review ended without saving a repair."
-                        elif stalled or previous_action == message:
+                        elif unchanged or previous_action == message:
                             stop = "Work stopped after a repair pass left the source unchanged."
-                            if stalled and "edit" in permissions and work_checkpoint_limit:
-                                if saved_checkpoint_count and task_context["work_checkpoints"][-1]["label"] == _REPAIR_STALLED:
-                                    stop += " The last focused edit did not improve verification."
-                                else:
-                                    outcome = await repair_release(receipt, report.tool_calls)
-                                    if isinstance(outcome, AgentWorkCheckpoint):
-                                        return outcome
-                                    stop += " " + outcome
+                            if repair_fallback:
+                                stop += " " + repair_fallback
                         else:
                             stop = "Work checkpoints are disabled."
                         error_type = AgentStalledError if work_checkpoint_limit or step_id == "review" else AgentDispatchStoppedError

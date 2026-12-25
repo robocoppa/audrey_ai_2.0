@@ -5,13 +5,17 @@ A guest's narrative and a model's report never decide whether to publish.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import dataclass
+from typing import Literal
 
 from audrey.agent_code_snapshots import (
     CodeSnapshotRequest,
     read_code_snapshot,
     render_code_snapshot,
 )
+from audrey.agent_dispatch import RECENT_WORK_RESULTS
 
 
 def archive_snapshot(snapshot: dict, filename: str) -> tuple[dict, str]:
@@ -41,6 +45,76 @@ def release_check(record: dict, revision: int) -> dict | None:
             or not check or check["revision"] != revision):
         return None
     return check
+
+
+def _failure(suite: dict | None, acceptance: dict | None) -> dict | None:
+    result = acceptance if passed(suite) else suite
+    if (result and result["status"] == "failed" and result["exit_code"] == 1
+            and (result["errors"] or result["failures"])):
+        return result
+    return None
+
+
+def _failure_signature(result: dict) -> str:
+    # A moved line, new timing or different console output is not a new
+    # outcome. Clearing one cause can expose a different one at equal counts.
+    cases = sorted((i["test_id"], i["kind"], i["exception"], i["path"] or "") for i in result.get("issues", ()))
+    key = (result["preset"], result["tests_run"], result["skipped"], result["errors"], result["failures"], cases)
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+
+def record_release_failure(work: dict, check: dict, suite: dict) -> None:
+    """Commit progress with the worker results, independent of reports and checkpoint retention."""
+    prior = work.get("release_check", {})
+    result = _failure(suite, check["acceptance"])
+    if not result:
+        previous = prior.get("failure")
+        if previous and previous["revision"] < suite["revision"]:
+            check["failure"] = previous
+        if prior.get("outcomes") and not (passed(suite) and passed(check["acceptance"])):
+            # A skip, missing test or worker error is not proof of progress.
+            check["outcomes"] = prior["outcomes"]
+            check["repeats"] = prior.get("repeats", 0)
+        return
+    check["failure"] = {key: result[key] for key in ("revision", "failures", "errors")}
+    seen = prior.get("outcomes", [])
+    if not seen and (old := _failure(work.get("test_result"), prior.get("acceptance"))):
+        # Tasks saved before the coordinator tracked outcomes.
+        seen = [_failure_signature(old)]
+    key = _failure_signature(result)
+    repeats = prior.get("repeats", 0)
+    if prior.get("revision") != suite["revision"]:
+        repeats = repeats + 1 if key in seen else 0
+    check["outcomes"] = [*(item for item in seen if item != key), key][-RECENT_WORK_RESULTS:]
+    check["repeats"] = repeats
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseRepair:
+    """The next action follows from a committed test and the current workspace head."""
+
+    action: Literal["test", "repair", "investigate"]
+    revision: int
+    receipt: dict | None = None
+    repeats: int = 0
+
+
+def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
+    if not record.get("python_release"):
+        return None
+    receipt = _failure(record.get("test_result"), record.get("acceptance_result"))
+    if not receipt:
+        return None
+    if check := release_check(record, revision):
+        repeats = check.get("repeats", 0)
+        action = "investigate" if repeats or not receipt.get("issues") else "repair"
+        return ReleaseRepair(action, revision, receipt, repeats)
+    # An interrupted edit may predate the paired edit + test queue. Never
+    # apply an old diagnosis to, or automatically test, another agent's edit.
+    active = next(step for step in record["steps"] if step["id"] == stage)
+    if receipt["revision"] < revision and active.get("coding_edit_revision") == revision:
+        return ReleaseRepair("test", revision)
+    return None
 
 
 def verified_digest(record: dict, revision: int) -> str | None:
