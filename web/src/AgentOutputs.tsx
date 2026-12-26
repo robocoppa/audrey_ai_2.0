@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { ActionButton } from "./ActionButton";
 import { ApiError, isAgentOutput, type AgentOutput, type AgentReleaseApproval, type AgentTask } from "./api";
+import { hasApprovalEvidence } from "./agentStatus";
 import { downloadAgentWorkspace, downloadOwnedFile } from "./fileDownloads";
 
 export function AgentOutputs({ outputs }: { outputs?: AgentOutput[] }) {
@@ -86,18 +87,20 @@ export function AgentReleaseDecision({ task, approval, busy, blocked, onDecide, 
     return <p className="agents-input-help agents-approval-history">{status} · {file}</p>;
   }
   const stale = changed || !approval.current || blocked;
+  const verified = !stale && hasApprovalEvidence(task);
   const disabled = busy || downloading || task.summary || !task.approval_pending;
   return <section className="agents-input-panel agents-approval" aria-labelledby="agent-approval-title">
-    <h3 id="agent-approval-title">Publish tested ZIP?</h3>
+    <h3 id="agent-approval-title">{verified ? "Publish tested ZIP?" : "Review ZIP"}</h3>
     <p className="agents-input-question">{file}</p>
-    <p className="agents-input-help">Approval saves only this tested ZIP to My Files. Declining stops the agent and keeps the source in this Project.</p>
+    <p className="agents-input-help">{verified && "Approval saves only this tested ZIP to My Files. "}Declining stops the agent and keeps the source in this Project.</p>
     <details><summary>ZIP fingerprint</summary><code>SHA-256 {approval.sha256}</code></details>
     {stale ? <p role="alert">This approval is out of date. Change direction to replan and test the latest source.</p>
+      : !verified ? <p role="alert">All three checks must pass on this revision before publication. Refresh to check again.</p>
       : error ? <p role="alert">{error}</p> : null}
     <div className="agents-approval-actions">
-      <ActionButton disabled={disabled || stale} onClick={() => void download()}>{downloading ? "Downloading…" : "Inspect ZIP"}</ActionButton>
+      <ActionButton disabled={disabled || !verified} onClick={() => void download()}>{downloading ? "Downloading…" : "Inspect ZIP"}</ActionButton>
       <ActionButton variant="danger" disabled={disabled} onClick={() => onDecide("decline", approval.id)}>Decline</ActionButton>
-      <ActionButton variant="primary" disabled={disabled || stale} onClick={() => onDecide("approve", approval.id)}>Approve and save</ActionButton>
+      <ActionButton variant="primary" disabled={disabled || !verified} onClick={() => onDecide("approve", approval.id)}>Approve and save</ActionButton>
     </div>
   </section>;
 }

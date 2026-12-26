@@ -10,7 +10,7 @@ die() {
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../src/audrey" || die 'Missing Audrey checkout.'
 shopt -s nullglob
-files=(agent*.py app_state/agent*.py tools/agent*.py)
+files=(agent*.py app_state/agent*.py tools/agent*.py routes/app/agent*.py)
 [[ -f agent_executor.py ]] || die 'Missing agent_executor.py in checkout.'
 for file in "${files[@]}"; do
     [[ -f "$file" && ! -L "$file" ]] || die "Expected a regular file at $file"
@@ -30,7 +30,7 @@ root = Path(spec.origin).parent
 checksums = (line.split(maxsplit=1) for line in sys.argv[1].splitlines())
 expected = {name: digest for digest, name in checksums}
 installed = {}
-for pattern in ("agent*.py", "app_state/agent*.py", "tools/agent*.py"):
+for pattern in ("agent*.py", "app_state/agent*.py", "tools/agent*.py", "routes/app/agent*.py"):
     for path in root.glob(pattern):
         name = str(path.relative_to(root))
         if not path.is_file() or path.is_symlink():

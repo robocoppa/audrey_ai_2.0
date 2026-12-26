@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 25, 2026 · Steps 1–3 complete · Steps 4–5 passed their main Tower checks · Step 6 awaiting a Tower retest**
+**December 26, 2026 · Steps 1–3 complete · Steps 4–6 passed their main Tower checks · Step 7 awaiting Tower verification**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -416,12 +416,26 @@ Each milestone ends with an observable result.
     result. Retry a temporary interruption once on the same snapshot and
     test preset. Verify that cancellation and revision changes prevent
     replay, and that failed checks still block publication.
-  - [ ] After rebuilding the worker and backend, start a clean Project
-    with the original assignment. Confirm both Python runs pass on the
-    revision published in the ZIP. Leave the earlier Agent paused.
+  - [x] Confirm the fresh Dungeon build on Tower. Attempt 1 recovered
+    from a failed check at revision 14. At revision 16 all 22 tests
+    passed and the three root acceptance tests passed again separately.
+    Audrey published `dungeon.zip` from revision 16. This run provided
+    no evidence of a worker interruption or retry.
   - [ ] Measure the 20% background GPU time target under sustained chat
     and agent demand. The December 22 run had just one contested handoff.
   - [ ] Compare latency, load time and progress before changing policy.
+- [ ] **7. Check real use independently.** Catch defects that the builder
+  and its own tests can miss.
+  - [x] Give a fresh local reviewer the objective, answers, directions,
+    Project instructions, README and public Python interfaces. Keep prior
+    model reports, implementation bodies and the builder's tests out.
+  - [x] Save the reviewer's checks before running them in isolation.
+    Use the same checks after repairs and restarts. Require all three
+    runs on the published revision, including before owner approval.
+  - [x] Exercise automatic repair, repeated verification, interruption,
+    stale results and approval with scripted replies and an isolated store.
+  - [ ] Verify the documented terminal launch and locked-door gameplay
+    from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 
 ## First implementation and framework decision
 
@@ -457,7 +471,21 @@ timestamps, repeated tests and draft notes from this credit. Short cycles
 trigger a warning to the model. Persistent repetition or inactivity pauses
 the agent for **Resume** or **Change direction**. A paused coding agent
 can also offer an unverified download of the latest Project source.
-Publishing a verified ZIP still requires both checks on its exact revision.
+Publishing a verified ZIP requires all assigned checks on its exact revision.
+
+New **Verify Python ZIP** assignments add **Independent checks** in Review
+after the packaged suite and the root acceptance replay pass. Older
+assignments keep their original checks. A separate call to the configured
+local model writes at least two scenarios. The reviewer has no tool access.
+For recognized README launch examples it must include a scripted launch.
+The isolated worker runs the reviewer module in place of the root
+`test_acceptance.py` in a disposable copy. The Project and ZIP retain
+the builder's original file. Audrey records the revision, archive digest,
+reviewer source digest and outcome. Failures go through the implementation
+repair process with excerpts from the exact failing copy. The checks stay
+fixed until a change of direction or a new run of a completed task.
+An unsupported assumption in a check can still need owner clarification.
+Passing these scenarios gives evidence for the cases exercised.
 
 After a pause or worker restart, Audrey finishes pending actions before
 asking the local model for another decision. Owner pauses preserve the
@@ -521,7 +549,7 @@ excludes names, task IDs, prompts, answers, code and file contents.
   reviewer's judgment. Ordinary questions can still be necessary.
 - History covers the 20 most recently updated saved assignments across
   restarts. For completed verified ZIPs, the clock runs from assignment
-  creation to the saved passing suite and acceptance replay. This includes
+  creation to the last required passing check. This includes
   prior waits and retries and excludes any subsequent approval delay.
   Repeated tests of a revision may be deliberate. Only the latest 64
   finished action receipts per assignment are retained.

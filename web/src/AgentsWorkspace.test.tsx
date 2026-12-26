@@ -567,6 +567,37 @@ describe("AgentsWorkspace", () => {
     expect(within(card).getByText(replay.output)).toBeVisible();
   });
 
+  it("separates reviewer failures from the packaged tests and preserves open details across refresh", async () => {
+    const suite = { ...pythonTests, skipped: 0, output: "Suite passed" };
+    const replay: api.AgentAcceptanceResult = { ...suite, preset: "python-acceptance", output: "Replay passed" };
+    const independent: api.AgentAcceptanceResult = { ...replay, status: "failed", errors: 1, exit_code: 1, tests_run: 2,
+      output: "Launch failed", omitted_issues: 0, issues: [{ test_id: "test_acceptance.py::Smoke.test_launch",
+        kind: "error", path: "test_acceptance.py", line: 9, exception: "ImportError", message: "<b>Missing module</b>" }] };
+    const saved = task({ coding_workspace: true, python_release: "demo.zip", independent_acceptance: true,
+      status: "paused", test_result: suite, acceptance_result: replay, independent_result: independent });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task({ summary: true, coding_workspace: true, status: "paused" })] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    const card = await screen.findByRole("group", { name: "Independent checks" });
+    expect(within(screen.getByRole("group", { name: "Acceptance replay" })).getByText("Passed")).toBeVisible();
+    expect(within(card).getByText("Failed")).toBeVisible();
+    expect(card).toHaveTextContent("Revision 7 · 2 tests · 1 error");
+    fireEvent.click(within(card).getByText("Details"));
+    expect(within(card).getByText(/reviewer’s temporary tests/)).toBeVisible();
+    fireEvent.click(within(card).getByText("test_acceptance.py:9"));
+    expect(within(card).getByText("<b>Missing module</b>")).toBeVisible();
+    let finish!: (value: AgentTask) => void;
+    vi.mocked(api.getAgentTask).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(within(card).getByText("<b>Missing module</b>")).toBeVisible();
+    await act(async () => finish({ ...saved, test_result: { ...suite, current: false },
+      acceptance_result: { ...replay, current: false }, independent_result: { ...independent, current: false } }));
+    expect(within(card).getByText("Out of date")).toBeVisible();
+    expect(within(card).getByText(/Revision 7 · Failed/)).toBeVisible();
+    expect(within(card).getByText("<b>Missing module</b>")).toBeVisible();
+  });
+
   it("does not show a green pass for skipped release tests", async () => {
     const saved = task({ coding_workspace: true, python_release: "release.zip", test_result: pythonTests });
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
@@ -987,7 +1018,7 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "Coding workspace" }));
     expect(verify()).not.toBeChecked();
     fireEvent.click(verify());
-    expect(verify()).toHaveAccessibleDescription(/test_acceptance.py.*project root.*no failures or skips/);
+    expect(verify()).toHaveAccessibleDescription(/test_acceptance.py.*project root.*local reviewer.*independent checks.*no failures or skips/);
     expect(ask()).not.toBeChecked();
     fireEvent.click(ask());
     expect(ask()).toHaveAccessibleDescription(/Only the approved ZIP can be saved to My Files/);
@@ -1636,6 +1667,36 @@ describe("AgentsWorkspace", () => {
     expect(history).toHaveTextContent("app.zip · Revision 7");
     expect(action).toHaveBeenCalledExactlyOnceWith(saved.id, { action: decision, approval_id: pendingApproval.id }, saved.revision);
     expect(screen.queryByRole("button", { name: "Approve and save" })).toBeNull();
+  });
+
+  it("enables publication only with complete independent evidence on the approval revision", async () => {
+    const independent: api.AgentAcceptanceResult = { ...pythonTests, preset: "python-acceptance", tests_run: 2,
+      skipped: 0, output: "Reviewer passed" };
+    const saved = approvalTask({ independent_acceptance: true });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task({ revision: 20, summary: true, status: "paused", approval_pending: true })] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    const approve = await screen.findByRole("button", { name: "Approve and save" });
+    expect(approve).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("All three checks must pass");
+    for (const [patch, label] of [
+      [{ tests_run: 1 }, "Insufficient checks"], [{ skipped: 1 }, "Passed with skips"], [{ current: false }, "Out of date"],
+      [{ status: "failed", failures: 1, exit_code: 1 }, "Failed"], [{ revision: 8 }, "Revision 8 · 2 tests"],
+      [{}, "Revision 7 · 2 tests"],
+    ] as const) {
+      vi.mocked(api.getAgentTask).mockResolvedValue({ ...saved, independent_result: { ...independent, ...patch } });
+      fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
+      const card = await screen.findByRole("group", { name: "Independent checks" });
+      await waitFor(() => expect(within(card).getByText(label)).toBeVisible());
+      if (Object.keys(patch).length) {
+        expect(approve).toBeDisabled();
+        expect(screen.queryByRole("region", { name: "Publish tested ZIP?" })).toBeNull();
+      }
+    }
+    expect(approve).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Inspect ZIP" })).toBeEnabled();
+    expect(screen.getByRole("region", { name: "Publish tested ZIP?" })).toBeVisible();
   });
 
   it("blocks publication when the inspected workspace changed even without a new task revision", async () => {

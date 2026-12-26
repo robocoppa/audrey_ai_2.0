@@ -102,18 +102,28 @@ class ReleaseRepair:
     receipt: dict | None = None
     repeats: int = 0
     tried_repairs: tuple[str, ...] = ()
+    independent: bool = False
 
 
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
     if not record.get("python_release"):
         return None
     receipt = _failure(record.get("test_result"), record.get("acceptance_result"))
+    independent = False
+    check = release_check(record, revision)
+    if not receipt and stage == "review" and record.get("independent_acceptance"):
+        receipt = _failure(record.get("test_result"), record.get("independent_result"))
+        if check and receipt:
+            if not receipt.get("current") or receipt["revision"] != revision or not suite_digest(record, revision):
+                return None
+            check = record["steps"][1]["independent_check"]
+            independent = True
     if not receipt:
         return None
-    if check := release_check(record, revision):
+    if check:
         repeats = check.get("repeats", 0)
         action = "investigate" if repeats or not receipt.get("issues") else "repair"
-        return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())))
+        return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())), independent)
     # An interrupted edit may predate the paired edit + test queue. Never
     # apply an old diagnosis to, or automatically test, another agent's edit.
     active = next(step for step in record["steps"] if step["id"] == stage)
@@ -122,7 +132,23 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
     return None
 
 
-def verified_digest(record: dict, revision: int) -> str | None:
+def record_independent_failure(check: dict, result: dict) -> None:
+    """Count recurring faults across real edits without conflating the two test authors."""
+    if check.get("receipt", {}).get("revision") != result["revision"]:
+        check.pop("tried_repairs", None)
+    if result["status"] != "failed" or result["exit_code"] != 1 or not (result["failures"] or result["errors"]):
+        return
+    previous = check.get("failure")
+    key = _failure_signature(result)
+    seen = check.get("outcomes", [])
+    if not previous or previous["revision"] != result["revision"]:
+        check["repeats"] = check.get("repeats", 0) + 1 if key in seen else 0
+    check["failure"] = {key: result[key] for key in ("revision", "failures", "errors")}
+    check["outcomes"] = [*(item for item in seen if item != key), key][-RECENT_WORK_RESULTS:]
+
+
+def suite_digest(record: dict, revision: int) -> str | None:
+    """The packaged suite and root replay passed. Further checks may still be required."""
     check = release_check(record, revision)
     if not check or not passed(record["test_result"]):
         return None
@@ -130,6 +156,23 @@ def verified_digest(record: dict, revision: int) -> str | None:
     if not passed(acceptance) or acceptance["revision"] != revision or acceptance["preset"] != "python-acceptance":
         return None
     return check["sha256"]
+
+
+def verified_digest(record: dict, revision: int) -> str | None:
+    digest = suite_digest(record, revision)
+    if not digest:
+        return None
+    work = next(step for step in record["steps"] if step["id"] == "research")
+    if "independent_check" not in work and not record.get("independent_acceptance"):
+        return digest  # Legacy assignment started before independent acceptance.
+    check = work.get("independent_check") or {}
+    result = check.get("receipt")
+    source = check.get("source")
+    if (not source or check.get("sha256") != digest or not passed(result)
+            or result["revision"] != revision or result["preset"] != "python-acceptance"
+            or result["tests_run"] < 2 or check.get("source_sha256") != hashlib.sha256(source.encode()).hexdigest()):
+        return None
+    return digest
 
 
 def release_approval(record: dict) -> dict | None:
@@ -218,11 +261,17 @@ def verification_report(record: dict, revision: int, report: str) -> str:
     acceptance = check["acceptance"]
     counts = (f"**Verified Python ZIP** · Revision {revision} · "
               f"{record['test_result']['tests_run']} tests passed in the full suite · "
-              f"{acceptance['tests_run']} passed in a separate acceptance run · No skips")
+              f"{acceptance['tests_run']} passed in a separate acceptance run")
+    independent = next(step for step in record["steps"] if step["id"] == "research").get("independent_check")
+    if independent and verified_digest(record, revision):
+        counts += f" · {independent['receipt']['tests_run']} independent checks passed"
+    counts += " · No skips"
     if failed := check.get("failure"):
         errors = failed["errors"]
         counts += (f"\n\nChecks failed at revision {failed['revision']} "
                    f"({failed['failures']} failed, {errors} error{'s' if errors != 1 else ''}) before passing at revision {revision}.")
+    if independent and (failure := independent.get("failure")) and failure["revision"] < revision:
+        counts += f"\n\nIndependent checks failed at revision {failure['revision']} before passing at revision {revision}."
     output = acceptance["output"].strip()
     if output:
         # Never let a guest close the Markdown code fence or supply a link.

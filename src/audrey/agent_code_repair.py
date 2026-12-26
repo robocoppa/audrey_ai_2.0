@@ -304,6 +304,12 @@ def release_repair_targets(snapshot: dict, receipt: dict, tool_calls: list) -> I
 
 def _release_request(context: dict, evidence: dict, inputs: list[dict], system: str, schema: dict) -> dict | None:
     assignment = {key: context[key] for key in ("objective", "clarifications", "directions") if key in context}
+    if context.get("independent_checks", {}).get("status") == "failed":
+        system += (
+            " The failing scenario is from an independent reviewer. Its test_acceptance.py is a separate, "
+            "fixed module outside the Project. Verify the scenario against the owner's objective. "
+            "Choose skip if it assumes unsupported behavior or the repair requires a new file."
+        )
     messages = [
         {"role": "system", "content": system}, *inputs,
         {"role": "user", "content": json.dumps({**assignment, **evidence}, ensure_ascii=False)},

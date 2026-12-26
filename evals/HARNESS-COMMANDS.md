@@ -55,6 +55,32 @@ cat testing-out/last-research-run.log                                    # launc
 
 **Output:** `testing-out/<stamp>-<LABEL>-onbox-answers.md` (+ `-results.json`).
 
+### Flint 1.1 local Python comparison on Tower
+
+Run when Tower is quiet. The first command after the pull checks the three
+installed tags and their local weight metadata without inference. The
+benchmark starts only if that check succeeds.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+git pull
+evals/eval-onbox.sh --flint11-code --check && evals/eval-onbox.sh --flint11-code
+```
+
+Expect **108 planned cases** plus three warm-ups. `flint-1.1:latest`,
+`nemotron-3.5-bolt:latest` and `qwen3.8:latest` each get three fresh passes
+over the eight original Python challenges and four new ones. The additions
+cover transactional CSV imports, regression tests for cache defects, binary
+stream recovery and reversible graph constraints. Each submission faces four
+hidden check groups in the offline scorer. No agent tools or feedback are used.
+
+Telegram sends start and finish notices, the comparison and the answers.
+Compare tasks solved on all three attempts, partial credit, time per pass
+and the blind review. A failed warm-up leaves the comparison incomplete.
+Captures and reports stay under `testing-out/<stamp>-flint11-code/`.
+To rescore those replies offline, use `evals/eval-onbox.sh --flint11-code
+--rescore YYYY-MM-DD-HHMMSS` with the run's original timestamp.
+
 ### Nemotron 3.5 general comparison on Tower
 
 Check all six installed tags without generating replies. Only the hosted

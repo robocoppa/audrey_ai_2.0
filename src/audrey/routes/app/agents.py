@@ -202,12 +202,14 @@ class AgentTaskResponse(BaseModel):
     coding_workspace: bool = Field(default=False, exclude_if=lambda value: not value)
     coding_permissions: list[CodingPermission] | None = Field(default=None, exclude_if=lambda value: value is None)
     python_release: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    independent_acceptance: bool = Field(default=False, exclude_if=lambda value: not value)
     require_release_approval: bool = Field(default=False, exclude_if=lambda value: not value)
     approval_pending: bool = Field(default=False, exclude_if=lambda value: not value)
     release_approval: AgentReleaseApprovalResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     directions: list[AgentDirectionResponse] = Field(default_factory=list, exclude_if=lambda value: not value)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
+    independent_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     input_requests: list[AgentInputResponse] = Field(default_factory=list)
     project_context: AgentProjectContextResponse | None = None
     outputs: list[AgentOutputResponse] = Field(
@@ -224,6 +226,7 @@ class AgentTaskSummaryResponse(AgentTaskResponse):
     outputs: list[AgentOutputResponse] = Field(default_factory=list, exclude=True)
     test_result: AgentTestResultResponse | None = Field(default=None, exclude=True)
     acceptance_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude=True)
+    independent_result: AgentAcceptanceResultResponse | None = Field(default=None, exclude=True)
 
 
 class AgentListResponse(BaseModel):
@@ -421,6 +424,7 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        knowledge_entry_revision=body.knowledge_entry_revision, file_inputs=pins,
                                        knowledge_file_sources=knowledge_sources, coding_workspace=body.coding_workspace,
                                        coding_permissions=body.coding_permissions, python_release=body.python_release,
+                                       independent_acceptance=bool(body.python_release),
                                        require_release_approval=body.require_release_approval)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:

@@ -16,7 +16,7 @@ def tower(tmp_path):
     script.parent.mkdir(parents=True)
     shutil.copy(SCRIPT, script)
     for name in ("agent_executor.py", "agent_new.py", "app_state/agents.py",
-                 "app_state/agent_actions.py", "tools/agent_new.py"):
+                 "app_state/agent_actions.py", "tools/agent_new.py", "routes/app/agents.py"):
         file = checkout / name
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("secret checkout source")
@@ -44,18 +44,20 @@ os.execv(sys.executable, [sys.executable, *sys.argv[5:]])
 def test_agent_build_matches_without_loading_audrey(tower):
     installed, check = tower
     result = check()
-    assert result.returncode == 0 and "PASS 5 Agent files" in result.stdout
+    assert result.returncode == 0 and "PASS 6 Agent files" in result.stdout
     assert not (installed / "__pycache__").exists()
 
 
 def test_agent_build_lists_only_differences(tower):
     installed, check = tower
     (installed / "app_state/agent_actions.py").write_text("secret installed source")
+    (installed / "routes/app/agents.py").write_text("stale route")
     (installed / "tools/agent_new.py").unlink()
     (installed / "agent_obsolete.py").touch()
     result = check()
     assert result.returncode == 1 and "FAIL" in result.stderr
     assert "Changed: app_state/agent_actions.py" in result.stderr
+    assert "Changed: routes/app/agents.py" in result.stderr
     assert "Missing in container: tools/agent_new.py" in result.stderr
     assert "Only in container: agent_obsolete.py" in result.stderr
     assert "secret" not in result.stdout + result.stderr

@@ -15,7 +15,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
 _QUALITY_PRESET = "cloud-refresh-quality"
-_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "nemotron35-code",
+_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "nemotron35-code", "flint11-code",
                      "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
@@ -59,6 +59,8 @@ elif args[0] == "run" and "score" in args:
         (report_dir / Path(args[args.index(flag) + 1]).name).write_text(content)
     if "nemotron35" in str(report_dir):
         print("Warm-up failures: 1/6 models excluded from scores")
+    if "flint11-code" in str(report_dir):
+        print("Warm-up failures: 1/3 models excluded from scores")
     print("1/2 cases passed all applicable checks")
     sys.exit(1)
 elif args[0] == "logs":
@@ -158,6 +160,8 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
             assert "Nemotron 3.5 benchmark running detached." in result.stdout
         if preset == "nemotron35-code":
             assert "Nemotron 3.5 advanced Python benchmark running detached." in result.stdout
+        if preset == "flint11-code":
+            assert "Flint 1.1 local Python benchmark running detached." in result.stdout
         launch_log = Path(next(
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")
@@ -199,10 +203,11 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
         assert report["document"] in finished["message"]
         assert report["content"] == "# Fixture anonymous review\n"
         assert "Anonymous response key" in answers["content"]
-    elif preset.startswith("nemotron35"):
+    elif preset.startswith("nemotron35") or preset == "flint11-code":
         assert report["document"] in finished["message"]
         assert "incomplete comparison" in finished["message"]
-        assert "1/6 models excluded from scores" in finished["message"]
+        count = 3 if preset == "flint11-code" else 6
+        assert f"1/{count} models excluded from scores" in finished["message"]
         assert report["content"] == "# Fixture performance comparison\n"
     else:
         assert answers["document"] in finished["message"]
@@ -210,15 +215,16 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
     assert "fake-token" not in launch_log.read_text()
 
 
-def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env):
+@pytest.mark.parametrize("preset", ["nemotron35-code", "flint11-code"])
+def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env, preset):
     root, env = runner_env
     stamp = "2026-12-24-195601"
-    original = root / "testing-out" / f"{stamp}-nemotron35-code"
+    original = root / "testing-out" / f"{stamp}-{preset}"
     raw = original / "raw"
     raw.mkdir(parents=True)
     (raw / "responses.jsonl").write_text("fixture\n")
     result = subprocess.run(
-        ["bash", str(_RUNNER), "--nemotron35-code", "--rescore", stamp],
+        ["bash", str(_RUNNER), f"--{preset}", "--rescore", stamp],
         env=env, capture_output=True, text=True, timeout=5,
     )
     assert result.returncode == 0 and "no model calls" in result.stdout and "detached" in result.stdout
@@ -239,8 +245,8 @@ def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env
     assert "finished (exit 1)" in finished["message"]
     assert compare["document"] in finished["message"]
     for report, kind in ((compare, "compare"), (answers, "answers")):
-        assert report["source"] == f"2026-12-06-143012-nemotron35-code-rescore-{stamp}-onbox-{kind}.md"
-        assert report["document"] == f"2026-12-06-143012-nemotron35-code-rescore-{kind}.md"
+        assert report["source"] == f"2026-12-06-143012-{preset}-rescore-{stamp}-onbox-{kind}.md"
+        assert report["document"] == f"2026-12-06-143012-{preset}-rescore-{kind}.md"
     assert compare["content"] == "# Fixture performance comparison\n"
     assert answers["content"] == "# Fixture answers\n"
 

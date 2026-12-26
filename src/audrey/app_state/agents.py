@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import re
 import secrets
@@ -32,12 +33,15 @@ from audrey.agent_dispatch import (
     checkpoint_text,
     work_checkpoint_count,
 )
+from audrey.agent_independent_author import MAX_CHALLENGE_BYTES
 from audrey.agent_python_release import (
     passed,
     publishable_digest,
+    record_independent_failure,
     record_release_failure,
     release_approval,
     release_repair,
+    suite_digest,
     verified_digest,
 )
 from audrey.app_state.agent_actions import AgentActions
@@ -392,6 +396,8 @@ class AgentsRepository:
                 record["coding_permissions"] = work["coding_permissions"]
             if "python_release" in work:
                 record["python_release"] = work["python_release"]
+                if "independent_check" in work:
+                    record["independent_acceptance"] = True
                 if work.get("require_release_approval"):
                     record["require_release_approval"] = True
             if receipt := work.get("test_result"):
@@ -404,6 +410,11 @@ class AgentsRepository:
                     record["acceptance_result"] = {
                         **acceptance, "tested_at": receipt["tested_at"], "current": record["test_result"]["current"],
                     }
+                    independent = work.get("independent_check", {})
+                    result = independent.get("receipt")
+                    if (result and result["revision"] == receipt["revision"] and passed(receipt) and passed(acceptance)
+                            and independent["sha256"] == work["release_check"]["sha256"]):
+                        record["independent_result"] = {**result, "current": record["test_result"]["current"]}
             if approval := release_approval(record):
                 record["release_approval"] = approval
         record["outputs"] = self._outputs(record["task_id"], record["user_id"], record["steps"])
@@ -473,7 +484,7 @@ class AgentsRepository:
             ) else record["status"],
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
-                                      "python_release", "release_check", "release_download", "directions",
+                                      "python_release", "release_check", "independent_check", "release_download", "directions",
                                       "require_release_approval", "release_approval", "approval_report", "approval_direction",
                                       "delivery_ready", "prior_work", "approval_notice",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
@@ -487,12 +498,14 @@ class AgentsRepository:
             **({"coding_workspace": True} if record["coding_workspace"] else {}),
             **({"coding_permissions": list(record["coding_permissions"])} if "coding_permissions" in record else {}),
             **({"python_release": record["python_release"]} if "python_release" in record else {}),
+            **({"independent_acceptance": True} if record.get("independent_acceptance") else {}),
             **({"directions": record["directions"]} if record.get("directions") else {}),
             **({"require_release_approval": True} if record.get("require_release_approval") else {}),
             **({"release_approval": approval} if approval else {}),
             **({"approval_pending": True} if approval and approval["status"] == "pending" else {}),
             **({"test_result": dict(record["test_result"])} if record.get("test_result") else {}),
             **({"acceptance_result": dict(record["acceptance_result"])} if record.get("acceptance_result") else {}),
+            **({"independent_result": dict(record["independent_result"])} if record.get("independent_result") else {}),
             **({"outputs": [dict(item) for item in record["outputs"]]} if record["outputs"] else {}),
             **({"file_inputs": record["file_inputs"]} if record["file_inputs"] is not None else {}),
         }
@@ -876,6 +889,47 @@ class AgentsRepository:
         })
         return {**saved, "current": True}
 
+    def record_independent_check(
+        self, record: dict, revision: int, archive_sha256: str, source: str, receipt: dict | None = None,
+    ) -> None:
+        """Pin the independent module before dispatch and bind its result to that exact tested archive."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("Independent checks require a coding task transaction.")
+        _integer(revision, 1, 2**63 - 1)
+        live = self._lease(record["task_id"], record["lease_token"], record["fence"])
+        if (not live.get("independent_acceptance") or live["user_id"] != record["user_id"]
+                or live["revision"] != record["revision"] or not archive_sha256
+                or suite_digest(live, revision) != archive_sha256
+                or _review_step(live["steps"])["status"] != "running"):
+            raise AgentTaskConflictError("The independent check stage or tested archive changed.")
+        self._context(live)
+        self._account(live)
+        self._budget(live)
+        check = live["steps"][1]["independent_check"]
+        try:
+            source_bytes = source.encode() if isinstance(source, str) else b""
+        except UnicodeEncodeError:
+            raise AgentTaskError("Invalid independent test source.") from None
+        if not source_bytes.strip() or len(source_bytes) > MAX_CHALLENGE_BYTES:
+            raise AgentTaskError("Invalid independent test source.")
+        if check.get("source", source) != source:
+            raise AgentTaskConflictError("The independent test source changed.")
+        if receipt is None:
+            if "source" in check:
+                return
+            check["source"] = source
+        else:
+            saved = validate_test_receipt(receipt, acceptance=True)
+            if "source" not in check or saved["revision"] != revision:
+                raise AgentTaskConflictError("The independent tests were not pinned for this result.")
+            saved["tested_at"] = _stamp(self._clock())
+            record_independent_failure(check, saved)
+            check.update(sha256=archive_sha256, source_sha256=hashlib.sha256(source_bytes).hexdigest(), receipt=saved)
+            live["independent_result"] = {**saved, "current": True}
+            _review_step(live["steps"]).pop("release_download", None)
+        self._save(live)
+        record.update(live)
+
     async def record_repair_rejection(
         self, *, task_id: str, lease_token: str, fence: int, stage: str, revision: int, key: str,
     ) -> None:
@@ -896,7 +950,7 @@ class AgentsRepository:
                 raise AgentTaskConflictError("The Python repair stage or tested revision changed.")
             if key in state.tried_repairs:
                 return
-            check = record["steps"][1]["release_check"]
+            check = record["steps"][1]["independent_check" if state.independent else "release_check"]
             check["tried_repairs"] = [*state.tried_repairs, key][-RECENT_WORK_RESULTS:]
             self._save(record, revision=False)
 
@@ -970,6 +1024,7 @@ class AgentsRepository:
         review = _review_step(record["steps"])
         review.pop("release_download", None)
         work.get("release_check", {}).pop("tried_repairs", None)
+        work.get("independent_check", {}).pop("tried_repairs", None)
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
         if renew:
@@ -1076,6 +1131,7 @@ class AgentsRepository:
         file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
         coding_permissions: list[CodingPermission] | None = None,
         python_release: str | None = None, require_release_approval: bool = False,
+        independent_acceptance: bool = False,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -1095,6 +1151,8 @@ class AgentsRepository:
         permissions = [item for item in CODING_PERMISSIONS if coding_permissions is None or item in coding_permissions]
         if type(require_release_approval) is not bool or (require_release_approval and python_release is None):
             raise AgentTaskError("Publication approval requires a verified Python ZIP.")
+        if type(independent_acceptance) is not bool or (independent_acceptance and python_release is None):
+            raise AgentTaskError("Independent acceptance requires a verified Python ZIP.")
         if python_release is not None:
             validate_python_release(python_release, coding_workspace=coding_workspace, coding_permissions=permissions)
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
@@ -1171,6 +1229,8 @@ class AgentsRepository:
                     work_step["coding_permissions"] = permissions
                 if python_release is not None:
                     work_step["python_release"] = python_release
+                    if independent_acceptance:
+                        work_step["independent_check"] = {}
                     if require_release_approval:
                         work_step["require_release_approval"] = True
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"
@@ -1979,6 +2039,8 @@ class AgentsRepository:
         )
         plan, work, review = record["steps"]
         plan.setdefault("directions", []).append({"instruction": instruction, "created_at": now})
+        if "independent_check" in work:
+            work["independent_check"] = {}
         # Keep enough context for follow-up changes to ordinary text assignments
         # without replaying a superseded checkpoint as an action.
         last = work["result"] or next((item["summary"] for item in reversed(work.get("work_checkpoints", ()))), "")
@@ -2066,10 +2128,11 @@ class AgentsRepository:
                 # An explicit owner retry keeps the diagnosis and starts a
                 # fresh investigation. Worker restarts preserve cycle detection.
                 work = next(step for step in record["steps"] if step["id"] == "research")
-                if check := work.get("release_check"):
-                    check.pop("repeats", None)
-                    check.pop("outcomes", None)
-                    check.pop("tried_repairs", None)
+                for key in ("release_check", "independent_check"):
+                    if check := work.get(key):
+                        check.pop("repeats", None)
+                        check.pop("outcomes", None)
+                        check.pop("tried_repairs", None)
             if action in {"approve", "decline"}:
                 if not approval or approval["status"] != "pending" or approval["id"] != approval_id:
                     raise AgentTaskConflictError("This ZIP approval is no longer pending.")
@@ -2128,6 +2191,8 @@ class AgentsRepository:
                             if record.get("python_release"):
                                 step.pop("test_result", None)
                             step.pop("release_check", None)
+                            if "independent_check" in step:
+                                step["independent_check"] = {}
                             step.pop("release_download", None)
                 else:
                     work_step = next(step for step in record["steps"] if step["id"] == "research")

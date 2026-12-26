@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 25, 2026 · Measurements collected July–December 2026
+Updated December 26, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -639,6 +639,24 @@ player marker onscreen after movement. Reaching the exit on turn six also
 resets the player before marking the game won. Neither issue affects the
 recorded five-move second loop. This single successful repair and delivery
 run provides no head-to-head comparison with Qwen 3.8.
+
+### Qwen 4 Dungeon build on Tower, December 25
+
+The local `qwen4:latest` Agent delivered a nine-file Python dungeon game
+on attempt 1. One test failed on revision 14. Revision 16 passed all
+22 tests and a separate replay of the three root acceptance tests with
+no skips. The full suite calls the breadth-first solver on 120 seeds.
+The separate replay checks reachability on 100 seeds and plays ten of
+those routes through the engine.
+
+Static inspection of the downloaded ZIP found two gaps. The documented
+`python -m dungeon` command lacks a package entry point. The solver opens
+doors on the supplied grid, so the startup check and the root replay can
+unlock the winning route before the player moves. A unit test even
+expects that side effect. For generated games, check the actual launch
+command and replay on an untouched map. Verify that a locked door blocks
+a move before collecting its key. These checks address behavior the
+agent's own passing tests missed.
 
 ### Q4, Q8, and multi-token prediction
 

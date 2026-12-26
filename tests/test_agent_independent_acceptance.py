@@ -1,0 +1,314 @@
+"""A real Agent lease, local transport fixture, worker socket, SQLite checkpoints and ZIP publication."""
+from __future__ import annotations
+
+import json
+import zipfile
+
+import httpx
+import pytest
+from test_agent_executor import _answer, _coding_call, _coding_status, _content_requests
+from test_agent_executor import file_state as file_state
+from test_agent_executor import state as state
+from test_agent_python_release import _output, _proposal, _result
+from test_agent_release_approval import _restart, _unpublished
+from test_agent_test_receipts import _issue, _receipt
+from test_agent_test_worker import _worker
+from test_coding_workspaces import _edit, _snapshot
+
+from audrey.agent_independent_author import AUTHOR_FORMAT
+from audrey.agent_runtime import AgentRuntime
+
+# The builder's passing test misses the zero-only implementation.
+_BUILDER = """import unittest
+from counter import count
+
+class BuilderOnly(unittest.TestCase):
+    def test_empty(self):
+        self.assertEqual(count([]), 0)
+"""
+_REVIEWER = """import unittest
+from counter import count
+
+class IndependentUse(unittest.TestCase):
+    def test_repetition(self):
+        self.assertEqual(count(['a', 'a']), 2)
+    def test_unchanged(self):
+        items = [3, 4]
+        count(items)
+        self.assertEqual(items, [3, 4])
+"""
+_CHALLENGE = _answer(json.dumps({"source": _REVIEWER}))
+_FILES = {
+    "counter.py": "def count(items): return 0\n",
+    "test_acceptance.py": _BUILDER,
+    "README.md": "Call counter.count(items).",
+}
+
+
+async def _create(s, *, private=False, approval=False, files=None, objective=None):
+    s.app.state.cfg.raw["private_processing"] = {"enabled": True}
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Counter", private_required=private)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        response = await client.post("/api/agents", json={
+            "objective": objective or "Count all items including repetitions. Never modify the input.",
+            "project_id": project.project_id, "coding_workspace": True, "python_release": "library.zip",
+            "require_release_approval": approval, "request_id": "independent",
+        })
+        assert response.status_code == 201, response.text
+        task = response.json()
+        assert task["independent_acceptance"] and "independent_result" not in task
+    s.responses.extend([
+        _answer("Builder plan marker"),
+        _coding_call(action="apply", expected_revision=0,
+                     changes=[{"path": key, "content": text} for key, text in (files or _FILES).items()]),
+        _coding_call(action="test", revision=1),
+        _answer("Builder report marker"),
+    ])
+    return {"user_id": s.owner.user_id, "task_id": task["id"]}
+
+
+def _authors(s):
+    return [payload for payload in _content_requests(s) if payload.get("format") == AUTHOR_FORMAT]
+
+
+def _independent(job, **changes):
+    return _receipt(**{
+        "revision": job["revision"], "preset": job["preset"], "tests_run": 2, "skipped": 0,
+        "output": "independent output", **changes,
+    })
+
+
+def _failure(job):
+    return _independent(job, status="failed", failures=1, exit_code=1, omitted_issues=0, issues=[_issue(
+        test_id="test_acceptance.py::IndependentUse.test_repetition", path="test_acceptance.py", line=6,
+        message="0 != 2",
+    )])
+
+
+async def test_missing_documented_entry_point_returns_to_editing_and_creates_new_file(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s, files={
+        "counter/__init__.py": "def count(items): return len(items)\n",
+        "test_acceptance.py": _BUILDER, "README.md": "Run the command\npython -m counter a b\n",
+    }, objective="Supply a command line tool and a library for counting items.")
+    launch = """import unittest, sys, runpy, io, contextlib
+from counter import count
+
+class IndependentUse(unittest.TestCase):
+    def test_repetition(self):
+        self.assertEqual(count(['a', 'a']), 2)
+    def test_command(self):
+        out = io.StringIO()
+        original = sys.argv
+        try:
+            sys.argv = ['counter', 'a', 'b']
+            with contextlib.redirect_stdout(out):
+                runpy.run_module('counter', run_name='__main__')
+        finally:
+            sys.argv = original
+        self.assertEqual(out.getvalue().strip(), '2')
+"""
+    s.responses.extend([
+        _CHALLENGE,  # This would pass, but it ignored the launch example.
+        _answer(json.dumps({"source": launch})),
+        _proposal(action="skip", old_text="", new_text="", path=""),
+        _coding_call(action="apply", expected_revision=1, changes=[{
+            "path": "counter/__main__.py", "content": "import sys\nfrom counter import count\nprint(count(sys.argv[1:]))\n",
+        }]),
+        _answer("Checked the new entry point."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        if "counter/__main__.py" in job["files"]:
+            return _independent(job)
+        return _independent(job, status="failed", errors=1, exit_code=1, omitted_issues=0, issues=[_issue(
+            kind="error", exception="ImportError", test_id="test_acceptance.py::IndependentUse.test_command",
+            path="test_acceptance.py", line=13, message="No module named counter.__main__",
+        )])
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed", (saved["error"], s.responses)
+    assert len(jobs) == 6 and jobs[2]["files"]["test_acceptance.py"] == jobs[5]["files"]["test_acceptance.py"] == launch
+    assert "counter/__main__.py" not in jobs[0]["files"] and "counter/__main__.py" in jobs[5]["files"]
+    assert len(_authors(s)) == 2 and not s.responses
+    investigation, = [json.loads(msg["content"])["independent_checks"]
+                      for req in _content_requests(s) for msg in req["messages"]
+                      if msg["role"] == "user" and '"failed_excerpt"' in msg["content"]]
+    assert "runpy.run_module" in investigation["failed_excerpt"]["text"]
+    assert not investigation["failure_locations"]
+    assert "outside the Project" in investigation["test_origin"]
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_fresh_role_catches_uncovered_behavior_repairs_then_replays_same_checks(
+    file_state, tmp_path, monkeypatch, private,
+):
+    s = file_state
+    owner = await _create(s, private=private)
+    s.responses.extend([_CHALLENGE, _proposal(), _answer("Corrections reviewed."), _coding_status()])
+
+    async def answer(job):
+        assert not s.app.state.gate.pressure_snapshot()["in_use"]
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job, output="original test console")
+        return _failure(job) if "return 0" in job["files"]["counter.py"] else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed", (saved["error"], s.responses)
+    assert not s.responses
+    reviewer, = _authors(s)
+    prompt = json.dumps(reviewer["messages"])
+    assert "including repetitions" in prompt and "counter.count" in prompt
+    assert all(text not in prompt for text in (
+        "BuilderOnly", "Builder report marker", "Builder plan marker", "original test console", "return 0",
+    ))
+    assert reviewer["model"] == "qwen4:latest" and not reviewer.get("tools") and not s.tool_requests
+    repair = next(payload for payload in _content_requests(s) if "old_text" in payload.get("format", {}).get("properties", {}))
+    assert "IndependentUse" in str(repair) and "BuilderOnly" not in str(repair)
+    assert [(job["revision"], job["preset"]) for job in jobs] == [
+        (rev, preset) for rev in (1, 2) for preset in ("python-unittest", "python-acceptance", "python-acceptance")
+    ]
+    for full, replay, independent in (jobs[:3], jobs[3:]):
+        assert full["files"] == replay["files"]
+        assert independent["files"] == {**full["files"], "test_acceptance.py": _REVIEWER}
+    assert "2 independent checks passed" in saved["result"]
+    assert "Independent checks failed at revision 1" in saved["result"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
+        detail = await client.get(f"/api/agents/{owner['task_id']}")
+        listing = await client.get("/api/agents")
+    assert detail.status_code == listing.status_code == 200
+    assert "independent output" not in listing.text and "IndependentUse" not in detail.text
+    assert detail.json()["independent_result"]["revision"] == 2 and detail.json()["independent_result"]["current"]
+    output, = saved["outputs"]
+    assert output["workspace_revision"] == 2
+    with zipfile.ZipFile(_output(s, output["file_id"])) as archive:
+        tree = {path: archive.read(path).decode() for path in archive.namelist()}
+    assert tree == jobs[3]["files"] == {**_FILES, "counter.py": "def count(items): return len(items)\n"}
+
+
+@pytest.mark.parametrize("outcome", ["skipped", "one", "timeout", "mismatched", "malformed"])
+async def test_unverified_challenge_never_reaches_approval_or_publication(file_state, tmp_path, monkeypatch, outcome):
+    s = file_state
+    owner = await _create(s, approval=True)
+    if outcome == "malformed":
+        s.responses.extend([_answer("partial", done_reason="length"), _answer('{"source":"pass"}')])
+    else:
+        s.responses.append(_CHALLENGE)
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        return _independent(job, **{
+            "skipped": {"skipped": 1}, "one": {"tests_run": 1},
+            "timeout": {"status": "timeout", "exit_code": None, "tests_run": 0},
+            "mismatched": {"revision": 5},
+        }[outcome])
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    stopped = await s.store.agents.get(**owner)
+    assert stopped["status"] == "paused" and "independent" in stopped["error"].lower(), stopped["error"]
+    assert len(jobs) == (2 if outcome == "malformed" else 3)
+    assert len(_authors(s)) == (2 if outcome == "malformed" else 1)
+    assert "release_approval" not in stopped
+    _unpublished(s, stopped)
+
+
+async def test_retry_after_worker_interruption_uses_pin_and_approval_requires_rechecked_archive(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s, approval=True)
+    s.responses.extend([_answer("empty", done_reason="length"), _CHALLENGE])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        if len(jobs) == 3:
+            return {"error": "invalid_result"}
+        return _failure(job) if job["revision"] == 1 else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        stopped = await s.store.agents.get(**owner)
+        assert stopped["status"] == "paused" and "independent_result" not in stopped
+        assert "release_approval" not in stopped and len(jobs) == 3
+        _unpublished(s, stopped)
+        with _restart(s) as runtime:
+            await s.store.agents.control(**owner, expected_revision=stopped["revision"], action="resume")
+            s.responses.extend([_proposal(), _answer("Reviewed."), _coding_status()])
+            assert await runtime.run_once()
+            pending = await s.store.agents.get(**owner)
+            assert pending["status"] == "paused" and pending["approval_pending"], pending["error"]
+            assert pending["release_approval"]["revision"] == 2
+            assert jobs[2] == jobs[3] and len(jobs) == 7
+            assert jobs[-1]["files"]["test_acceptance.py"] == _REVIEWER
+            assert len(_authors(s)) == 2 and not s.responses
+            _unpublished(s, pending)
+            await s.store.agents.control(**owner, expected_revision=pending["revision"], action="approve",
+                                         approval_id=pending["release_approval"]["id"])
+            calls = len(_content_requests(s))
+            assert await runtime.run_once()
+            saved = await s.store.agents.get(**owner)
+            assert saved["status"] == "completed" and len(saved["outputs"]) == 1
+            assert len(_content_requests(s)) == calls and len(jobs) == 7
+
+
+async def test_ordinary_review_edit_replays_fixed_checks_and_failure_requires_another_repair(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s)
+    s.responses.extend([
+        _CHALLENGE, _coding_call(action="replace", expected_revision=1, path="counter.py",
+                                 old_text="return 0", new_text="return 1"),
+        _answer("Revised."), _proposal(old_text="return 1"), _answer("Rechecked."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        return _failure(job) if job["revision"] == 2 else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed", (saved["error"], s.responses)
+    assert [job["revision"] for job in jobs if job["files"]["test_acceptance.py"] == _REVIEWER] == [1, 2, 3]
+    assert len(jobs) == 9 and len(_authors(s)) == 1
+    assert [output["workspace_revision"] for output in saved["outputs"]] == [3]
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "workspace_edit"])
+async def test_late_independent_receipt_cannot_publish(file_state, tmp_path, monkeypatch, interrupt):
+    s = file_state
+    owner = await _create(s)
+    s.responses.append(_CHALLENGE)
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        task = await s.store.agents.get(**owner)
+        if interrupt == "cancel":
+            await s.store.agents.control(**owner, expected_revision=task["revision"], action="cancel")
+        else:
+            _edit(s.store, user_id=owner["user_id"], project_id=task["project_context"]["project_id"],
+                  expected_revision=1, changes={"counter.py": "other = 1"})
+        return _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert len(jobs) == 3 and "independent_result" not in saved
+    assert saved["status"] == ("cancelled" if interrupt == "cancel" else "failed")
+    project = _snapshot(s.store, user_id=owner["user_id"], project_id=saved["project_context"]["project_id"])
+    assert project["files"]["test_acceptance.py"] == _BUILDER
+    _unpublished(s, saved)

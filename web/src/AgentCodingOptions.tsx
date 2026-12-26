@@ -74,7 +74,7 @@ export function AgentCodingOptions({ value, disabled, onChange }: {
     </div> : null}
     {invalid && <p id="agent-release-error" role="alert">Use a filename ending in .zip, up to 180 characters, without folders or reserved names.</p>}
     <p id="agent-coding-workspace-help">{release !== undefined
-      ? <>Audrey runs the full suite from the ZIP and separately tests <code>test_acceptance.py</code> in a fresh environment. That file is required at the project root. Both runs must find tests with no failures or skips. {value?.requireReleaseApproval && "Audrey pauses for your approval. Only the approved ZIP can be saved to My Files."}</>
+      ? <>Audrey runs the ZIP’s full suite and replays <code>test_acceptance.py</code> from the project root. A local reviewer writes independent checks against your request. All three runs must finish with no failures or skips. {value?.requireReleaseApproval && "Only the approved ZIP can be saved to My Files."}</>
       : mode?.help ?? "Choose how the agent uses your Project’s code. It can run Python unit tests in an isolated environment without internet access or extra packages."}</p>
   </div>;
 }

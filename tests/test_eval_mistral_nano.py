@@ -12,6 +12,7 @@ NEMOTRON = (
     "nemotron-3.5-bolt:latest", "nemotron-3.5-lightning:latest", "qwen4:latest", "qwen3.8:latest",
     "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud",
 )
+FLINT = ("flint-1.1:latest", "nemotron-3.5-bolt:latest", "qwen3.8:latest")
 
 
 @pytest.fixture
@@ -28,6 +29,8 @@ def suite(monkeypatch, tmp_path):
 
     def collect(*args, chat=None, rows=None, metadata=None, preset="mistral5-nano", ps=None):
         models = NEMOTRON if preset.startswith("nemotron35") else MODELS
+        if preset == "flint11-code":
+            models = FLINT
 
         def service(request):
             assert "authorization" not in request.headers
@@ -37,7 +40,7 @@ def suite(monkeypatch, tmp_path):
                     {"name": model, "digest": str(i) * 64} for i, model in enumerate(models)
                 ]})
             if request.url.path == "/api/ps":
-                assert preset.startswith("nemotron35") and ps is not None
+                assert models in (FLINT, NEMOTRON) and ps is not None
                 return ps()
             body = json.loads(request.content)
             if request.url.path == "/api/show":
@@ -240,6 +243,76 @@ def test_coding_prompts_are_matched_and_keep_checks_off_the_wire(suite):
     assert review.count("### Response F") == 16 and all(tag not in review for tag in NEMOTRON)
 
 
+def test_flint_preflight_requires_all_three_local_tags_without_inference(suite, capsys):
+    collect, _, capture = suite
+    assert collect("--check", preset="flint11-code") == 0
+    output = capsys.readouterr().out
+    assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(FLINT)
+    assert "108 planned cases · up to 111 calls including 3 warm-ups" in output
+    rows = [{"name": tag, "digest": "a" * 64} for tag in (*FLINT[1:], "kimi-k3.1-pro:cloud")]
+    assert collect(preset="flint11-code", rows=rows) == 2
+    assert "missing Ollama tags: flint-1.1:latest" in capsys.readouterr().err
+    assert collect("--models", "kimi-k3.1-pro:cloud", preset="flint11-code", rows=rows) == 2
+    assert "expected one installed local tag" in capsys.readouterr().err
+    assert collect(preset="flint11-code", metadata={"remote_model": "remote"}) == 2
+    assert "cannot verify local execution" in capsys.readouterr().err
+    assert not capture.exists()
+
+
+def test_flint_fresh_matched_challenges_and_offline_breakdown(suite):
+    import eval_coding
+
+    collect, score, capture = suite
+    seen = {model: [] for model in FLINT}
+
+    def chat(body):
+        [message] = body["messages"]
+        assert message["role"] == "user" and "tools" not in body
+        seen[body["model"]].append(message["content"])
+        return _reply("incomplete", reason="length")
+
+    assert collect(preset="flint11-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
+    manifest = json.loads(capture.read_text().splitlines()[0])
+    cases = manifest["cases"]
+    assert len(manifest["quality_rubrics"]) == 12
+    assert [{k: v for k, v in c.items() if k != "series"} for c in cases[:8]] == eval_coding.load_cases()
+    assert {c["name"] for c in cases[8:12]} == {
+        "code-stock-import", "code-cache-tests", "code-wire-resync", "code-reversible-circuit",
+    }
+    prompts = [c["prompt"] for c in cases]
+    assert prompts == prompts[:12] * 3 and len(set(prompts)) == 12
+    assert all(calls[1:] == prompts for calls in seen.values())
+    assert all(src not in case["prompt"] for case in cases for src in case["checks"].values())
+    report, answers, records = score(1)
+    assert len(records) == 108 and all(not r["ok"] for r in records)
+    assert "0/36 | 0/12 | 0/144 | 36 |" in report
+    assert report.count("| Original | 0/24 | 0/96 |") == 3
+    assert report.count("| New | 0/12 | 0/48 |") == 3
+    review = report.split("# Blind answer review")[1]
+    assert review.count("### Response C") == 36 and all(model not in review for model in FLINT)
+    assert "Blind review answer key" in answers and "Blind review answer key" not in report
+
+
+def test_flint_skips_failed_warmup_and_runs_new_checks_offline(suite):
+    collect, score, _ = suite
+    calls = []
+
+    def chat(body):
+        calls.append(body["model"])
+        if body["model"] == FLINT[0]:
+            return httpx.Response(500)
+        return _reply("class Circuit:\n    def __init__(self, n): pass")
+
+    assert collect("--only", "reversible-circuit", "--repeat", "1", preset="flint11-code",
+                   chat=chat, ps=lambda: httpx.Response(503)) == 0
+    assert calls == [FLINT[0], FLINT[1], FLINT[1], FLINT[2], FLINT[2]]
+    report, answers, rows = score(1)
+    assert "Warm-up failed" in report and "Warm-up failed" in answers
+    assert [r["model"] for r in rows] == list(FLINT[1:])
+    assert all(r["checks"]["test_graph-oracle"] is False for r in rows)
+    assert "AttributeError" in answers and "Original |" not in report
+
+
 def test_coding_runs_both_modules_offline_and_distinguishes_missing_sources(suite, monkeypatch):
     import eval_coding
 
@@ -275,8 +348,11 @@ def resolve(profiles, name):
     assert "expected 2 source blocks" in answers and "1/8 | 1 |" in report
 
 
-def test_coding_scores_partial_progress_and_consistency_from_held_out_checks(suite):
-    collect, score, _ = suite
+@pytest.mark.parametrize(("preset", "models"), [
+    ("nemotron35-code", NEMOTRON[-2:]), ("flint11-code", FLINT[:2]),
+])
+def test_coding_scores_partial_progress_and_consistency_from_held_out_checks(suite, preset, models):
+    collect, score, capture = suite
     valid = """```python
 # test_shipments.py
 import unittest
@@ -294,13 +370,21 @@ class Tests(unittest.TestCase):
 ```"""
     replies = iter([_reply("ready"), _reply(valid), _reply(valid.replace("(True, 6)", "(6,)")),
                     _reply("ready"), _reply(valid), _reply(valid)])
-    assert collect("--only", "regression-tests", "--models", ",".join(NEMOTRON[-2:]),
-                   preset="nemotron35-code", chat=lambda _: next(replies)) == 0
+    assert collect("--only", "regression-tests", "--models", ",".join(models), "--repeat", "2",
+                   preset=preset, chat=lambda _: next(replies), ps=lambda: httpx.Response(503)) == 0
+    # Fixed timings distinguish warm-ups, missed attempts and successful solutions.
+    lines = [json.loads(line) for line in capture.read_text().splitlines()]
+    for reply, seconds in zip(lines[1:], (90, 8, 14, 90, 8, 14), strict=True):
+        reply["timing"]["total_s"] = seconds
+    capture.write_text("".join(json.dumps(line) + "\n" for line in lines))
     report, answers, results = score(1)
     assert [r["ok"] for r in results] == [True, False, True, True]
     assert "1/2 | 0/1 | 7/8 | 0 |" in report and "2/2 | 1/1 | 8/8 | 0 |" in report
     assert results[1]["checks"]["test_contracts"] is False
     assert "missed defect: bool" in answers and "contracts failed" in report
+    if preset == "flint11-code":
+        assert "| Original | 1/2 | 7/8 | 22.0 | 22.0 |" in report
+        assert "| Original | 2/2 | 8/8 | 22.0 | 11.0 |" in report
 
 
 @pytest.mark.parametrize("all_failed", [True, False])

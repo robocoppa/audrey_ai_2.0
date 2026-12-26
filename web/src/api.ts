@@ -703,6 +703,8 @@ export interface AgentTask {
   directions?: Array<{ instruction: string; created_at: string }>;
   test_result?: AgentTestResult;
   acceptance_result?: AgentAcceptanceResult;
+  independent_acceptance?: true;
+  independent_result?: AgentAcceptanceResult;
   id: string;
   objective: string;
   status: AgentTaskStatus;
@@ -897,6 +899,9 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.python_release !== undefined && !validPythonRelease(task.python_release, task.coding_workspace, task.coding_permissions)) {
     throw new ApiError(502, "The saved Python ZIP request could not be read. Refresh this agent.");
   }
+  if (task?.independent_acceptance !== undefined && (task.independent_acceptance !== true || !task.python_release || task.summary)) {
+    throw new ApiError(502, "The independent check requirement could not be read. Refresh this agent.");
+  }
   if (!validReleaseApproval(task)) {
     throw new ApiError(502, "The saved ZIP approval could not be read. Refresh this agent.");
   }
@@ -906,6 +911,7 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   }
   for (const [test, expectedPreset] of [
     [task?.test_result, "python-unittest"], [task?.acceptance_result, "python-acceptance"],
+    [task?.independent_result, "python-acceptance"],
   ] as const) {
     if (test === undefined) continue;
     if (!test || typeof test !== "object" || task.coding_workspace !== true || task.summary
@@ -926,6 +932,13 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
     if (!task.python_release || suite?.status !== "passed" || suite.skipped !== 0
       || suite.revision !== task.acceptance_result.revision || suite.current !== task.acceptance_result.current) {
       throw new ApiError(502, "The acceptance replay does not match the saved Python tests. Refresh this agent.");
+    }
+  }
+  if (task.independent_result !== undefined) {
+    const replay = task.acceptance_result;
+    if (!task.independent_acceptance || replay?.status !== "passed" || replay.skipped !== 0
+      || replay.revision !== task.independent_result.revision || replay.current !== task.independent_result.current) {
+      throw new ApiError(502, "The independent checks do not match the acceptance replay. Refresh this agent.");
     }
   }
   if (Array.isArray(task?.steps)) {

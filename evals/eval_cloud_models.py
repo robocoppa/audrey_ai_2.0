@@ -49,8 +49,10 @@ NEMOTRON_MODELS = (
     "kimi-k3.1-pro:cloud",
     "nemotron-3.5-super:cloud",
 )
-_NEMOTRON_PRESETS = (NEMOTRON_PRESET, coding.PRESET)
-_GENERAL_PRESETS = (local.PRESET, *_NEMOTRON_PRESETS)
+FLINT_MODELS = ("flint-1.1:latest", "nemotron-3.5-bolt:latest", "qwen3.8:latest")
+_MIXED_PRESETS = (NEMOTRON_PRESET, coding.PRESET)
+_RESIDENCY_PRESETS = (NEMOTRON_PRESET, *coding.PRESETS)
+_GENERAL_PRESETS = (local.PRESET, *_RESIDENCY_PRESETS)
 QWEN4_PRESET = "qwen4-performance"
 CLOUD_REFRESH_PRESET = "cloud-refresh-performance"
 CLOUD_QUALITY_PRESET = "cloud-refresh-quality"
@@ -69,6 +71,7 @@ PERFORMANCE_MODELS = {
     local.PRESET: local.MODELS,
     NEMOTRON_PRESET: NEMOTRON_MODELS,
     coding.PRESET: NEMOTRON_MODELS,
+    coding.FLINT_PRESET: FLINT_MODELS,
     QWEN4_PRESET: QWEN4_MODELS,
     CLOUD_REFRESH_PRESET: _CLOUD_REFRESH_MODELS,
 }
@@ -76,6 +79,7 @@ _PERFORMANCE_TITLES = {
     local.PRESET: "Mistral 5 Nano and local alternatives",
     NEMOTRON_PRESET: "Nemotron 3.5, Qwen and Kimi",
     coding.PRESET: "Advanced Python comparison · Nemotron 3.5, Qwen and Kimi",
+    coding.FLINT_PRESET: "Advanced local Python comparison · Flint 1.1, Nemotron 3.5 Bolt and Qwen 3.8",
     QWEN4_PRESET: "Qwen 4",
     CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
 }
@@ -124,7 +128,7 @@ def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, preset:
     if missing:
         raise ValueError(f"missing Ollama tags: {', '.join(missing)}")
     if preset in _GENERAL_PRESETS:
-        local.verify_tags(client, rows, models, allow_cloud=preset in _NEMOTRON_PRESETS)
+        local.verify_tags(client, rows, models, allow_cloud=preset in _MIXED_PRESETS)
     return {tag: tags[tag] for tag in models}
 
 
@@ -194,16 +198,19 @@ def collect(args: argparse.Namespace) -> int:
     benchmark = args.preset in PERFORMANCE_MODELS
     quality = args.preset == CLOUD_QUALITY_PRESET
     general = args.preset in _GENERAL_PRESETS
-    default_repeat = 2 if quality or general else 3 if benchmark else 1
+    default_repeat = 3 if benchmark else 1
+    if quality or (general and args.preset != coding.FLINT_PRESET):
+        default_repeat = 2
     repeat = args.repeat if args.repeat is not None else default_repeat
     if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--repeat must be positive and --timeout must be positive and finite")
     if quality and args.full:
         raise ValueError("the quality preset already includes every rubric case; omit --full")
     models = _selected_models(args.models, preset=args.preset)
-    cases = coding.load_cases() if args.preset == coding.PRESET else json.loads(SUITE.read_text())
+    programming = args.preset in coding.PRESETS
+    cases = coding.load_cases(args.preset) if programming else json.loads(SUITE.read_text())
     quality_rubrics = {}
-    if args.preset == coding.PRESET:
+    if programming:
         quality_rubrics = {case["name"]: case["rubric"] for case in cases}
     elif general:
         cases = local.general_cases(cases)
@@ -266,7 +273,7 @@ def collect(args: argparse.Namespace) -> int:
                         raise ValueError(f"{kind} tag changed since preflight: {model}")
                     print(f"priming: {model}…", file=sys.stderr)
                     response = fetch(client, model, _WARMUP_PROMPT)
-                    if args.preset in _NEMOTRON_PRESETS:
+                    if args.preset in _RESIDENCY_PRESETS:
                         if response["error"]:
                             skipped.add(model)
                             print(f"Skipping {model} after warm-up failed: {response['error']}", file=sys.stderr)
@@ -481,7 +488,7 @@ def score(args: argparse.Namespace) -> int:
         raise ValueError("performance capture manifest is missing the warm-up policy")
     skipped = {
         row["model"] for row in replies
-        if preset in _NEMOTRON_PRESETS and row.get("warmup") is True and row.get("error")
+        if preset in _RESIDENCY_PRESETS and row.get("warmup") is True and row.get("error")
     }
     measured, warmups = _match_capture(cases, replies, performance=performance, skipped=skipped)
     warning = ""
@@ -516,7 +523,7 @@ def score(args: argparse.Namespace) -> int:
             result.ollama.update({
                 field: reply.get(field) for field in ("load_s", "prompt_eval_s", "eval_s", "provider_total_s")
             })
-        if preset == coding.PRESET:
+        if preset in coding.PRESETS:
             coding.assess(case, result)
         elif general:
             local.check_skills(case, reply, result)
@@ -534,11 +541,13 @@ def score(args: argparse.Namespace) -> int:
     save_json(results, args.results)
     if general:
         records = json.loads(args.results.read_text())
-        overview = coding.overview if preset == coding.PRESET else local.overview
+        overview = coding.overview if preset in coding.PRESETS else local.overview
         parts = [overview(records, list(tags), title=_PERFORMANCE_TITLES[preset])]
+        if preset == coding.FLINT_PRESET:
+            parts.append(coding.series_summary(records, cases))
         single = [row for row in records if row["skill"] != local.TOOLS]
         if single:
-            if preset in _NEMOTRON_PRESETS and (memory := _memory_report(single, warmups)):
+            if preset in _RESIDENCY_PRESETS and (memory := _memory_report(single, warmups)):
                 parts.append(memory)
             parts.append(performance_comparison(single, tags, warmups, title="Single-request"))
         rubrics = manifest["quality_rubrics"]
@@ -581,7 +590,7 @@ def main() -> int:
     collector.add_argument("--models", help="comma-separated installed Ollama tags")
     collector.add_argument("--full", action="store_true", help="use all cases for performance presets")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, help="passes per model (2 for general and quality, 3 for performance, 1 for bake-off)")
+    collector.add_argument("--repeat", type=int, help="passes per model (3 for Flint and performance, 2 for other general and quality, 1 for bake-off)")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")

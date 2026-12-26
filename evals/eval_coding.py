@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from eval_research import CaseResult
 
 PRESET = "nemotron35-code"
+FLINT_PRESET = "flint11-code"
+PRESETS = (PRESET, FLINT_PRESET)
 _FILE = re.compile(r"[a-z][a-z0-9_]*\.py")
 _HEADER = re.compile(r"#\s*(?:file:\s*)?(\S+\.py)\s*", re.I)
 _BLOCK = re.compile(r"^[ \t]*```(?:py(?:thon3?)?)?[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
@@ -25,11 +27,22 @@ _GROUP = "test_"
 _TIMEOUT = 8
 
 
-def load_cases() -> list[dict]:
+def load_cases(preset: str = PRESET) -> list[dict]:
     from cases import coding_algorithms, coding_library, coding_repair, coding_state
 
+    if preset not in PRESETS:
+        raise ValueError(f"unknown programming preset: {preset}")
+    originals = (coding_algorithms, coding_library, coding_repair, coding_state)
+    modules = originals
+    if preset == FLINT_PRESET:
+        from cases import coding_maintenance, coding_systems
+
+        modules += (coding_maintenance, coding_systems)
+
     cases = []
-    for module in (coding_algorithms, coding_library, coding_repair, coding_state):
+    for module in modules:
+        if len(module.CASES) != 2:
+            raise ValueError(f"expected two coding challenges in {module.__name__}")
         for case in module.CASES:
             files = case["files"]
             if (not files or len(files) != len(set(files)) or not all(_FILE.fullmatch(f) for f in files)
@@ -44,8 +57,10 @@ def load_cases() -> list[dict]:
                 + "'. Use ordinary imports between files. Return only the requested code."
             )
             cases.append({**case, "category": "Coding", "prompt": prompt, "allow_user_attribution": True})
-    if len(cases) != 8 or len({case["name"] for case in cases}) != len(cases):
-        raise ValueError("expected eight distinct coding challenges")
+            if preset == FLINT_PRESET:
+                cases[-1]["series"] = "Original" if module in originals else "New"
+    if len({case["name"] for case in cases}) != len(cases):
+        raise ValueError("coding challenges must have distinct names")
     return cases
 
 
@@ -158,6 +173,28 @@ def assess(case: dict, result: CaseResult) -> None:
     if failed:
         result.code_detail += " · " + " · ".join(failed)
     result.ok = result.ok and not failed
+
+
+def series_summary(records: list[dict], cases: list[dict]) -> str:
+    """Use the captured task split even if the live suite changes before a rescore."""
+    groups = defaultdict(list)
+    for row, case in zip(records, cases, strict=True):
+        groups[row["model"], case["series"]].append(row)
+    lines = [
+        "## Original and new challenges", "",
+        "Seconds per pass divides all measured request time in each set by its full passes. "
+        "It includes failed attempts and excludes warm-ups and offline checks.", "",
+        "| Model | Set | Full passes | Groups passed | Total seconds | Seconds per pass |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for (model, series), rows in groups.items():
+        passes = sum(row["ok"] for row in rows)
+        seconds = sum(row["total_s"] for row in rows)
+        checks = [v for row in rows for k, v in row["checks"].items() if k.startswith(_GROUP)]
+        per_pass = f"{seconds / passes:.1f}" if passes else "—"
+        lines.append(f"| {model} | {series} | {passes}/{len(rows)} | {checks.count(True)}/{len(checks)} | "
+                     f"{seconds:.1f} | {per_pass} |")
+    return "\n".join(lines)
 
 
 def overview(records: list[dict], models: list[str], *, title: str) -> str:

@@ -136,10 +136,16 @@ async def _pending_release(state, *, private=False):
         )
     claim = await _step(state, claim, "research")
     await repo.reserve_operation(**_lease(claim), step_id="review")
+    with state.store._lock, write_transaction(state.store._conn):
+        live = repo._lease(**_lease(claim))
+        source = "# independent test module"
+        repo.record_independent_check(live, 1, digest, source)
+        repo.record_independent_check(live, 1, digest, source, _receipt(preset="python-acceptance", skipped=0))
     await repo.request_release_approval(**_lease(claim), revision=1, report="Pending report marker")
     response = await state.client.get(f"/api/agents/{claim['id']}")
     assert response.status_code == 200 and "Pending report marker" not in response.text
     task = response.json()
+    assert task["independent_result"]["current"] and source not in response.text
     approval = task["release_approval"]
     assert task["status"] == "paused" and task["approval_pending"]
     assert approval["status"] == "pending" and approval["current"]

@@ -18,7 +18,7 @@ from audrey.agent_coding_context import (
     test_result_context,
 )
 from audrey.agent_dispatch import AgentDispatchStoppedError
-from audrey.agent_python_release import archive_snapshot, passed, repair_advice
+from audrey.agent_python_release import archive_snapshot, passed, repair_advice, verified_digest
 from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import CODING_PERMISSIONS, AgentTaskAccessError, AgentTaskError
@@ -238,8 +238,18 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
         record, _ = current()
         saved = store.agents.record_workspace_test(record, receipt, archive_sha256=digest, acceptance=acceptance)
     if digest:
-        saved["release_verified"] = passed(saved) and passed(acceptance)
-        if not saved["release_verified"]:
+        suite_passed = passed(saved) and passed(acceptance)
+        saved["release_verified"] = suite_passed
+        if suite_passed and record.get("independent_acceptance"):
+            with store._lock:
+                verified = verified_digest(_workspace_task(binding, user_id), revision)
+            saved["release_verified"] = verified == digest
+            if not saved["release_verified"]:
+                saved["release_next_step"] = (
+                    "Packaged tests passed. Audrey handles independent checks in Review. "
+                    "Retesting the same suite cannot complete independent verification."
+                )
+        if not suite_passed:
             saved["release_next_step"] = repair_advice(saved, acceptance, snapshot=snapshot)
             if source := release_repair_source(snapshot, saved, acceptance):
                 saved["repair_source"] = source

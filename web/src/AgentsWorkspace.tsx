@@ -31,7 +31,7 @@ import "./AgentsWorkspace.css";
 import { AgentOutputs, AgentReleaseDecision, AgentWorkspaceDownload } from "./AgentOutputs";
 import { AgentCodingBadge, AgentCodingOptions, type AgentCodingDraft } from "./AgentCodingOptions";
 import { AgentRecentActivity } from "./AgentRecentActivity";
-import { agentStatusLabel } from "./agentStatus";
+import { agentStatusLabel, hasApprovalEvidence } from "./agentStatus";
 import { AgentFileInputsView, AgentFilePicker } from "./AgentFileInputs";
 import { WatchesWorkspace } from "./WatchesWorkspace";
 import { ActivityWorkspace } from "./ActivityWorkspace";
@@ -54,7 +54,7 @@ function isMoving(task: AgentTask) {
 }
 
 function taskStage(task: AgentTask) {
-  if (task.approval_pending) return "Review tested ZIP";
+  if (task.approval_pending) return "Review ZIP";
   if (task.status === "waiting_for_input") return "Your answer is needed to continue";
   return stepLabel(task.steps.find((step) => step.status === "running"))
     ?? (task.status === "paused" ? "Completed steps saved" : task.status === "queued" ? "Waiting to start" : "Saved progress");
@@ -102,6 +102,8 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         // Summaries omit tests. Detail reads recheck the workspace even when the task revision stays the same.
         test_result: saved.test_result,
         acceptance_result: saved.acceptance_result,
+        independent_acceptance: saved.independent_acceptance,
+        independent_result: saved.independent_result,
         coding_workspace: task.coding_workspace ?? saved.coding_workspace,
         coding_permissions: task.coding_permissions ?? saved.coding_permissions,
         python_release: task.python_release ?? saved.python_release,
@@ -810,7 +812,8 @@ function AgentTasksWorkspace({
     if (typeof action === "object") {
       if (task.summary || !canRedirect(task)) return;
       if (action.action !== "redirect" && (!task.approval_pending || task.release_approval?.id !== action.approval_id
-        || task.release_approval.status !== "pending" || (kind === "approve" && !task.release_approval.current))) return;
+        || task.release_approval.status !== "pending")) return;
+      if (kind === "approve" && (!task.release_approval?.current || !hasApprovalEvidence(task))) return;
     }
     const navigation = navigationGeneration.current;
     busyRef.current = true;
@@ -1167,9 +1170,11 @@ function AgentTasksWorkspace({
                       <AgentRecentActivity key={selected.id} task={selected} visible={visible && !sidebarOpen} timezone={timezone} />
                     </div>
                     {selected.coding_workspace && selected.test_result ?
-                      <AgentTests key={selected.id} test={selected.test_result} timestamp={timestamp} release={Boolean(selected.python_release)} /> : null}
+                      <AgentTests key={`${selected.id}:suite`} test={selected.test_result} timestamp={timestamp} release={Boolean(selected.python_release)} /> : null}
                     {selected.acceptance_result ?
                       <AgentTests key={`${selected.id}:acceptance`} test={selected.acceptance_result} timestamp={timestamp} release /> : null}
+                    {selected.independent_result ?
+                      <AgentTests key={`${selected.id}:independent`} test={selected.independent_result} timestamp={timestamp} release independent /> : null}
                     <AgentOutputs key={`${selected.id}:${visible}`} outputs={selected.outputs} />
                     <section className="agents-result" aria-labelledby="agent-result-title">
                       <h3 id="agent-result-title" className="message-label">Result</h3>
@@ -1243,15 +1248,17 @@ function AgentTestIssues({ issues }: { issues: AgentTestIssue[] }) {
   </div>;
 }
 
-function AgentTests({ test, timestamp, release }: {
+function AgentTests({ test, timestamp, release, independent }: {
   test: AgentTestResult | AgentAcceptanceResult;
   timestamp: (value: string) => string;
   release: boolean;
+  independent?: boolean;
 }) {
-  const label = test.preset === "python-acceptance" ? "Acceptance replay" : "Python tests";
-  const skipped = release && test.status === "passed" && test.skipped > 0;
-  const status = { passed: skipped ? "Passed with skips" : "Passed", failed: "Failed", no_tests: "No tests ran", timeout: "Timed out", error: "Test error" }[test.status];
-  const tone = !test.current || skipped || test.status === "no_tests" ? "paused" : test.status === "passed" ? "completed" : "failed";
+  const label = independent ? "Independent checks" : test.preset === "python-acceptance" ? "Acceptance replay" : "Python tests";
+  const warning = test.status === "passed" && (release && test.skipped > 0 ? "Passed with skips"
+    : independent && test.tests_run < 2 ? "Insufficient checks" : "");
+  const status = { passed: warning || "Passed", failed: "Failed", no_tests: "No tests ran", timeout: "Timed out", error: "Test error" }[test.status];
+  const tone = !test.current || warning || test.status === "no_tests" ? "paused" : test.status === "passed" ? "completed" : "failed";
   const summary = [
     `Revision ${test.revision}`,
     test.current ? "" : status,
@@ -1273,6 +1280,9 @@ function AgentTests({ test, timestamp, release }: {
       {test.exit_code !== null ? ` · Exit code ${test.exit_code}` : null}
       {test.truncated ? " · Output\u00a0shortened" : null}
     </div>
+    {independent ? <p className="agents-test-info">
+      Here <code>test_acceptance.py</code> refers to the reviewer’s temporary tests. The ZIP keeps the original file.
+    </p> : null}
     {test.issues?.length ? <AgentTestIssues issues={test.issues} /> : null}
     {test.omitted_issues ? <p className="agents-test-info">
       {test.omitted_issues} {test.omitted_issues === 1 ? "issue" : "issues"} omitted from the list.

@@ -5,14 +5,16 @@ from contextlib import closing
 from pathlib import Path
 from statistics import median
 
-# Completion requires a verified download. Both checks are saved together at
-# test_result.tested_at, possibly well before the owner approves publication.
+# The suite and root replay commit together. A separate review can precede
+# a final same-revision retest. Exclude time awaiting publication approval.
 _REPORT = """
 WITH recent AS (
   SELECT task_id,user_id FROM app_agent_tasks ORDER BY updated_at DESC,task_id DESC LIMIT 20
-), verified AS (
+), releases AS (
   SELECT julianday(created_at) AS started, julianday(updated_at) AS finished,
-         julianday(json_extract(steps_json,'$[1].test_result.tested_at')) AS tested
+         julianday(json_extract(steps_json,'$[1].test_result.tested_at')) AS paired_at,
+         json_type(steps_json,'$[1].independent_check') IS NULL AS legacy,
+         julianday(json_extract(steps_json,'$[1].independent_check.receipt.tested_at')) AS reviewed_at
   FROM recent JOIN app_agent_tasks USING(task_id,user_id)
   WHERE status='completed' AND coding_workspace=1 AND json_valid(steps_json)
     AND json_type(steps_json,'$[1].python_release')='text'
@@ -20,6 +22,21 @@ WITH recent AS (
     AND json_extract(steps_json,'$[1].release_check.acceptance.status')='passed'
     AND json_extract(steps_json,'$[1].test_result.revision')=json_extract(steps_json,'$[1].release_check.acceptance.revision')
     AND json_extract(steps_json,'$[1].release_check.sha256')=json_extract(steps_json,'$[2].release_download.sha256')
+    AND (json_type(steps_json,'$[1].independent_check') IS NULL OR (
+      json_extract(steps_json,'$[1].independent_check.sha256')=json_extract(steps_json,'$[1].release_check.sha256')
+      AND json_extract(steps_json,'$[1].independent_check.receipt.revision')=json_extract(steps_json,'$[1].test_result.revision')
+      AND json_extract(steps_json,'$[1].independent_check.receipt.preset')='python-acceptance'
+      AND json_extract(steps_json,'$[1].independent_check.receipt.status')='passed'
+      AND json_extract(steps_json,'$[1].independent_check.receipt.exit_code')=0
+      AND json_extract(steps_json,'$[1].independent_check.receipt.tests_run')>=2
+      AND json_extract(steps_json,'$[1].independent_check.receipt.skipped')=0
+      AND json_extract(steps_json,'$[1].independent_check.receipt.failures')=0
+      AND json_extract(steps_json,'$[1].independent_check.receipt.errors')=0
+    ))
+), verified AS (
+  SELECT started, CASE WHEN legacy THEN paired_at ELSE max(paired_at,reviewed_at) END AS tested
+  FROM releases
+  WHERE paired_at BETWEEN started AND finished AND (legacy OR reviewed_at BETWEEN started AND finished)
 ), receipts AS (
   SELECT task_id,kind,state,json_type(receipt_json,'$.changed') AS changed,
          json_extract(receipt_json,'$.revision') AS revision
@@ -41,7 +58,7 @@ WITH recent AS (
 SELECT (SELECT count(*) FROM recent) AS agents, actions.*, questions.*,
        (SELECT coalesce(sum(extra),0) FROM repeats) AS repeated,
        (tested-started)*86400 AS seconds
-FROM actions CROSS JOIN questions LEFT JOIN verified ON tested BETWEEN started AND finished
+FROM actions CROSS JOIN questions LEFT JOIN verified ON TRUE
 ORDER BY tested DESC
 """
 

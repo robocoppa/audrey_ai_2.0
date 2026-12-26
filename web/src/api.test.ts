@@ -719,6 +719,34 @@ describe("saved agent task requests", () => {
     ]) await expect(read(patch)).rejects.toThrow("saved test result");
   });
 
+  it("binds independent checks to a requested ZIP and the matching clean replay", async () => {
+    const suite = { revision: 7, preset: "python-unittest", status: "passed", exit_code: 0, tests_run: 3,
+      failures: 0, errors: 0, skipped: 0, duration_ms: 100, output: "OK", truncated: false, tested_at: progress.saved_at, current: true };
+    const replay = { ...suite, preset: "python-acceptance" };
+    const independent = { ...replay, tests_run: 2, status: "failed", errors: 1, exit_code: 1, output: "Launch failed" };
+    const saved = { coding_workspace: true, python_release: "release.zip", independent_acceptance: true,
+      test_result: suite, acceptance_result: replay, independent_result: independent };
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const read = (patch: object) => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...saved, ...patch }));
+      return getAgentTask("owned");
+    };
+    expect(await read({})).toEqual(saved);
+    expect((await read({ independent_result: undefined })).independent_acceptance).toBe(true);
+    const stale = { ...independent, current: false };
+    expect((await read({ test_result: { ...suite, current: false }, acceptance_result: { ...replay, current: false },
+      independent_result: stale })).independent_result).toEqual(stale);
+    for (const patch of [
+      { independent_acceptance: false }, { independent_acceptance: undefined }, { python_release: undefined },
+      { summary: true }, { acceptance_result: undefined }, { acceptance_result: { ...replay, skipped: 1 } },
+      { acceptance_result: independent }, { independent_result: stale }, { independent_result: { ...independent, revision: 8 } },
+    ]) await expect(read(patch)).rejects.toThrow(/independent check/);
+    for (const result of [suite, null, { ...independent, output: "x".repeat(4097) }, { ...independent, tested_at: "never" }]) {
+      await expect(read({ independent_result: result })).rejects.toThrow("saved test result");
+    }
+  });
+
   it("checks structured Python diagnostics against the recorded totals and bounds", async () => {
     const issue = { test_id: "tests/sample.py::Suite.test_parse", kind: "failure",
       exception: "AssertionError", message: "Expected 42", path: "pkg/parser.py", line: 17 };
