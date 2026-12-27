@@ -44,12 +44,16 @@ export function ScrollToLatest() {
       const dockHeight = dock?.getBoundingClientRect().height ?? 0;
       viewport.style.setProperty("--composer-dock-height", `${Math.ceil(dockHeight + 16)}px`);
       const composerHeight = dock?.querySelector(".composer")?.getBoundingClientRect().height ?? 0;
+      const queue = dock?.querySelector(".message-queue");
+      const queueHeight = queue
+        ? queue.getBoundingClientRect().height + (parseFloat(getComputedStyle(queue).marginBottom) || 0)
+        : 0;
       const padding = (parseFloat(viewportStyle.paddingTop) || 0)
         + (parseFloat(viewportStyle.paddingBottom) || 0)
         + (parseFloat(dockStyle?.paddingTop ?? "") || 0)
         + (parseFloat(dockStyle?.paddingBottom ?? "") || 0)
         + (parseFloat(dockStyle?.marginTop ?? "") || 0);
-      const availableHeight = Math.max(0, viewport.clientHeight - composerHeight - padding);
+      const availableHeight = Math.max(0, viewport.clientHeight - composerHeight - queueHeight - padding);
       const messageHeight = first && last
         ? last.getBoundingClientRect().bottom - first.getBoundingClientRect().top
         : 0;

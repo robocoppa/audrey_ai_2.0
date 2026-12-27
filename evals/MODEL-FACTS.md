@@ -21,11 +21,10 @@ conclusion. It is a small practical study, not a general leaderboard.
   one round. The two Qwens ran under different GPU memory conditions.
   In the earlier mixed comparison Kimi K3.1 Pro led with 15/16 passes.
 
-- **Private** pairs Qwen 4 with the small Qwen 3.5 4B already used for
-  routing and titles. Qwen 4 handles local tools and combines the drafts.
-  Qwen 3.5 contributes an independent reading. Its routing scores do not
-  establish drafting quality. The new pairing awaits live verification.
-  Qwen 3.8 remains available for direct selection.
+- **Private** pairs Qwen 4 with Nemotron 3.5 Bolt for reasoning, coding
+  and code review. Qwen 3.5 4B drafts for general chat and covers for
+  an absent or cooling Bolt. Qwen 4 handles local tools and combines the
+  drafts. Panel quality and latency still need a live comparison.
 
 - **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
   benchmark median excludes warm-up. In one 681.7s Private turn, five
@@ -83,8 +82,8 @@ exact reproduction of older runs.
 
 **Current local models, December 27.** Qwen 4 and Qwen 3.8 use the mainline
 `:latest` tags. The extra Qwen 3.8 quantization and context tags were retired.
-Qwen 3.5 4B classifies requests, titles chats and drafts alongside Qwen 4
-on local text panels. Qwen3-VL 32B handles
+Qwen 3.5 4B classifies requests, titles chats and drafts for general Private
+chat. Nemotron 3.5 Bolt drafts for Private reasoning and code. Qwen3-VL 32B handles
 images and video frames. Document search uses Qwen3 Embedding 4B and
 conversation search uses Nomic Embed Text.
 
@@ -339,14 +338,19 @@ reasoning. Kimi K3.1 Pro is next for Fast coding if Qwen 4 is unavailable.
 Agents and Watches stay on local Qwen 4. Qwen 3.8 is a direct option.
 
 Private sends the complete request to two verified local models. Qwen 3.5
-4B drafts independently without tools. Qwen 4 can use local tools including
-file creation and then synthesizes both answers. The smaller model backs up
-text synthesis. Tax review keeps its separate Qwen 4 tool loop.
+4B drafts independently for general chat. Nemotron 3.5 Bolt takes that
+role for reasoning, code generation and code review. If Bolt is absent or
+cooling down, Qwen 3.5 4B covers those tasks. Only Qwen 4 can use local
+tools, including file creation. It runs last and synthesizes both drafts.
+The selected peer backs up text synthesis. Tax review keeps its separate
+Qwen 4 tool loop.
 
-The choice reuses a model already needed for classification and titles.
-Qwen 3.5 4B used about 4.2 GB of GPU memory in a routing probe. Its ability
-to help a stronger model produce better answers remains unmeasured. Compare
-answer quality and placement under actual load before drawing conclusions.
+Bolt passed 37/48 first-attempt Python check groups, close to Qwen 4's
+38/48, and handled both capacity calculations in the broader evaluation.
+It also assumed staging reflected production and took several minutes on
+some tasks. A second draft can still repeat the same mistake. Qwen 3.5 4B
+used about 4.2 GB of GPU memory in a routing probe. Its benefit as a drafter
+remains unmeasured. Compare complete turns, load times and GPU placement.
 An idle Tower snapshot on December 27 showed 22,607 and 24,134 MiB free on
 the two cards, with no Ollama models loaded.
 
@@ -358,7 +362,7 @@ than 640 ms. It assumed a different build on staging. Neither the staging build
 nor the statistic behind 180 ms was given. Check conclusions against the
 original observations even when a response starts with a sound caveat.
 
-The Local API text panels use the same pair. Mixed Deep uses Qwen 4
+The Local API text panels pair Qwen 3.5 4B with Qwen 4. Mixed Deep uses Qwen 4
 for its local text draft and as backup for GLM 5.4 synthesis. Cloud uses
 Kimi K3.1 Pro for synthesis. Research uses GLM 5.4 to verify and write,
 DeepSeek to fact-check and Qwen 4 as its local text researcher.
@@ -384,7 +388,7 @@ same tool access and track reloads before ranking Private speed.
 
 ### Muse Glimmer 1.5 compared with local models, December 20
 
-**The local general and reasoning panels use 1.5 with default thinking.**
+**The December 20 general and reasoning panels used 1.5 with default thinking.**
 With default thinking, `muse-glimmer-1.5:latest` gave the strongest synthesis
 of two conflicting measurements. It preserved the test conditions and proposed
 a matched retest. With thinking off it prematurely favored staging. Both

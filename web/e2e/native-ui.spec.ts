@@ -3219,6 +3219,162 @@ test("exports archived chat and durably deletes Audrey data", async ({ page }) =
 
 
 
+test("keeps a two-message queue in its chat and sends edited follow-ups in order", async ({ page }) => {
+  const agent = await installNavigableAgent(page);
+  await mockAudreyApi(page);
+  await page.route(/\/api\/conversations\?/u, (route) => json(route, {
+    items: [browserConversation("Running conversation"), { ...browserConversation("Other chat"), id: "con_other" }],
+    next_cursor: null,
+  }));
+  await page.route("**/api/conversations/con_other/messages?*", (route) => json(route, { items: [], next_cursor: null }));
+  await page.goto("./");
+
+  const composer = page.getByRole("textbox", { name: "Ask Audrey" });
+  const add = page.getByRole("button", { name: "Queue message" });
+  const queue = page.getByRole("region", { name: "Message queue" });
+  await composer.fill("Plan a weekend trip.");
+  await composer.press("Enter");
+  await expect(page.getByText("Preparing the background answer")).toBeVisible();
+  await expect(add).toBeDisabled();
+  await composer.fill("Include a hike.");
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("");
+  await composer.fill("Suggest a campsite.");
+  await add.click();
+  await expect(queue).toContainText("Suggest a campsite.");
+  await expect(composer).toHaveValue("");
+
+  await composer.fill("Keep this draft.");
+  await expect(add).toBeDisabled();
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("Keep this draft.");
+  await expect(queue.getByRole("button", { name: /^Edit queued message /u })).toHaveCount(2);
+  await queue.getByRole("button", { name: "Edit queued message 1" }).click();
+  const editor = queue.getByRole("textbox", { name: "Queued message 1" });
+  await expect(editor).toHaveValue("Include a hike.");
+  await editor.fill("Include an easy hike.");
+  await queue.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(queue).toContainText("Include an easy hike.");
+  await agent.expectSent("Plan a weekend trip.");
+
+  await page.getByRole("button", { name: /^Other chat/u }).click();
+  await expect(page.getByRole("heading", { name: "Other chat" })).toBeVisible();
+  await expect(queue).toBeHidden();
+  await expect(composer).toHaveValue("");
+  await page.getByRole("button", { name: /^Running conversation/u }).click();
+  await expect(queue).toContainText("Include an easy hike.");
+  await expect(composer).toHaveValue("Keep this draft.");
+  await agent.finish();
+  await agent.expectSent("Plan a weekend trip.", "Include an easy hike.");
+  await expect(queue).toContainText("Suggest a campsite.");
+  await queue.getByRole("button", { name: "Edit queued message 1" }).click();
+  await expect(editor).toHaveValue("Suggest a campsite.");
+  await editor.fill("Suggest a hotel.");
+  await queue.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(queue).toContainText("Suggest a campsite.");
+  await agent.finish();
+  await agent.expectSent("Plan a weekend trip.", "Include an easy hike.", "Suggest a campsite.");
+  await agent.finish();
+  await expect(page.getByText("Reply to turn 3.")).toBeVisible();
+  await expect(page.getByText("Background response survived navigation.")).toBeVisible();
+  await expect(page.getByText("Reply to turn 2.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await expect(queue).toBeHidden();
+  await expect(composer).toHaveValue("Keep this draft.");
+  await agent.expectSent("Plan a weekend trip.", "Include an easy hike.", "Suggest a campsite.");
+});
+
+test("pauses the message queue on Stop and resumes only the remaining follow-up on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const agent = await installNavigableAgent(page);
+  await mockAudreyApi(page);
+  let cancelled = false;
+  await page.route("**/api/runs/run_navigation_1/cancel", (route) => {
+    cancelled = route.request().method() === "POST";
+    return json(route, { id: "run_navigation_1", conversation_id: CONVERSATION_ID, status: "cancelled" });
+  });
+  await page.goto("./");
+  const composer = page.getByRole("textbox", { name: "Ask Audrey" });
+  const queue = page.getByRole("region", { name: "Message queue" });
+  await composer.fill("Begin planning.");
+  await composer.press("Enter");
+  await expect(page.getByText("Preparing the background answer")).toBeVisible();
+  for (const text of ["Keep this follow-up.", "Remove this follow-up."]) {
+    await composer.fill(text);
+    await page.getByRole("button", { name: "Queue message" }).click();
+    await expect(queue).toContainText(text);
+  }
+
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  const remove = queue.getByRole("button", { name: "Remove queued message 2" });
+  await expectInViewport(page, stop);
+  await expectInViewport(page, remove);
+  await queue.getByRole("button", { name: "Edit queued message 2" }).click();
+  const editor = queue.getByRole("textbox", { name: "Queued message 2" });
+  await editor.fill("Long text ".repeat(60));
+  await expectInViewport(page, editor);
+  await expectInViewport(page, queue.getByRole("button", { name: "Save", exact: true }));
+  await editor.press("Escape");
+  await expect(queue).toContainText("Remove this follow-up.");
+  await stop.click();
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect.poll(() => cancelled).toBe(true);
+  await remove.click();
+  await expect(queue).not.toContainText("Remove this follow-up.");
+  await expect(queue).toContainText("Keep this follow-up.");
+  await agent.expectSent("Begin planning.");
+  await page.getByRole("button", { name: "Resume queue" }).click();
+  await agent.expectSent("Begin planning.", "Keep this follow-up.");
+  await agent.finish();
+  await expect(page.getByText("Reply to turn 2.")).toBeVisible();
+  await expect(stop).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(queue).toBeHidden();
+  await agent.expectSent("Begin planning.", "Keep this follow-up.");
+});
+
+test("holds the message queue mid-edit and retries only the failed text without reattaching files", async ({ page }) => {
+  const agent = await installNavigableAgent(page);
+  await mockAudreyApi(page);
+  const file = browserFile("file_notes", "notes.txt", 28);
+  await page.route("**/api/files**", (route) => json(route, browserFileListing([file])));
+  await page.goto("./");
+  await page.getByRole("button", { name: "Add files", exact: true }).click();
+  await page.getByRole("region", { name: "Choose attachments" }).getByRole("button", { name: /notes\.txt/ }).click();
+  const composer = page.getByRole("textbox", { name: "Ask Audrey" });
+  await composer.fill("Summarize my notes.");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Preparing the background answer")).toBeVisible();
+  await composer.fill("Draft");
+  await composer.press("Enter");
+  await composer.fill("Next");
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "Edit queued message 1" }).click();
+  const editor = page.getByRole("textbox", { name: "Queued message 1" });
+  await editor.fill("  ");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await agent.finish();
+  await expect(page.getByText("Background response survived navigation.")).toBeVisible();
+  await agent.expectSent("Summarize my notes.");
+  await editor.fill("Rewrite");
+  await editor.press("Shift+Enter");
+  await editor.pressSequentially("as bullets");
+  await editor.press("Enter");
+  await agent.expectSent("Summarize my notes.", "Rewrite\nas bullets");
+  await agent.fail();
+  await expect(page.getByRole("button", { name: "Resume queue" })).toBeEnabled();
+  await agent.expectSent("Summarize my notes.", "Rewrite\nas bullets");
+  await page.getByRole("button", { name: "Retry last question" }).click();
+  await agent.expectSent("Summarize my notes.", "Rewrite\nas bullets", "Rewrite\nas bullets");
+  await agent.finish();
+  await agent.expectSent("Summarize my notes.", "Rewrite\nas bullets", "Rewrite\nas bullets", "Next");
+  const requests = await page.evaluate(() => (window as NavigableAgentWindow).__navigationRequests);
+  expect(requests[0]).toHaveProperty("attachmentIds", ["file_notes"]);
+  for (const request of requests.slice(1)) expect(request).not.toHaveProperty("attachmentIds");
+  await agent.finish();
+  await expect(page.getByText("Reply to turn 4.")).toBeVisible();
+});
+
 test("cancels an active browser run without leaving an error state", async ({ page }) => {
   await installHangingAgent(page);
   await mockAudreyApi(page);
@@ -4588,6 +4744,7 @@ test("retries a failed attached question as a fresh owner-bound turn", async ({ 
 });
 
 test("remounts a recovered answer as soon as the durable run finishes", async ({ page }) => {
+  const agent = await installNavigableAgent(page);
   let status: "running" | "succeeded" = "running";
   const userMessage = {
     id: "msg_recovered_user", run_id: "run_recovered", sequence: 1,
@@ -4631,12 +4788,23 @@ test("remounts a recovered answer as soon as the durable run finishes", async ({
   const recoveredStatus = page.getByRole("status", { name: "Audrey is answering" });
   await expect(recoveredStatus.locator(".recovered-run-orb")).toBeVisible();
 
+  const composer = page.getByRole("textbox", { name: "Ask Audrey" });
+  await composer.fill("Queue while recovering.");
+  await composer.press("Enter");
+  await expect(page.getByRole("region", { name: "Message queue" })).toContainText("Queue while recovering.");
+  await composer.fill("Keep my draft.");
+  await agent.expectSent();
   status = "succeeded";
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
   await expect(page.getByText("The recovered answer is now visible.")).toBeVisible();
   await expect(recoveredStatus).toHaveCount(0);
-  await page.getByRole("textbox", { name: "Ask Audrey" }).fill("A follow-up question");
+  await agent.expectSent("Queue while recovering.");
+  await expect(composer).toHaveValue("Keep my draft.");
+  await agent.finish();
+  await expect(page.getByText("Background response survived navigation.")).toBeVisible();
+  await expect(page.getByText("The recovered answer is now visible.")).toBeVisible();
+  await expect(composer).toHaveValue("Keep my draft.");
   await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
 });
 
@@ -4703,7 +4871,7 @@ test("recovers a reloaded active attached run and retries after stopping it", as
   await expect(recoveredStatus).toBeVisible();
   await expect(recoveredStatus.locator(".recovered-run-orb")).toBeVisible();
   await expect(page.getByText("Audrey is still answering the previous question.")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Queue message" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Retry last question" })).toHaveCount(0);
   await page.getByRole("button", { name: "Stop run" }).click();
   const retry = page.getByRole("button", { name: "Retry last question" });
@@ -5490,9 +5658,18 @@ async function installHangingAgent(page: Page) {
   });
 }
 
+type NavigableAgentWindow = typeof window & {
+  __navigationRequests: unknown[];
+  __failNavigationRun: () => void;
+  __finishNavigationRun: () => void;
+  __navigationRunAborted: boolean;
+};
+
 async function installNavigableAgent(page: Page) {
   await page.addInitScript(() => {
     const originalFetch = window.fetch.bind(window);
+    const controls = window as NavigableAgentWindow;
+    controls.__navigationRequests = [];
     window.fetch = (input, init) => {
       const url = new URL(
         typeof input === "string"
@@ -5504,6 +5681,9 @@ async function installNavigableAgent(page: Page) {
       );
       if (url.pathname !== "/api/agent") return originalFetch(input, init);
 
+      const turn = controls.__navigationRequests.push(JSON.parse(String(init?.body)));
+      const runId = `run_navigation_${turn}`;
+      const messageId = `msg_navigation_assistant_${turn}`;
       const encoder = new TextEncoder();
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -5514,12 +5694,12 @@ async function installNavigableAgent(page: Page) {
             type: "RUN_STARTED",
             timestamp: 1,
             threadId: "con_browser_test",
-            runId: "run_navigation",
+            runId,
           });
           emit({
             type: "TEXT_MESSAGE_START",
             timestamp: 2,
-            messageId: "msg_navigation_assistant",
+            messageId,
           });
           emit({ type: "STEP_STARTED", timestamp: 3, stepName: "planning" });
           emit({
@@ -5531,29 +5711,29 @@ async function installNavigableAgent(page: Page) {
               delta: "Preparing the background answer",
             },
           });
-          const controls = window as Window & {
-            __finishNavigationRun?: () => void;
-            __navigationRunAborted?: boolean;
-          };
           controls.__navigationRunAborted = false;
+          controls.__failNavigationRun = () => {
+            emit({ type: "RUN_ERROR", timestamp: 5, code: "provider_error", message: "Run failed." });
+            controller.close();
+          };
           controls.__finishNavigationRun = () => {
             emit({ type: "STEP_FINISHED", timestamp: 5, stepName: "planning" });
             emit({
               type: "TEXT_MESSAGE_CONTENT",
               timestamp: 6,
-              messageId: "msg_navigation_assistant",
-              delta: "Background response survived navigation.",
+              messageId,
+              delta: turn === 1 ? "Background response survived navigation." : `Reply to turn ${turn}.`,
             });
             emit({
               type: "TEXT_MESSAGE_END",
               timestamp: 7,
-              messageId: "msg_navigation_assistant",
+              messageId,
             });
             emit({
               type: "RUN_FINISHED",
               timestamp: 8,
               threadId: "con_browser_test",
-              runId: "run_navigation",
+              runId,
               outcome: { type: "success" },
             });
             controller.close();
@@ -5566,8 +5746,18 @@ async function installNavigableAgent(page: Page) {
       });
       return Promise.resolve(new Response(stream, {
         status: 200,
-        headers: { "Content-Type": "text/event-stream" },
+        headers: { "Content-Type": "text/event-stream", "X-Audrey-Run-ID": runId },
       }));
     };
   });
+  return {
+    finish: () => page.evaluate(() => (window as NavigableAgentWindow).__finishNavigationRun()),
+    fail: () => page.evaluate(() => (window as NavigableAgentWindow).__failNavigationRun()),
+    expectSent: async (...prompts: string[]) => {
+      await expect.poll(() => page.evaluate(() => (window as NavigableAgentWindow).__navigationRequests))
+        .toMatchObject(prompts.map((content) => ({
+          threadId: CONVERSATION_ID, messages: [{ role: "user", content }],
+        })));
+    },
+  };
 }

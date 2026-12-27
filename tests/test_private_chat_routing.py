@@ -38,6 +38,7 @@ from audrey.tools.private_handlers import make_private_tool_handlers
 
 ROUTER = PEER = "qwen3.5:4b"
 WRITER = "qwen4:latest"
+BOLT = "nemotron-3.5-bolt:latest"
 
 
 @pytest.fixture
@@ -61,6 +62,7 @@ def test_private_explicit_peer_must_be_independent_and_legacy_writers_still_pair
     with pytest.raises(ProcessingPolicyError):
         private_processing._private_drafts(raw)
     del raw["private_processing"]["peer_model"]
+    del raw["private_processing"]["task_peers"]
     other = "other:latest"
     raw["private_processing"]["code_model"] = other
     raw["fast_path"]["tool_capable_models"].append(other)
@@ -69,22 +71,89 @@ def test_private_explicit_peer_must_be_independent_and_legacy_writers_still_pair
     assert drafts["general"] == (other, WRITER)
 
 
+@pytest.mark.parametrize("peers", [
+    None, ["general"], {"unknown": BOLT}, {"reasoning": WRITER},
+    {"code": "unlisted:latest"}, {"general": "glm-5.4:cloud"}, {"code": "sample:1214-cloud"},
+])
+async def test_private_invalid_task_peer_refused_before_transport(private_cfg, peers, monkeypatch):
+    private_cfg.raw["private_processing"]["task_peers"] = peers
+    monkeypatch.setattr(private_processing, "OllamaClient", lambda *_a, **_kw: pytest.fail("Unexpected I/O"))
+    with pytest.raises(ProcessingPolicyError):
+        await private_processing.prepare_native_private_runtime(
+            SimpleNamespace(state=SimpleNamespace(cfg=private_cfg)), chat_panels=True,
+        )
+
+
+async def test_private_specialist_verified_only_for_chat_and_rechecked_before_use(private_cfg, monkeypatch):
+    embed = private_cfg.raw["text_embedding"]
+    base = {PEER: "a" * 64, WRITER: "b" * 64, embed["model"]: embed["digest"]}
+    pins = {**base, BOLT: "c" * 64}
+    shown = set()
+    remote = True
+
+    def respond(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [
+                {"name": name, "digest": digest} for name, digest in pins.items()
+            ]})
+        assert request.url.path == "/api/show"
+        name = json.loads(request.content)["model"]
+        shown.add(name)
+        return httpx.Response(200, json={
+            "details": {"format": "gguf"},
+            "model_info": {"general.architecture": "local", "general.parameter_count": 100},
+            "remote_model": "remote" if name == BOLT and remote else None,
+        })
+
+    def client(url, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(respond)
+        return OllamaClient(url, **kwargs)
+
+    monkeypatch.setattr(private_processing, "OllamaClient", client)
+    tools = ToolRegistry({"calculate": ToolSpec(
+        "calculate", "Arithmetic", CalculateRequest.model_json_schema(),
+        "http://custom-tools:8001", "/calculate",
+    )})
+    app = SimpleNamespace(state=SimpleNamespace(cfg=private_cfg, tools=tools, health=HealthTracker()))
+    for tax_review in (False, True):
+        runtime = await private_processing.prepare_native_private_runtime(app, tax_review=tax_review)
+        assert runtime.policy.local_models == base
+        assert not runtime.task_peers
+        assert shown == set(base)
+
+    with pytest.raises(ProcessingPolicyError) as error:
+        await private_processing.prepare_native_private_runtime(app, chat_panels=True)
+    assert error.value.code == "local_model_remote"
+    remote = False
+    runtime = await private_processing.prepare_native_private_runtime(app, chat_panels=True)
+    pins[BOLT] = "d" * 64
+    with pytest.raises(ProcessingPolicyError) as error:
+        async with runtime.scope(app):
+            pytest.fail("A changed specialist must stop the request before any content is sent")
+    assert error.value.code == "local_model_digest_mismatch"
+
+
 @pytest.mark.parametrize(("question", "calculator", "fault", "expected"), [
+    ("Use calculate to multiply 23 by 17.", True, None, [PEER, WRITER, WRITER, WRITER]),
     ("How many tickets are in 23 boxes of 17 tickets each?", True, None, [ROUTER, PEER, WRITER, WRITER, WRITER]),
     ("How many tickets are in 23 boxes of 17 tickets each?", True, "router-timeout", [ROUTER, PEER, WRITER, WRITER, WRITER]),
     ("How many tickets are in 23 boxes of 17 tickets each?", True, "busy", [PEER, WRITER, WRITER, WRITER]),
-    ("Compare staging measurements with results from a debug build.", False, None, [PEER, WRITER, WRITER]),
-    ("Complete this function:\ndef double(n):\n    pass", False, None, [PEER, WRITER, WRITER]),
-    ("Review this function:\ndef double(n):\n    return n + n", False, None, [PEER, WRITER, WRITER]),
-    ("Compare these measurements.", False, "cooldown", [PEER, PEER]),
+    ("Compare staging measurements with results from a debug build.", False, None, [BOLT, WRITER, WRITER]),
+    ("Complete this function:\ndef double(n):\n    pass", False, None, [BOLT, WRITER, WRITER]),
+    ("Review this function with an empty generator. What fails and how would you fix it?\n"
+     "def first_or_none(items):\n    return list(items)[0] if items else None", False, None, [BOLT, WRITER, WRITER]),
+    ("Complete this function:\ndef double(n):\n    pass", False, "cooldown", [BOLT, BOLT]),
+    ("Compare these measurements.", False, "missing-specialist", [PEER, WRITER, WRITER]),
+    ("Compare these measurements.", False, "specialist-cooldown", [PEER, WRITER, WRITER]),
     ("How many tickets are in 23 boxes of 17 tickets each?", True, "peer-cooldown", [ROUTER, WRITER, WRITER, WRITER]),
-    ("Compare these measurements.", False, "changed-pin", [PEER]),
-    ("Compare these measurements.", False, "synth-timeout", [PEER, WRITER, WRITER, PEER]),
-    ("Compare these measurements.", False, "both-timeout", [PEER, WRITER, WRITER, PEER]),
-    ("Compare these measurements.", False, "synth-pin", [PEER, WRITER]),
-    ("Compare these measurements.", False, "synth-interrupted", [PEER, WRITER, WRITER]),
-    ("Compare these measurements.", False, "empty-drafts", [PEER, WRITER]),
-], ids=["general-with-calculator", "router-timeout", "busy", "reasoning", "code", "review", "verified-fallback", "peer-cooldown", "changed-pin",
+    ("Compare these measurements.", False, "changed-pin", [BOLT]),
+    ("Compare these measurements.", False, "synth-timeout", [BOLT, WRITER, WRITER, BOLT]),
+    ("Compare these measurements.", False, "both-timeout", [BOLT, WRITER, WRITER, BOLT]),
+    ("Compare these measurements.", False, "synth-pin", [BOLT, WRITER]),
+    ("Compare these measurements.", False, "synth-interrupted", [BOLT, WRITER, WRITER]),
+    ("Compare these measurements.", False, "empty-drafts", [BOLT, WRITER]),
+], ids=["explicit-tool", "general-with-calculator", "router-timeout", "busy", "reasoning", "code", "review", "verified-fallback",
+        "missing-specialist", "specialist-cooldown", "peer-cooldown", "changed-pin",
         "synth-timeout", "both-timeout", "synth-pin", "synth-interrupted", "empty-drafts"])
 async def test_private_chat_synthesizes_verified_local_drafts(
     private_cfg, monkeypatch, caplog, question, calculator, fault, expected,
@@ -97,8 +166,14 @@ async def test_private_chat_synthesizes_verified_local_drafts(
     assert raw["private_processing"]["chat_model"] == WRITER
     assert raw["private_processing"]["code_model"] == WRITER
     assert raw["private_processing"]["peer_model"] == PEER
+    assert raw["private_processing"]["task_peers"] == {"reasoning": BOLT, "code": BOLT}
+    if fault == "cooldown":
+        # Even if a specialist gains tools elsewhere, the private peer stays text-only.
+        raw["fast_path"]["tool_capable_models"].append(BOLT)
     embed = raw["text_embedding"]
     pins = {PEER: "a" * 64, WRITER: "b" * 64, embed["model"]: embed["digest"]}
+    if fault != "missing-specialist":
+        pins[BOLT] = "c" * 64
     calls = []
 
     def respond(request):
@@ -118,7 +193,8 @@ async def test_private_chat_synthesizes_verified_local_drafts(
         assert request.url.path == "/api/chat"
         body = json.loads(request.content)
         calls.append(body)
-        assert body["keep_alive"] == raw["gpu"]["residency"]["warm_seconds"]
+        timer = "other_seconds" if body["model"] == BOLT else "warm_seconds"
+        assert body["keep_alive"] == raw["gpu"]["residency"][timer]
         if fault == "router-timeout" and body.get("format"):
             raise httpx.ReadTimeout("router unavailable", request=request)
         if body["stream"] and (fault == "both-timeout" or (fault == "synth-timeout" and body["model"] == WRITER)):
@@ -129,7 +205,7 @@ async def test_private_chat_synthesizes_verified_local_drafts(
             return httpx.Response(200, json={"message": {"content": ""}, "done": True})
         if fault == "synth-pin" and body["model"] == WRITER:
             pins[WRITER] = "f" * 64
-        if fault == "changed-pin" and body["model"] == PEER:
+        if fault == "changed-pin" and body["model"] == BOLT:
             # Swap the second draft's tag after the initial roster verification.
             pins[WRITER] = "f" * 64
         message = {"content": f"Independent answer by {body['model']}"}
@@ -164,8 +240,10 @@ async def test_private_chat_synthesizes_verified_local_drafts(
         gpu_residency=GpuResidency.model_validate(raw["gpu"]["residency"]),
         inflight=UserInflightRegistry(max_inflight_per_user=3),
     ))
-    runtime = await private_processing.prepare_native_private_runtime(app)
+    runtime = await private_processing.prepare_native_private_runtime(app, chat_panels=True)
     assert runtime.policy.local_models == pins
+    if fault == "specialist-cooldown":
+        app.state.health.record_failure(BOLT, "in cooldown")
     owner = Principal("usr_test", "owner", "test", "subject", "owner@example.com",
                       "Owner", "user", "active", "test")
     events = []
@@ -181,10 +259,13 @@ async def test_private_chat_synthesizes_verified_local_drafts(
         assert not isolated["agentic"]["planning"]["enabled"]
         assert cfg.raw["agentic"]["planning"]["enabled"]
         assert cfg.raw["deep_panel_local"] is not isolated["deep_panel_local"]
+        assert isolated["fast_path"]["tool_capable_models"] == [WRITER]
+        assert (BOLT in raw["fast_path"]["tool_capable_models"]) == (fault == "cooldown")
         for task in ("general", "reasoning", "code"):
+            peer = PEER if task == "general" or fault in {"missing-specialist", "specialist-cooldown"} else BOLT
             assert [candidate.name for candidate in view.state.registry.candidates(task)] == [WRITER]
             assert isolated["deep_panel_local"][task] == {
-                "workers": [PEER, WRITER], "synthesizer": WRITER, "fallback_synth": PEER,
+                "workers": [peer, WRITER], "synthesizer": WRITER, "fallback_synth": peer,
             }
         if fault == "cooldown":
             view.state.health.record_failure(WRITER, "in cooldown")
@@ -244,6 +325,7 @@ async def test_private_chat_synthesizes_verified_local_drafts(
             assert tools == set()
             assert "independently" in str(call["messages"])
             assert ("regression test" in str(call["messages"])) == question.startswith("Complete")
+            assert ("counterexamples" in str(call["messages"])) == question.startswith(("Compare", "Review"))
     synth = calls[-1]
     assert synth["stream"] and not synth.get("tools")
     assert PRIVATE_EVIDENCE_GUIDANCE in str(synth["messages"])

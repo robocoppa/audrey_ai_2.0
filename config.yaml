@@ -8,9 +8,14 @@ version: "7.0.0"
 # Unsupported media and OCR are refused rather than sent elsewhere; Private Projects are supported.
 private_processing:
   enabled: true
-  # The peer drafts independently and can take over synthesis. Queue the
-  # tool user last to reuse its weights. Tax review uses chat_model alone.
+  # Each chat gets one independent text peer and the tool writer. Keep
+  # the writer last for synthesis. Tax review uses chat_model alone.
   peer_model: "qwen3.5:4b"
+  # Use the default peer for general chat and when a specialist is absent
+  # or cooling down. Code review follows the reasoning route.
+  task_peers:
+    reasoning: "nemotron-3.5-bolt:latest"
+    code: "nemotron-3.5-bolt:latest"
   chat_model: "qwen4:latest"
   code_model: "qwen4:latest"
 

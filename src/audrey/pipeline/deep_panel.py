@@ -66,6 +66,7 @@ from audrey.pipeline.prompts import (
     PRIVATE_CODE_PEER_SYSTEM,
     PRIVATE_DEEP_WORKER_SYSTEM,
     PRIVATE_PEER_SYSTEM,
+    PRIVATE_REASONING_PEER_SYSTEM,
     RESEARCH_STRUCTURE_SYSTEM,
     RESEARCHER_SYSTEM,
     VERIFIER_SYSTEM,
@@ -650,8 +651,8 @@ def _prepare_panel(
     private = current_processing_policy() is not None
     if private:
         # Private queues the synthesizer last. Only one draft may issue local
-        # calls, especially create_file. If it is cooling, use the remaining
-        # verified worker. The other draft reasons from the supplied context.
+        # calls, especially create_file. Text peers stay tool-free even when
+        # they are the only healthy worker.
         eligible = [name for name, _ in workers if name in capable]
         capable = set(eligible[-1:])
     default_role = PRIVATE_DEEP_WORKER_SYSTEM if private else DEEP_WORKER_SYSTEM
@@ -673,8 +674,9 @@ def _prepare_panel(
         if have_tools and name in capable:
             msgs = _with_worker_system(msgs, worker_role)
         elif private:
-            code_peer = task == "code" and i < len(workers) - 1
-            msgs = _with_worker_system(msgs, PRIVATE_CODE_PEER_SYSTEM if code_peer else PRIVATE_PEER_SYSTEM)
+            # A cooling writer can leave just the specialist in the panel.
+            peer_role = {"code": PRIVATE_CODE_PEER_SYSTEM, "reasoning": PRIVATE_REASONING_PEER_SYSTEM}
+            msgs = _with_worker_system(msgs, peer_role.get(task, PRIVATE_PEER_SYSTEM))
         per_worker_messages.append(msgs)
         per_worker_subtask.append(subtask)
 

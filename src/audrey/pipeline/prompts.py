@@ -363,9 +363,16 @@ PRIVATE_PEER_SYSTEM = (
 
 PRIVATE_CODE_PEER_SYSTEM = (
     PRIVATE_PEER_SYSTEM
-    + "\nCheck your proposed solution against edge cases and failure paths. "
+    + "\nTrace concrete edge cases and failure paths through your proposed solution. "
     "For a repair, identify the cause and suggest a minimal fix and a regression test. "
     "Respect the requested output format."
+)
+
+PRIVATE_REASONING_PEER_SYSTEM = (
+    PRIVATE_PEER_SYSTEM
+    + "\nLook for counterexamples to the proposed conclusion. Separate established facts "
+    "from plausible explanations. For code review, trace a concrete input through the "
+    "implementation and distinguish actual behavior from expected behavior."
 )
 
 PRIVATE_DEEP_WORKER_SYSTEM = (
@@ -1059,6 +1066,8 @@ __all__ = [
     "DEEP_WORKER_SYSTEM",
     "PRIVATE_EVIDENCE_GUIDANCE",
     "PRIVATE_PEER_SYSTEM",
+    "PRIVATE_CODE_PEER_SYSTEM",
+    "PRIVATE_REASONING_PEER_SYSTEM",
     "PRIVATE_DEEP_WORKER_SYSTEM",
     "SYNTH_SYSTEM",
     "RESEARCHER_SYSTEM",

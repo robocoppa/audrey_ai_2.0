@@ -51,6 +51,7 @@ async def prepare_processing_policy(
     *,
     ollama_base_url: str,
     model_names: Sequence[str],
+    optional_model_names: frozenset[str] = frozenset(),
     expected_digests: Mapping[str, str] | None = None,
     allowed_tools: frozenset[str] = frozenset(),
     tool_servers: frozenset[str] = frozenset(),
@@ -62,21 +63,24 @@ async def prepare_processing_policy(
     Callers supply trusted deployment endpoints and operation-specific names,
     never request-supplied provider settings. Optional configured digest pins
     must agree with the installed roster. Registry location hints do not prove
-    the presence of local weights. Every later content call verifies again.
+    the presence of local weights. Only absent, unpinned optional tags can
+    be skipped. Every later content call verifies again.
     """
     if (
         isinstance(model_names, (str, bytes)) or not isinstance(model_names, Sequence)
         or any(not isinstance(name, str) for name in model_names)
+        or not isinstance(optional_model_names, frozenset)
+        or any(_model_name(name) != name for name in optional_model_names)
     ):
         raise ProcessingPolicyError("invalid_processing_policy")
     seed = ProcessingPolicy(
-        local_models={name: "0" * 64 for name in model_names},
+        local_models={name: "0" * 64 for name in (*model_names, *optional_model_names)},
         ollama_base_url=ollama_base_url,
         allowed_tools=allowed_tools,
         tool_servers=tool_servers,
         cpu_embedding_model=cpu_embedding_model,
     )
-    if len(seed.local_models) != len(model_names):
+    if not model_names or len(seed.local_models) != len(model_names) + len(optional_model_names):
         raise ProcessingPolicyError("invalid_processing_policy")
     pins: Mapping[str, str] = {}
     if expected_digests is not None:
@@ -108,6 +112,8 @@ async def prepare_processing_policy(
                     if model in names:
                         matches.append(row)
                 if not matches:
+                    if model in optional_model_names and model not in pins:
+                        continue
                     raise ProcessingPolicyError("local_model_not_installed")
                 if len(matches) != 1:
                     raise ProcessingPolicyError("local_model_metadata_invalid")
@@ -158,12 +164,39 @@ def _private_drafts(raw: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
     return {"general": chat_drafts, "reasoning": chat_drafts, "code": code_drafts}
 
 
-def private_configuration(cfg: Any, policy: ProcessingPolicy) -> Any:
+def _private_task_peers(raw: Mapping[str, Any]) -> dict[str, str]:
+    """Validate deployment-selected text peers separately from tool permissions."""
+    settings = raw["private_processing"]
+    overrides = settings.get("task_peers", {})
+    if not isinstance(overrides, Mapping) or overrides.keys() - {"general", "reasoning", "code"}:
+        raise ProcessingPolicyError("private_processing_unavailable")
+    if not overrides:
+        return {}
+    if "peer_model" not in settings:
+        raise ProcessingPolicyError("private_processing_unavailable")
+    writers = {_model_name(settings[key]) for key in ("chat_model", "code_model")}
+    known = (raw.get("passthrough") or {}).get("allowed_models") or []
+    peers = {task: _model_name(name) for task, name in overrides.items()}
+    if not isinstance(known, list) or any(
+        model in writers or model not in known for model in peers.values()
+    ):
+        raise ProcessingPolicyError("private_processing_unavailable")
+    return peers
+
+
+def private_configuration(
+    cfg: Any, policy: ProcessingPolicy, *, task_peers: Sequence[tuple[str, str]] = (),
+) -> Any:
     """Copy routing configuration, removing every unverified generation target."""
     isolated = copy(cfg)
     raw = deepcopy(cfg.raw)
     if (raw.get("private_processing") or {}).get("enabled") is True:
         drafts = _private_drafts(raw)
+        for task, peer in task_peers:
+            drafts[task] = (peer, drafts[task][-1])
+        # Even a peer that can use tools in other workflows stays text-only
+        # here. A cooling writer must never delegate side effects to a peer.
+        raw["fast_path"]["tool_capable_models"] = sorted({pair[-1] for pair in drafts.values()})
         # Only explicitly selected, verified models may draft or synthesize.
         # The separate Local panel cannot add models to this request.
         raw["model_registry"] = {
@@ -230,7 +263,9 @@ def _tax_review_configuration(cfg: Any) -> Any:
     return cfg
 
 
-async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) -> PrivateProcessingRuntime:
+async def prepare_native_private_runtime(
+    app: Any, *, tax_review: bool = False, chat_panels: bool = False,
+) -> PrivateProcessingRuntime:
     """Prepare the explicit native Private workflow from deployment settings."""
     cfg = app.state.cfg
     if (cfg.raw.get("private_processing") or {}).get("enabled") is not True:
@@ -249,6 +284,8 @@ async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) 
         raise ProcessingPolicyError("private_processing_unavailable")
     names.add(profile["model"])
     names.discard("")
+    # Uploads, Projects and durable Tax work must keep their original pins.
+    peers = _private_task_peers(cfg.raw) if chat_panels and not tax_review else {}
     from audrey.tools.private_handlers import SUPPORTED_PRIVATE_TOOL_NAMES
     available = (frozenset(app.state.tools.names()) & SUPPORTED_PRIVATE_TOOL_NAMES) | {"create_file"}
     specs = app.state.tools.restrict(available).specs()
@@ -259,11 +296,15 @@ async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) 
     policy = await prepare_processing_policy(
         ollama_base_url=cfg.env.ollama_host,
         model_names=sorted(names), expected_digests={profile["model"]: profile["digest"]},
+        optional_model_names=frozenset(peers.values()).difference(names),
         cpu_embedding_model=profile["model"] if cfg.env.cpu_embeddings else None,
         allowed_tools=available, tool_servers=(frozenset(spec.server_url for spec in specs)
                                               | {cfg.env.ollama_host}),
     )
-    return PrivateProcessingRuntime(policy, tax_review=tax_review)
+    return PrivateProcessingRuntime(
+        policy, tax_review=tax_review,
+        task_peers=tuple((task, name) for task, name in peers.items() if name in policy.local_models),
+    )
 
 
 # These services store owner-scoped state or coordinate local work. Content
@@ -307,6 +348,7 @@ class PrivateProcessingRuntime:
 
     policy: ProcessingPolicy
     tax_review: bool = field(default=False, kw_only=True)
+    task_peers: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
     ollama_transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False, compare=False)
     tool_transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False, compare=False)
 
@@ -321,7 +363,11 @@ class PrivateProcessingRuntime:
         """Yield an isolated execution view only after every local pin verifies."""
         with processing_scope(self.policy):
             async with AsyncExitStack() as stack:
-                cfg = private_configuration(app.state.cfg, self.policy)
+                cfg = private_configuration(
+                    app.state.cfg, self.policy,
+                    task_peers=[(task, name) for task, name in self.task_peers
+                                if app.state.health.is_healthy(name)],
+                )
                 if self.tax_review:
                     cfg = _tax_review_configuration(cfg)
                 timeout = float(cfg.timeouts.get("medium", 180))

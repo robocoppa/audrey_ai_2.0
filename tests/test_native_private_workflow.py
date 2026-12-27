@@ -49,7 +49,8 @@ async def native(document_setup, tmp_path, monkeypatch):  # noqa: F811 - importe
     app.dependency_overrides[require_principal] = lambda: owner
     captured = []
 
-    async def prepare(_app, *, tax_review=False):
+    async def prepare(_app, *, tax_review=False, chat_panels=False):
+        assert not (chat_panels and tax_review)
         return replace(env.runtime, tax_review=tax_review)
 
     monkeypatch.setattr(runs, "prepare_native_private_runtime", prepare)
@@ -216,7 +217,8 @@ async def test_private_run_outage_does_not_save_message_or_try_cloud(native, mon
     s = native
     c = await _conversation(s)
 
-    async def fail(_app):
+    async def fail(_app, *, chat_panels):
+        assert chat_panels
         raise ProcessingPolicyError("private_model_unavailable")
 
     monkeypatch.setattr(runs, "prepare_native_private_runtime", fail)

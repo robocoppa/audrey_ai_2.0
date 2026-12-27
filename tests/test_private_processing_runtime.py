@@ -152,6 +152,19 @@ async def test_configured_digest_mismatch_never_opens_a_content_request():
     assert [r.url.path for r in seen] == ["/api/tags"]
 
 
+async def test_missing_optional_peer_cannot_override_a_configured_pin():
+    seen = []
+    peer = "peer:latest"
+    with pytest.raises(ProcessingPolicyError) as error:
+        await prepare_processing_policy(
+            ollama_base_url="http://ollama:11434", model_names=[_MODEL],
+            optional_model_names=frozenset({peer}), expected_digests={peer: _DIGEST},
+            transport=httpx.MockTransport(_handler(seen)),
+        )
+    assert error.value.code == "local_model_not_installed"
+    assert [r.url.path for r in seen] == ["/api/tags"]
+
+
 async def test_parent_policy_cannot_be_weakened_during_preparation():
     seen = []
     parent = ProcessingPolicy(local_models={_MODEL: "b" * 64}, ollama_base_url="http://ollama:11434")

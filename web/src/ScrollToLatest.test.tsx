@@ -106,6 +106,20 @@ describe("ScrollToLatest conversation overflow", () => {
     expect(screen.getByRole("button", { name: "Scroll to latest message" })).toBeInTheDocument();
   });
 
+  it("accounts for queued messages taking up reading space", async () => {
+    // 360px fits in 408px of reading space until the queue occupies 100px.
+    const view = conversation([40, 320]);
+    await measure();
+    expect(screen.queryByRole("button", { name: "Scroll to latest message" })).toBeNull();
+    const queue = document.createElement("section");
+    queue.className = "message-queue";
+    queue.dataset.height = "100";
+    view.container.querySelector(".composer")!.before(queue);
+    measureAfterResize?.([], {} as ResizeObserver);
+    await measure();
+    expect(screen.getByRole("button", { name: "Scroll to latest message" })).toBeVisible();
+  });
+
   it("remeasures after viewport growth and disconnects on unmount", async () => {
     const view = conversation([40, 700]);
     await measure();

@@ -34,6 +34,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { ActionButton, PlusIcon } from "./ActionButton";
+import { ComposerSubmit, MessageQueue, QUEUE_LIMIT, type QueuedMessage } from "./MessageQueue";
 import { ModelChoices, ModelPortrait } from "./ModelChoices";
 import { AudreyLoader } from "./AudreyLoader";
 import { ScrollToLatest } from "./ScrollToLatest";
@@ -133,7 +134,7 @@ function ProjectIcon({ className }: { className?: string }) {
 type ThreadState =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "ready"; messages: ConversationMessage[]; retrySkillId?: string }
+  | { status: "ready"; messages: ConversationMessage[]; retrySkillId?: string; recoveredSuccess?: boolean }
   | { status: "error"; message: string };
 
 type RunActivity = {
@@ -1486,6 +1487,10 @@ function ConversationThread({
   const [mutationError, setMutationError] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [runActive, setRunActive] = useState(false);
+  // The chat survives navigation and the runtime remount after run recovery.
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const conversationBusy = runActive || queue.length > 0 || mutation !== null;
   const [recoveredRunId, setRecoveredRunId] = useState<string | null>(null);
   const [durableReviewPresent, setDurableReviewPresent] = useState(false);
   const [toolboxDismissed, setToolboxDismissed] = useState(() => window.matchMedia?.("(max-width: 900px)").matches ?? false);
@@ -1536,8 +1541,17 @@ function ConversationThread({
     return () => { active = false; };
   }, [conversation.id]);
 
+  const finishRecovery = useCallback((messages: ConversationMessage[], retrySkillId: string, recoveredSuccess: boolean) => {
+    const text = composerInputRef.current?.value;
+    if (text) setPendingDraft({ text, notice: "" });
+    setThread({ status: "ready", messages, retrySkillId, recoveredSuccess });
+    setThreadRevision((revision) => revision + 1);
+    setRecoveredRunId(null);
+    setRunActive(false);
+  }, []);
+
   useEffect(() => {
-    if (!recoveredRunId) return;
+    if (!recoveredRunId || stoppingRecovered) return;
     let active = true;
     let checking = false;
     async function checkRun() {
@@ -1551,10 +1565,7 @@ function ConversationThread({
         if (run.status !== "running") {
           const messages = await listMessages(conversation.id);
           if (!active) return;
-          setThread({ status: "ready", messages: messages.items, retrySkillId: run.skill_id });
-          setThreadRevision((revision) => revision + 1);
-          setRecoveredRunId(null);
-          setRunActive(false);
+          finishRecovery(messages.items, run.skill_id, run.status === "succeeded");
           setTitleRunId(run.id);
         }
       } catch (reason) {
@@ -1572,7 +1583,7 @@ function ConversationThread({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", checkRun);
     };
-  }, [conversation.id, recoveredRunId]);
+  }, [conversation.id, recoveredRunId, stoppingRecovered, finishRecovery]);
 
   useEffect(() => () => {
     // Invalidate an older run-start title read when navigation or a manual
@@ -1637,10 +1648,7 @@ function ConversationThread({
       const run = await cancelRun(recoveredRunId);
       if (run.status !== "running") {
         const messages = await listMessages(conversation.id);
-        setThread({ status: "ready", messages: messages.items, retrySkillId: run.skill_id });
-        setThreadRevision((revision) => revision + 1);
-        setRecoveredRunId(null);
-        setRunActive(false);
+        finishRecovery(messages.items, run.skill_id, false);
       }
     } catch (reason) {
       setRecoveryError(messageOf(reason));
@@ -1800,7 +1808,7 @@ function ConversationThread({
           <ActionButton
             type="button"
             onClick={() => void toggleArchived()}
-            disabled={runActive || mutation !== null}
+            disabled={conversationBusy}
           >
             {archived ? "Restore" : "Archive"}
           </ActionButton>
@@ -1822,7 +1830,7 @@ function ConversationThread({
             onKeyDown={(event) => {
               if (event.key === "Escape") setConfirmingDelete(false);
             }}
-            disabled={runActive || mutation !== null}
+            disabled={conversationBusy}
           >
             {mutation === "delete" ? "Deleting…" : confirmingDelete ? "✓" : "Delete"}
           </ActionButton>
@@ -1838,7 +1846,7 @@ function ConversationThread({
       projects={projects.filter((project) => Boolean(project.private_required) === privateRequired)}
       projectId={conversation.project_id ?? null}
       projectName={conversationProject?.name}
-      disabled={runActive || mutation !== null}
+      disabled={conversationBusy}
       onChange={moveToProject}
     />
   );
@@ -1877,6 +1885,9 @@ function ConversationThread({
       {thread.status === "ready" ? (
         <AudreyThread
           key={threadRevision}
+          queue={queue}
+          setQueue={setQueue}
+          composerInputRef={composerInputRef}
           conversationId={conversation.id}
           focusComposer={focusComposer}
           messageOpenRequest={messageOpenRequest}
@@ -1900,6 +1911,7 @@ function ConversationThread({
           readOnly={archived}
           modeDisabled={runActive || mutation !== null}
           recoveredRunActive={recoveredRunId !== null}
+          recoveredSuccess={thread.recoveredSuccess}
           toolboxDismissed={toolboxDismissed}
           onToolboxDismissedChange={setToolboxDismissed}
           onDurableReviewPresenceChange={setDurableReviewPresent}
@@ -1920,6 +1932,9 @@ function ConversationThread({
 }
 
 function AudreyThread({
+  queue,
+  setQueue,
+  composerInputRef,
   privateRequired,
   conversationId,
   focusComposer,
@@ -1940,6 +1955,7 @@ function AudreyThread({
   readOnly,
   modeDisabled,
   recoveredRunActive,
+  recoveredSuccess,
   toolboxDismissed,
   onToolboxDismissedChange: setToolboxDismissed,
   onDurableReviewPresenceChange,
@@ -1948,6 +1964,9 @@ function AudreyThread({
   onRunStarted,
   onRunFinished,
 }: {
+  queue: QueuedMessage[];
+  setQueue: (update: SetStateAction<QueuedMessage[]>) => void;
+  composerInputRef: RefObject<HTMLTextAreaElement | null>;
   privateRequired: boolean;
   conversationId: string;
   focusComposer: boolean;
@@ -1968,6 +1987,7 @@ function AudreyThread({
   readOnly: boolean;
   modeDisabled: boolean;
   recoveredRunActive: boolean;
+  recoveredSuccess?: boolean;
   toolboxDismissed: boolean;
   onToolboxDismissedChange: (dismissed: boolean) => void;
   onDurableReviewPresenceChange: (present: boolean) => void;
@@ -1995,7 +2015,7 @@ function AudreyThread({
   const [queuedTaxReview, setQueuedTaxReview] = useState<{ text: string } | null>(null);
   const pendingTaxReviewRef = useRef<object | null>(null);
   const dispatchedTaxReviewRef = useRef<object | null>(null);
-  // A review uses saved case documents; the user's unsent composer files stay untouched.
+  // Reviews and queued text must never inherit files from another turn.
   const preserveComposerAttachmentsRef = useRef(false);
   const [activityLedger, setActivityLedger] = useState<ActivityLedger>({
     activity: IDLE_ACTIVITY,
@@ -2059,7 +2079,6 @@ function AudreyThread({
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const attachButtonRef = useRef<HTMLButtonElement>(null);
   const skillButtonRef = useRef<HTMLButtonElement>(null);
-  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!focusComposer || readOnly) return;
     // Wait until the loaded draft is mounted and drawer focus restoration ends.
@@ -2070,7 +2089,7 @@ function AudreyThread({
       onComposerFocused(conversationId);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [conversationId, focusComposer, onComposerFocused, readOnly]);
+  }, [composerInputRef, conversationId, focusComposer, onComposerFocused, readOnly]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const userRequestedCancelRef = useRef(false);
   const attachmentBusy = Boolean(uploadingFile) || pendingAttachment !== null;
@@ -2098,6 +2117,14 @@ function AudreyThread({
   const effectiveSkillId = isPrivate
     ? skillId === "tax-review" && taxCase ? "tax-review" : ""
     : skillId === "tax-review" ? "" : skillId ?? "";
+  const hasQueue = queue.length > 0;
+  const answering = activity.status === "running" || recoveredRunActive;
+  const canQueue = effectiveSkillId !== "tax-review" && !durableReviewActive && !queuedTaxReview;
+  const queueing = hasQueue || (answering && canQueue);
+  const queueBlocked = !canQueue || queue.length >= QUEUE_LIMIT || retrying || attachmentBusy
+    || Boolean(uploadIssue) || taxCaseLookupBlocked || taxCaseSetupBlocked;
+  const previousSucceeded = activity.status === "idle" ? recoveredSuccess
+    : activity.status === "complete" && completedOutputRun !== null;
   const skillControlValue = taxCaseLookupBlocked
     ? taxCaseLoadState === "loading" ? "Loading tax settings" : "Choose tools"
     : isPrivate ? skillId === "tax-review" ? "Tax review" : "Automatic" : selectedSkill?.name
@@ -2486,8 +2513,39 @@ function AudreyThread({
     onDraftRestored();
   }, [onDraftRestored, replacementDraft, runtime]);
 
+  function enqueueMessage() {
+    const text = runtime.thread.composer.getState().text.trim();
+    if (!text || queueBlocked) return;
+    setQueue((current) => current.length >= QUEUE_LIMIT ? current : [
+      ...current, { id: (current.at(-1)?.id ?? 0) + 1, text },
+    ]);
+    runtime.thread.composer.setText("");
+    composerInputRef.current?.focus({ preventScroll: true });
+  }
+
+  function sendQueuedMessage(message: QueuedMessage) {
+    if (message !== queue[0] || submissionBlocked || answering || readOnly
+      || !canQueue || runtime.thread.getState().isRunning) return;
+    // Append directly so the next draft stays untouched. The transport reads
+    // file IDs separately from the message's own attachments.
+    preserveComposerAttachmentsRef.current = true;
+    setLastAttempt({ text: message.text, attachmentIds: [], skillId: effectiveSkillId });
+    setRunError("");
+    setActivity({
+      status: "running", label: "Starting", detail: "Sending queued message",
+      sources: [], models: [], tools: [],
+    }, null);
+    try {
+      runtime.thread.append({ role: "user", content: [{ type: "text", text: message.text }], attachments: [] });
+      setQueue((current) => current.filter((item) => item.id !== message.id));
+    } catch (reason) {
+      setRunError("Could not send queued message: " + messageOf(reason));
+      setActivity((current) => ({ ...current, status: "error", label: "Run failed" }));
+    }
+  }
+
   function startTaxReview(text = TAX_REVIEW_PROMPT) {
-    if (!taxCase || !isPrivate || readOnly || pendingTaxReviewRef.current
+    if (!taxCase || !isPrivate || readOnly || hasQueue || pendingTaxReviewRef.current
       || ["update_available", "unavailable"].includes(taxCase.reference_update?.status ?? "")) return false;
     if (text === TAX_REVIEW_PROMPT && (submissionBlocked || recoveredRunActive
       || activity.status === "running" || runtime.thread.getState().isRunning)) return false;
@@ -2752,7 +2810,7 @@ function AudreyThread({
         conversationId={conversationId}
         expanded={taxReviewExpanded}
         active={effectiveSkillId === "tax-review"}
-        disabled={readOnly || controlsBlocked || activity.status === "running" || recoveredRunActive}
+        disabled={readOnly || controlsBlocked || answering || hasQueue}
         refreshVersion={taxReviewRefresh}
         onExpandedChange={setTaxReviewExpanded}
         onCaseChange={acceptTaxCase}
@@ -2763,7 +2821,7 @@ function AudreyThread({
           key={conversationId}
           conversationId={conversationId}
           refreshVersion={taxReviewRefresh}
-          disabled={submissionBlocked || activity.status === "running" || recoveredRunActive
+          disabled={submissionBlocked || answering || hasQueue
             || ["update_available", "unavailable"].includes(taxCase.reference_update?.status ?? "")}
           readOnly={readOnly}
           hasReview={Boolean(taxCase.review)}
@@ -2777,7 +2835,7 @@ function AudreyThread({
           conversationId={conversationId}
           taxCase={taxCase}
           answerVersion={activityLedger.answers.size}
-          disabled={readOnly || submissionBlocked || recoveredRunActive || activity.status === "running"
+          disabled={readOnly || submissionBlocked || answering || hasQueue
             || ["update_available", "unavailable"].includes(taxCase.reference_update?.status ?? "")}
           onCaseChange={(value) => { acceptTaxCase(value); setTaxReviewRefresh((current) => current + 1); }}
           onReload={() => setTaxReviewRefresh((current) => current + 1)}
@@ -2849,11 +2907,11 @@ function AudreyThread({
                     models={models}
                     canBrowseDirectModels={canBrowseDirectModels}
                     modelId={modelId}
-                    disabled={modeDisabled || attachmentBusy || retrying}
+                    disabled={modeDisabled || attachmentBusy || retrying || hasQueue}
                     onChange={changeModel}
                   />
                 </ThreadPrimitive.Empty>
-                {selectedAttachments.length > 0 || pendingAttachment ? (
+                {(!queueing && selectedAttachments.length > 0) || pendingAttachment ? (
                   <div className="selected-attachments" aria-label="Selected attachments">
                     {selectedAttachments.map((file) => (
                       <button
@@ -2897,12 +2955,23 @@ function AudreyThread({
                     <button type="button" onClick={() => setUploadIssue("")}>Dismiss</button>
                   </div>
                 ) : null}
+                {hasQueue && (
+                  <MessageQueue
+                    messages={queue}
+                    setMessages={setQueue}
+                    paused={!answering && !previousSucceeded}
+                    blocked={submissionBlocked || answering || !canQueue}
+                    onSend={sendQueuedMessage}
+                    focusComposer={() => composerInputRef.current?.focus({ preventScroll: true })}
+                  />
+                )}
                 <ComposerPrimitive.Root
                   className="composer"
                   onSubmitCapture={(event) => {
-                    if (submissionBlocked) {
+                    if (queueing || submissionBlocked) {
                       event.preventDefault();
                       event.stopPropagation();
+                      if (queueing) enqueueMessage();
                       return;
                     }
                     preserveComposerAttachmentsRef.current = false;
@@ -2915,7 +2984,12 @@ function AudreyThread({
                       ref={composerInputRef}
                       className="composer-input"
                       aria-label="Ask Audrey"
-                      placeholder="Ask Audrey…"
+                      placeholder={queueing ? queue.length >= QUEUE_LIMIT ? "Write a draft…" : "Queue a follow-up…" : "Ask Audrey…"}
+                      onKeyDown={(event) => {
+                        if (!queueing || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }}
                       rows={1}
                     />
                     <div className="composer-actions">
@@ -2931,15 +3005,7 @@ function AudreyThread({
                           </svg>
                         </ComposerPrimitive.Cancel>
                       ) : null}
-                      <ComposerPrimitive.Send
-                        className="send-button"
-                        aria-label="Send message"
-                        disabled={submissionBlocked}
-                      >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M12 19V5M6.5 10.5 12 5l5.5 5.5" />
-                        </svg>
-                      </ComposerPrimitive.Send>
+                      <ComposerSubmit queueing={queueing} disabled={queueing ? queueBlocked : submissionBlocked} />
                     </div>
                   </div>
                   <div className="composer-control-rail" aria-label="Message options">
@@ -2948,7 +3014,7 @@ function AudreyThread({
                       models={models}
                       canBrowseDirectModels={canBrowseDirectModels}
                       modelId={modelId}
-                      disabled={modeDisabled || attachmentBusy || retrying}
+                      disabled={modeDisabled || attachmentBusy || retrying || hasQueue}
                       onChange={changeModel}
                     />
                     {projectPicker}
@@ -2957,7 +3023,7 @@ function AudreyThread({
                       className="composer-rail-control attach-button"
                       type="button"
                       onClick={() => void toggleAttachmentPicker()}
-                      disabled={modeDisabled || retrying || !supportsFiles}
+                      disabled={modeDisabled || retrying || hasQueue || !supportsFiles}
                       title={supportsFiles
                         ? "Upload a new file or choose ready files from My Files"
                         : `${selectedModel.label} accepts text only`}
@@ -2966,7 +3032,7 @@ function AudreyThread({
                     >
                       <span className="composer-control-label">Files</span>
                       <strong>
-                        {selectedAttachments.length > 0
+                        {queueing ? "Text only" : selectedAttachments.length > 0
                           ? `${selectedAttachments.length} selected`
                           : "Add files"}
                       </strong>
@@ -2976,7 +3042,7 @@ function AudreyThread({
                       className="composer-rail-control skill-button"
                       type="button"
                       onClick={toggleSkillPicker}
-                      disabled={controlsBlocked || selectedSkillMode === null}
+                      disabled={controlsBlocked || hasQueue || selectedSkillMode === null}
                       title={isPrivate ? "Choose automatic local tools or configure a Tax review" : selectedSkillMode === null
                         ? `${selectedModel.label} does not support Audrey skills`
                         : "Choose automatic tool use or a focused Audrey skill"}

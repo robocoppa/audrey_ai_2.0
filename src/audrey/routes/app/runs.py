@@ -1688,7 +1688,7 @@ async def _create_private_run(request, principal, conversation, payload, manager
         if tax_case is not None:
             await manager.private_reviews.ensure_available(principal.user_id, conversation.conversation_id)
         runtime = (await prepare_native_private_runtime(request.app, tax_review=True)
-                   if tax_case is not None else await prepare_native_private_runtime(request.app))
+                   if tax_case is not None else await prepare_native_private_runtime(request.app, chat_panels=True))
         async with runtime.scope(request.app) as execution_app:
             from audrey.kb.private_documents import read_private_document
 

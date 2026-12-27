@@ -119,6 +119,10 @@ class TestTheRealConfigIsFullyCovered:
         assert "private_processing.chat_model" in paths
         assert "private_processing.code_model" in paths
         assert "private_processing.peer_model" in paths
+        for task in ("reasoning", "code"):
+            path = f"private_processing.task_peers.{task}"
+            assert path in found["nemotron-3.5-bolt:latest"]
+            assert cmi._severity(path) == "MEDIUM"
         assert "gpu.residency.warm_models[0]" in paths
         assert "title_generation.model" in paths
         assert "history_embedding.model" in paths

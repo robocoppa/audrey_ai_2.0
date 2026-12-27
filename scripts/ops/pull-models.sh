@@ -18,7 +18,7 @@ OLLAMA_HOST="${OLLAMA_HOST:-http://localhost:11434}"
 # ▶ `scripts/ops/check_model_inventory.py` compares CONFIG to the box; it cannot see
 #   this file. Reconcile the two by hand whenever either changes.
 LOCAL_MODELS=(
-  # Router, titles and the independent local draft.
+  # Router, titles and default local draft.
   "qwen3.5:4b"
   # Primary Qwen generation tag for Chat, Agents, panels and summaries.
   "qwen4:latest"
@@ -27,8 +27,9 @@ LOCAL_MODELS=(
   # Additional local registry candidates.
   "mistral-5-nano:latest"
   "muse-glimmer-1.5:latest"
-  # Local direct candidates. Super on this list uses the cloud tag only.
+  # Private reasoning and coding peer, also available directly.
   "nemotron-3.5-bolt:latest"
+  # Local direct candidates. Super on this list uses the cloud tag only.
   "nemotron-3.5-lightning:latest"
   "llama4:latest"
   "qwen3-vl:32b"
