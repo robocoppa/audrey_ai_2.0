@@ -13,6 +13,7 @@ NEMOTRON = (
     "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud",
 )
 FLINT = ("flint-1.1:latest", "nemotron-3.5-bolt:latest", "qwen3.8:latest")
+QWEN_CODE = ("qwen4:latest",)
 
 
 @pytest.fixture
@@ -31,6 +32,8 @@ def suite(monkeypatch, tmp_path):
         models = NEMOTRON if preset.startswith("nemotron35") else MODELS
         if preset == "flint11-code":
             models = FLINT
+        elif preset == "qwen4-code":
+            models = QWEN_CODE
 
         def service(request):
             assert "authorization" not in request.headers
@@ -40,7 +43,7 @@ def suite(monkeypatch, tmp_path):
                     {"name": model, "digest": str(i) * 64} for i, model in enumerate(models)
                 ]})
             if request.url.path == "/api/ps":
-                assert models in (FLINT, NEMOTRON) and ps is not None
+                assert models in (FLINT, NEMOTRON, QWEN_CODE) and ps is not None
                 return ps()
             body = json.loads(request.content)
             if request.url.path == "/api/show":
@@ -196,13 +199,15 @@ def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome
     assert "Simulated inventory lookup" in report and "Single-request performance" not in report
 
 
-@pytest.mark.parametrize(("preset", "cases", "calls"), [
-    ("nemotron35", 336, 378),
-    ("nemotron35-code", 96, 102),
+@pytest.mark.parametrize(("preset", "cases", "calls", "extra"), [
+    ("nemotron35", 168, 192, []),
+    ("nemotron35", 336, 378, ["--full"]),
+    ("nemotron35-code", 24, 30, []),
+    ("nemotron35-code", 96, 102, ["--full"]),
 ])
-def test_nemotron_preflight_checks_local_weights_and_requires_only_super_cloud(suite, capsys, preset, cases, calls):
+def test_nemotron_preflight_checks_local_weights_and_requires_only_super_cloud(suite, capsys, preset, cases, calls, extra):
     collect, _, capture = suite
-    assert collect("--check", preset=preset) == 0
+    assert collect("--check", *extra, preset=preset) == 0
     output = capsys.readouterr().out
     assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(NEMOTRON)
     assert f"{cases} planned cases · up to {calls} calls including 6 warm-ups" in output
@@ -225,7 +230,7 @@ def test_coding_prompts_are_matched_and_keep_checks_off_the_wire(suite):
         seen[body["model"]].append(message["content"])
         return _reply("incomplete", reason="length")
 
-    assert collect(preset="nemotron35-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
+    assert collect("--full", preset="nemotron35-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
     manifest = json.loads(capture.read_text().splitlines()[0])
     cases = manifest["cases"]
     assert len(cases) == 16 and len(manifest["quality_rubrics"]) == 8
@@ -248,7 +253,9 @@ def test_flint_preflight_requires_all_three_local_tags_without_inference(suite, 
     assert collect("--check", preset="flint11-code") == 0
     output = capsys.readouterr().out
     assert [line.split()[1] for line in output.splitlines() if " (" in line] == list(FLINT)
-    assert "108 planned cases · up to 111 calls including 3 warm-ups" in output
+    assert "24 planned cases · up to 27 calls including 3 warm-ups" in output
+    assert collect("--check", "--full", preset="flint11-code") == 0
+    assert "108 planned cases · up to 111 calls including 3 warm-ups" in capsys.readouterr().out
     rows = [{"name": tag, "digest": "a" * 64} for tag in (*FLINT[1:], "kimi-k3.1-pro:cloud")]
     assert collect(preset="flint11-code", rows=rows) == 2
     assert "missing Ollama tags: flint-1.1:latest" in capsys.readouterr().err
@@ -256,6 +263,42 @@ def test_flint_preflight_requires_all_three_local_tags_without_inference(suite, 
     assert "expected one installed local tag" in capsys.readouterr().err
     assert collect(preset="flint11-code", metadata={"remote_model": "remote"}) == 2
     assert "cannot verify local execution" in capsys.readouterr().err
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize(("preset", "models", "selected"), [
+    ("flint11-code", FLINT, {"code-regression-tests", "code-profile-merge", "code-wire-resync",
+                              "code-reversible-circuit"}),
+    ("nemotron35-code", NEMOTRON, {"code-regression-tests", "code-batch-fetch"}),
+])
+def test_compact_coding_keeps_two_matched_passes_and_only_their_rubrics(suite, preset, models, selected):
+    collect, score, capture = suite
+    seen = {m: [] for m in models}
+
+    def chat(body):
+        seen[body["model"]].append(body["messages"][0]["content"])
+        return _reply("incomplete", reason="length")
+
+    assert collect(preset=preset, chat=chat, ps=lambda: httpx.Response(503)) == 0
+    manifest = json.loads(capture.read_text().splitlines()[0])
+    assert set(manifest["quality_rubrics"]) == selected
+    cases = manifest["cases"]
+    assert {c["name"] for c in cases} == selected | {name + "#2" for name in selected}
+    prompts = [case["prompt"] for case in cases]
+    assert prompts == prompts[:len(selected)] * 2
+    assert all(calls[1:] == prompts for calls in seen.values())
+    report, _, rows = score(1)
+    assert len(rows) == 24
+    assert report.count(f"| 0/{len(cases)} | 0/{len(selected)} | 0/{4 * len(cases)} |") == len(models)
+    if preset == "flint11-code":
+        assert report.count("| Original | 0/4 | 0/16 |") == 3
+        assert report.count("| New | 0/4 | 0/16 |") == 3
+
+
+def test_flint_can_target_an_omitted_case_and_override_the_sample_count(suite, capsys):
+    collect, _, capture = suite
+    assert collect("--check", "--only", "stock-import", "--repeat", "1", preset="flint11-code") == 0
+    assert "3 planned cases · up to 6 calls including 3 warm-ups" in capsys.readouterr().out
     assert not capture.exists()
 
 
@@ -271,7 +314,7 @@ def test_flint_fresh_matched_challenges_and_offline_breakdown(suite):
         seen[body["model"]].append(message["content"])
         return _reply("incomplete", reason="length")
 
-    assert collect(preset="flint11-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
+    assert collect("--full", preset="flint11-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
     manifest = json.loads(capture.read_text().splitlines()[0])
     cases = manifest["cases"]
     assert len(manifest["quality_rubrics"]) == 12
@@ -291,6 +334,46 @@ def test_flint_fresh_matched_challenges_and_offline_breakdown(suite):
     review = report.split("# Blind answer review")[1]
     assert review.count("### Response C") == 36 and all(model not in review for model in FLINT)
     assert "Blind review answer key" in answers and "Blind review answer key" not in report
+
+
+def test_qwen4_code_preflight_is_local_and_requires_only_qwen4(suite, capsys):
+    collect, _, capture = suite
+    assert collect("--check", preset="qwen4-code") == 0
+    output = capsys.readouterr().out
+    assert "12 planned cases · up to 13 calls including 1 warm-up" in output
+    assert "qwen4:latest" in output and "qwen3.8" not in output
+    assert collect(preset="qwen4-code", rows=[]) == 2
+    assert collect(preset="qwen4-code", metadata={"remote_model": "remote"}) == 2
+    assert not capture.exists()
+
+
+def test_qwen4_code_matches_full_flint_first_pass_and_runs_hidden_checks(suite):
+    collect, score, capture = suite
+    assert collect("--full", preset="flint11-code", chat=lambda _: _reply("ready"),
+                   ps=lambda: httpx.Response(503)) == 0
+    flint = json.loads(capture.read_text().splitlines()[0])
+    capture.rename(capture.with_name("reference.jsonl"))
+    prompts = []
+
+    def chat(body):
+        assert body["model"] == "qwen4:latest" and "tools" not in body
+        [message] = body["messages"]
+        prompts.append(message["content"])
+        if "Implement circuit.Circuit" in message["content"]:
+            return _reply("class Circuit:\n    def __init__(self, n): pass")
+        return _reply("ready") if len(prompts) == 1 else _reply(reason="length")
+
+    assert collect(preset="qwen4-code", chat=chat, ps=lambda: httpx.Response(503)) == 0
+    manifest = json.loads(capture.read_text().splitlines()[0])
+    assert manifest["cases"] == flint["cases"][:12]
+    assert manifest["quality_rubrics"] == flint["quality_rubrics"]
+    assert prompts[1:] == [case["prompt"] for case in flint["cases"][:12]]
+    report, answers, records = score(1)
+    assert len(records) == 12 and {r["model"] for r in records} == {"qwen4:latest"}
+    assert "| qwen4:latest | 0/12 | — | 0/48 | 11 |" in report
+    assert "Original | 0/8 | 0/32" in report and "New | 0/4 | 0/16" in report
+    assert records[-1]["checks"]["test_graph-oracle"] is False
+    assert "AttributeError" in answers and "Blind review answer key" in answers
 
 
 def test_flint_skips_failed_warmup_and_runs_new_checks_offline(suite):
@@ -429,7 +512,7 @@ def test_nemotron_mixed_comparison_and_residency(suite):
              "size": 24 << 30, "size_vram": 22 << 30, "context_length": 8192},
         ]})
 
-    assert collect(preset="nemotron35", chat=chat, ps=ps) == 0
+    assert collect("--full", preset="nemotron35", chat=chat, ps=ps) == 0
     assert calls == [model for model in NEMOTRON for _ in range(57)]
     assert "unrelated-owner" not in capture.read_text() and "hidden scratch" not in capture.read_text()
     report, answers, records = score(1)

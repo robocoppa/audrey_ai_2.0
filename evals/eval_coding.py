@@ -19,7 +19,9 @@ if TYPE_CHECKING:
 
 PRESET = "nemotron35-code"
 FLINT_PRESET = "flint11-code"
-PRESETS = (PRESET, FLINT_PRESET)
+QWEN4_PRESET = "qwen4-code"
+EXTENDED_PRESETS = (FLINT_PRESET, QWEN4_PRESET)
+PRESETS = (PRESET, *EXTENDED_PRESETS)
 _FILE = re.compile(r"[a-z][a-z0-9_]*\.py")
 _HEADER = re.compile(r"#\s*(?:file:\s*)?(\S+\.py)\s*", re.I)
 _BLOCK = re.compile(r"^[ \t]*```(?:py(?:thon3?)?)?[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
@@ -34,7 +36,7 @@ def load_cases(preset: str = PRESET) -> list[dict]:
         raise ValueError(f"unknown programming preset: {preset}")
     originals = (coding_algorithms, coding_library, coding_repair, coding_state)
     modules = originals
-    if preset == FLINT_PRESET:
+    if preset in EXTENDED_PRESETS:
         from cases import coding_maintenance, coding_systems
 
         modules += (coding_maintenance, coding_systems)
@@ -57,7 +59,7 @@ def load_cases(preset: str = PRESET) -> list[dict]:
                 + "'. Use ordinary imports between files. Return only the requested code."
             )
             cases.append({**case, "category": "Coding", "prompt": prompt, "allow_user_attribution": True})
-            if preset == FLINT_PRESET:
+            if preset in EXTENDED_PRESETS:
                 cases[-1]["series"] = "Original" if module in originals else "New"
     if len({case["name"] for case in cases}) != len(cases):
         raise ValueError("coding challenges must have distinct names")
@@ -201,7 +203,8 @@ def overview(records: list[dict], models: list[str], *, title: str) -> str:
     lines = [
         f"# {title}", "",
         "Each fresh submission gets four independent groups of hidden Python checks. "
-        "A task counts as consistent only if every attempt passes all checks. "
+        "Consistency requires two or more attempts with every attempt passing. "
+        "A dash means there were no repeated tasks. "
         "Missing, ambiguous or incomplete replies earn zero groups. "
         "Unfenced multi-file replies need a filename comment for every file. "
         "These are direct model responses with no agent tools or test feedback.", "",
@@ -216,9 +219,10 @@ def overview(records: list[dict], models: list[str], *, title: str) -> str:
             tasks[row["name"].removesuffix(f" [{model}]").partition("#")[0]].append(row["ok"])
             groups.extend(v for k, v in row["checks"].items() if k.startswith(_GROUP))
         successful = sum(row["ok"] for row in rows)
-        consistent = sum(all(attempts) for attempts in tasks.values())
+        repeated = [attempts for attempts in tasks.values() if len(attempts) > 1]
+        consistent = f"{sum(map(all, repeated))}/{len(repeated)}" if repeated else "—"
         untested = sum(row["checks"].get("code_runs") is None for row in rows)
         worst = max(row["total_s"] for row in rows)
-        lines.append(f"| {model} | {successful}/{len(rows)} | {consistent}/{len(tasks)} | "
+        lines.append(f"| {model} | {successful}/{len(rows)} | {consistent} | "
                      f"{groups.count(True)}/{len(groups)} | {untested} | {worst:.2f}s |")
     return "\n".join(lines)

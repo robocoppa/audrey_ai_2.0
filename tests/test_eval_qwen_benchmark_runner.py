@@ -15,7 +15,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _RUNNER = _ROOT / "evals" / "eval-onbox.sh"
 _QUALITY_PRESET = "cloud-refresh-quality"
-_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", "nemotron35-code", "flint11-code",
+_CODING_PRESETS = ("qwen4-code", "nemotron35-code", "flint11-code")
+_DETACHED_PRESETS = ("qwen4-performance", "mistral5-nano", "nemotron35", *_CODING_PRESETS,
                      "cloud-refresh-performance", _QUALITY_PRESET)
 
 _FAKE_DOCKER = """
@@ -61,6 +62,9 @@ elif args[0] == "run" and "score" in args:
         print("Warm-up failures: 1/6 models excluded from scores")
     if "flint11-code" in str(report_dir):
         print("Warm-up failures: 1/3 models excluded from scores")
+    if "qwen4-code" in str(report_dir) and os.environ.get("TEST_WARMUP_FAILURE"):
+        print("Warm-up failures: 1/1 models excluded from scores")
+        sys.exit(1)
     print("1/2 cases passed all applicable checks")
     sys.exit(1)
 elif args[0] == "logs":
@@ -162,6 +166,8 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
             assert "Nemotron 3.5 advanced Python benchmark running detached." in result.stdout
         if preset == "flint11-code":
             assert "Flint 1.1 local Python benchmark running detached." in result.stdout
+        if preset == "qwen4-code":
+            assert "Qwen 4 local Python benchmark running detached." in result.stdout
         launch_log = Path(next(
             line.removeprefix(">> log: ") for line in result.stdout.splitlines()
             if line.startswith(">> log: ")
@@ -209,13 +215,34 @@ def test_detached_benchmark_scores_offline_and_sends_report_before_answers(runne
         count = 3 if preset == "flint11-code" else 6
         assert f"1/{count} models excluded from scores" in finished["message"]
         assert report["content"] == "# Fixture performance comparison\n"
+    elif preset == "qwen4-code":
+        assert report["document"] in finished["message"]
+        assert "incomplete comparison" not in finished["message"]
+        assert report["content"] == "# Fixture performance comparison\n"
     else:
         assert answers["document"] in finished["message"]
         assert report["content"] == "# Fixture performance comparison\n"
     assert "fake-token" not in launch_log.read_text()
 
 
-@pytest.mark.parametrize("preset", ["nemotron35-code", "flint11-code"])
+def test_qwen4_code_failed_warmup_reports_no_measured_cases(runner_env):
+    root, env = runner_env
+    (root / "release").touch()
+    result = subprocess.run(
+        ["bash", str(_RUNNER), "--qwen4-code"],
+        env={**env, "FOREGROUND": "1", "TEST_WARMUP_FAILURE": "1"}, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 1
+    started, finished, report, answers = _calls(root / "telegram.jsonl")
+    assert "qwen4-code started" in started["message"]
+    assert "incomplete comparison" in finished["message"]
+    assert "1/1 models excluded from scores" in finished["message"]
+    assert "No measured cases" in finished["message"]
+    assert report["document"] in finished["message"]
+    assert answers["document"].endswith("-qwen4-code-onbox-answers.md")
+
+
+@pytest.mark.parametrize("preset", _CODING_PRESETS)
 def test_coding_rescore_uses_only_saved_capture_and_sends_new_reports(runner_env, preset):
     root, env = runner_env
     stamp = "2026-12-24-195601"

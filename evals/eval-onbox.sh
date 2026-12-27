@@ -24,6 +24,9 @@
 #   nohup evals/eval-onbox.sh --cloud-bakeoff > testing-out/cloud-bakeoff.log 2>&1 &
 #   evals/eval-onbox.sh --qwen4-performance --check
 #   evals/eval-onbox.sh --qwen4-performance               # self-detaching
+#   evals/eval-onbox.sh --qwen4-code --check
+#   evals/eval-onbox.sh --qwen4-code                      # local Python, Qwen 4 only
+#   evals/eval-onbox.sh --qwen4-code --rescore YYYY-MM-DD-HHMMSS
 #   evals/eval-onbox.sh --mistral5-nano --check
 #   evals/eval-onbox.sh --mistral5-nano                   # self-detaching
 #   evals/eval-onbox.sh --nemotron35 --check
@@ -92,7 +95,7 @@ DETACHED_PRESET=""
 DIRECT_ARGS=()
 RESCORE_DIR=""
 case "${1:-}" in
-  --cloud-bakeoff|--qwen4-performance|--mistral5-nano|--nemotron35|--nemotron35-code|--flint11-code|--cloud-refresh-performance|--cloud-refresh-quality)
+  --cloud-bakeoff|--qwen4-performance|--qwen4-code|--mistral5-nano|--nemotron35|--nemotron35-code|--flint11-code|--cloud-refresh-performance|--cloud-refresh-quality)
     DIRECT_BAKEOFF=1
     MODEL="${1#--}"
     shift
@@ -106,10 +109,9 @@ case "${1:-}" in
         DIRECT_FOREGROUND=1
       fi
       if [[ "${arg}" == --rescore* ]]; then
-        if [[ ( "${MODEL}" != nemotron35-code && "${MODEL}" != flint11-code ) \
-              || "$#" != 2 || "$1" != --rescore \
+        if [[ "${MODEL}" != *-code || "$#" != 2 || "$1" != --rescore \
               || ! "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]]; then
-          echo "Usage: evals/eval-onbox.sh {--nemotron35-code|--flint11-code} --rescore YYYY-MM-DD-HHMMSS" >&2
+          echo "Usage: evals/eval-onbox.sh {--qwen4-code|--nemotron35-code|--flint11-code} --rescore YYYY-MM-DD-HHMMSS" >&2
           exit 2
         fi
         RESCORE_DIR="${OUT_DIR}/${2}-${MODEL}/raw"
@@ -238,6 +240,7 @@ if [[ -n "${DETACHED_PRESET}" && "${DIRECT_FOREGROUND}" == "0" \
     </dev/null >>"${launch_log}" 2>&1 &
   case "${DETACHED_PRESET}" in
     qwen4-performance) run_name="Qwen 4 benchmark" ;;
+    qwen4-code) run_name="Qwen 4 local Python benchmark" ;;
     mistral5-nano) run_name="Mistral 5 Nano benchmark" ;;
     nemotron35) run_name="Nemotron 3.5 benchmark" ;;
     nemotron35-code) run_name="Nemotron 3.5 advanced Python benchmark" ;;
@@ -512,7 +515,7 @@ elif [[ -f "${WATCHDOG_ENV}" ]]; then
       answers_upload="${STAMP}-${DETACHED_PRESET}-rescore-answers.md"
     fi
     finished_file="${answers_upload:-${SAVE_FILE}}"
-    if [[ ( "${DETACHED_PRESET}" == nemotron35* || "${DETACHED_PRESET}" == flint11-code ) \
+    if [[ ( "${DETACHED_PRESET}" == nemotron35 || "${DETACHED_PRESET}" == *-code ) \
           && -f "${OUT_DIR}/${REPORT_FILE}" ]]; then
       finished_file="${report_upload:-${REPORT_FILE}}"
       excluded="$(run_log 2>&1 | grep -E '^Warm-up failures: [0-9]+/[0-9]+ models excluded from scores$' | head -1)"

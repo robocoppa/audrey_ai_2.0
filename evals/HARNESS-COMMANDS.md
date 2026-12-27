@@ -55,6 +55,15 @@ cat testing-out/last-research-run.log                                    # launc
 
 **Output:** `testing-out/<stamp>-<LABEL>-onbox-answers.md` (+ `-results.json`).
 
+### Timing model comparisons
+
+Aim for **45–60 minutes** including model loads and scoring. Use previous
+Tower timings to choose matched cases and repeats. Leave time for slow
+answers. The estimates below assume a quiet Tower and the default models.
+There is no one-hour cutoff. Use `--full` on both the preflight and launch
+commands only for a requested extended run. Saved runs keep the tasks and
+repeats recorded when collection began.
+
 ### Flint 1.1 local Python comparison on Tower
 
 Run when Tower is quiet. The first command after the pull checks the three
@@ -67,19 +76,38 @@ git pull
 evals/eval-onbox.sh --flint11-code --check && evals/eval-onbox.sh --flint11-code
 ```
 
-Expect **108 planned cases** plus three warm-ups. `flint-1.1:latest`,
-`nemotron-3.5-bolt:latest` and `qwen3.8:latest` each get three fresh passes
-over the eight original Python challenges and four new ones. The additions
-cover transactional CSV imports, regression tests for cache defects, binary
-stream recovery and reversible graph constraints. Each submission faces four
-hidden check groups in the offline scorer. No agent tools or feedback are used.
+Expect **24 planned cases** plus three warm-ups, roughly 50 minutes.
+`flint-1.1:latest`, `nemotron-3.5-bolt:latest` and `qwen3.8:latest`
+each get two fresh passes over regression testing, profile merging, binary
+stream recovery and reversible graph constraints. Each submission faces
+four hidden check groups in the offline scorer. No agent tools or feedback
+are used. The original `--full` run covers all 12 challenges three times
+per model for 108 submissions and can take several hours.
 
 Telegram sends start and finish notices, the comparison and the answers.
-Compare tasks solved on all three attempts, partial credit, time per pass
+Compare tasks solved on every attempt, partial credit, time per pass
 and the blind review. A failed warm-up leaves the comparison incomplete.
 Captures and reports stay under `testing-out/<stamp>-flint11-code/`.
 To rescore those replies offline, use `evals/eval-onbox.sh --flint11-code
 --rescore YYYY-MM-DD-HHMMSS` with the run's original timestamp.
+
+### Qwen 4 coding comparison on Tower
+
+Wait for the current eval's completion notice. This standalone run uses
+only `qwen4:latest` and matches the first pass of the full Flint suite.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+git pull
+evals/eval-onbox.sh --qwen4-code --check && evals/eval-onbox.sh --qwen4-code
+```
+
+Expect 12 cases and one warm-up. Allow roughly 30–60 minutes on a quiet
+Tower. Compare the full passes and 48 hidden check groups with Qwen 3.8's
+first attempt on each case. Exclude the `#2` and `#3` answers from that
+comparison. One pass leaves consistency unmeasured. The detached run
+sends both reports to Telegram and saves them in
+`testing-out/<stamp>-qwen4-code/reports/`.
 
 ### Nemotron 3.5 general comparison on Tower
 
@@ -91,16 +119,17 @@ cd /mnt/user/appdata/audrey_ai_2.0
 evals/eval-onbox.sh --nemotron35 --check
 ```
 
-Expect **336 planned cases**. Start the detached run while Tower is quiet.
+Expect **168 planned cases**. Start the detached run while Tower is quiet.
 
 ```bash
 evals/eval-onbox.sh --nemotron35
 ```
 
 Bolt, Lightning, Qwen 4, Qwen 3.8, Kimi K3.1 Pro Cloud and Super Cloud
-each get two passes over the same 28 prompts described below.
+each get one pass over the same 28 prompts described below.
 Only public and synthetic cases go to the two cloud tags. The run makes
-up to 378 model calls with warm-ups and simulated tool turns included.
+up to 192 model calls with warm-ups and simulated tool turns included.
+Use `--full` for the original two passes and 336 cases.
 If a warm-up fails, the report flags
 that model and excludes it from scoring. Remaining models still run.
 
@@ -119,12 +148,15 @@ evals/eval-onbox.sh --nemotron35-code --check
 evals/eval-onbox.sh --nemotron35-code
 ```
 
-Expect 96 submissions from eight tasks tried twice, plus six warm-ups.
+Expect **24 submissions** from the regression testing and asynchronous
+repair tasks tried twice per model, plus six warm-ups. Use `--full`
+for the original 96 submissions across eight tasks.
 Only the offline scorer runs submitted code. The comparison reports full
 passes, tasks solved on every attempt, and four independent check groups per
-submission. The blind review covers all eight tasks. Each request starts
+submission. The blind review covers the selected tasks. Each request starts
 fresh, so these scores measure direct coding ability. To narrow a run,
-append e.g. `--only batch-fetch` to both commands.
+append e.g. `--only batch-fetch` to both commands. The filter searches the
+entire suite, including tasks outside the default sample.
 
 To check saved Python answers with the current scorer, use the original
 capture timestamp. This example keeps the December 24 timing and model

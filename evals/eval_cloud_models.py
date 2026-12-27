@@ -72,6 +72,7 @@ PERFORMANCE_MODELS = {
     NEMOTRON_PRESET: NEMOTRON_MODELS,
     coding.PRESET: NEMOTRON_MODELS,
     coding.FLINT_PRESET: FLINT_MODELS,
+    coding.QWEN4_PRESET: ("qwen4:latest",),
     QWEN4_PRESET: QWEN4_MODELS,
     CLOUD_REFRESH_PRESET: _CLOUD_REFRESH_MODELS,
 }
@@ -80,6 +81,7 @@ _PERFORMANCE_TITLES = {
     NEMOTRON_PRESET: "Nemotron 3.5, Qwen and Kimi",
     coding.PRESET: "Advanced Python comparison · Nemotron 3.5, Qwen and Kimi",
     coding.FLINT_PRESET: "Advanced local Python comparison · Flint 1.1, Nemotron 3.5 Bolt and Qwen 3.8",
+    coding.QWEN4_PRESET: "Qwen 4 · Advanced local Python",
     QWEN4_PRESET: "Qwen 4",
     CLOUD_REFRESH_PRESET: "DeepSeek 1214, GLM 5.4, and Ergo",
 }
@@ -93,6 +95,16 @@ _COMPACT_CASES = frozenset({
     "writing-eli5-rewrite",
     "synth-conflicting-drafts",
 })
+# Size matched samples for roughly an hour on Tower. Keep two independent
+# attempts on coding tasks. The six-model run includes the much slower Lightning.
+_DEFAULT_SAMPLES = {
+    QWEN4_PRESET: _COMPACT_CASES,
+    CLOUD_REFRESH_PRESET: _COMPACT_CASES,
+    coding.PRESET: {"code-regression-tests", "code-batch-fetch"},
+    coding.FLINT_PRESET: {
+        "code-regression-tests", "code-profile-merge", "code-wire-resync", "code-reversible-circuit",
+    },
+}
 _TAG_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 _MODEL_TAG = re.compile(rf"{_TAG_PART}(?:/{_TAG_PART})*(?::{_TAG_PART})?")
 _MAX_MODELS = 12
@@ -198,9 +210,14 @@ def collect(args: argparse.Namespace) -> int:
     benchmark = args.preset in PERFORMANCE_MODELS
     quality = args.preset == CLOUD_QUALITY_PRESET
     general = args.preset in _GENERAL_PRESETS
-    default_repeat = 3 if benchmark else 1
-    if quality or (general and args.preset != coding.FLINT_PRESET):
-        default_repeat = 2
+    default_repeat = 2 if quality or general else 3 if benchmark else 1
+    if args.preset == coding.QWEN4_PRESET:
+        # Match the first pass of the full Flint suite without rerunning other models.
+        default_repeat = 1
+    elif args.preset == NEMOTRON_PRESET and not args.full and not args.only:
+        default_repeat = 1
+    elif args.preset == coding.FLINT_PRESET and args.full:
+        default_repeat = 3
     repeat = args.repeat if args.repeat is not None else default_repeat
     if repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--repeat must be positive and --timeout must be positive and finite")
@@ -220,9 +237,10 @@ def collect(args: argparse.Namespace) -> int:
         cases = [case for case in cases if case["name"] in quality_rubrics]
         if len(cases) != len(quality_rubrics) or {case["name"] for case in cases} != quality_rubrics.keys():
             raise ValueError("the quality suite must include each rubric case exactly once")
-    elif benchmark and not args.full and not args.only:
-        cases = [case for case in cases if case["name"] in _COMPACT_CASES]
-        if {case["name"] for case in cases} != _COMPACT_CASES:
+    sample = _DEFAULT_SAMPLES.get(args.preset)
+    if sample and not args.full and not args.only:
+        cases = [case for case in cases if case["name"] in sample]
+        if {case["name"] for case in cases} != sample:
             raise ValueError("the compact benchmark suite is missing required cases")
     if args.only:
         filter_text = args.only.lower()
@@ -246,8 +264,9 @@ def collect(args: argparse.Namespace) -> int:
         for tag, digest in tags.items():
             print(f">> {tag} ({digest or 'no digest reported'})")
         if general:
+            warmups = "1 warm-up" if len(models) == 1 else f"{len(models)} warm-ups"
             plan = (f"{len(requests)} planned cases · up to {planned_requests} calls "
-                    f"including {len(models)} warm-ups")
+                    f"including {warmups}")
         else:
             warmups = f" · {len(models)} additional priming requests" if benchmark else ""
             plan = f"{len(requests)} planned requests{warmups}"
@@ -543,7 +562,7 @@ def score(args: argparse.Namespace) -> int:
         records = json.loads(args.results.read_text())
         overview = coding.overview if preset in coding.PRESETS else local.overview
         parts = [overview(records, list(tags), title=_PERFORMANCE_TITLES[preset])]
-        if preset == coding.FLINT_PRESET:
+        if preset in coding.EXTENDED_PRESETS:
             parts.append(coding.series_summary(records, cases))
         single = [row for row in records if row["skill"] != local.TOOLS]
         if single:
@@ -588,9 +607,9 @@ def main() -> int:
         "--preset", choices=("cloud-bakeoff", *PERFORMANCE_MODELS, CLOUD_QUALITY_PRESET), default="cloud-bakeoff",
     )
     collector.add_argument("--models", help="comma-separated installed Ollama tags")
-    collector.add_argument("--full", action="store_true", help="use all cases for performance presets")
+    collector.add_argument("--full", action="store_true", help="run the full benchmark schedule, which may take several hours")
     collector.add_argument("--only", default="", help="case name substring")
-    collector.add_argument("--repeat", type=int, help="passes per model (3 for Flint and performance, 2 for other general and quality, 1 for bake-off)")
+    collector.add_argument("--repeat", type=int, help="override the number of passes per model for the selected cases")
     collector.add_argument("--timeout", type=float, default=600)
     collector.add_argument("--check", action="store_true", help="check inventory without inference")
     scorer = commands.add_parser("score")
