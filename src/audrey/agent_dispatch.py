@@ -124,6 +124,11 @@ class AgentReviewRepair:
 
     finding: str
     edited_revision: int | None = None
+    reviewed_revision: int | None = None
+
+
+class AgentTurnYielded:
+    """A stored decision released this claim without advancing the stage."""
 
 
 @dataclass
@@ -167,26 +172,30 @@ async def authorize_agent_tool(name: str) -> None:
             raise AgentDispatchStoppedError("The agent attempt has stopped.")
 
 
+@dataclass(slots=True)
+class _ToolOutcome:
+    seq: int | None = None
+    failed: bool = False
+
+    def __call__(self, is_error: bool) -> None:
+        self.failed = bool(is_error)
+
+
 @asynccontextmanager
-async def agent_tool_execution(name: str) -> AsyncIterator[Callable[[bool], None]]:
+async def agent_tool_execution(name: str) -> AsyncIterator[_ToolOutcome]:
     """Observe an actual allowed invocation, never arguments or tool output.
 
     Dispatch enters only after its policy/argument/registry guards. Inherited
     callbacks share the scope's active flag and cannot outlive the saved attempt.
     """
     scope = _scope.get()
-    failed = False
-
-    def outcome(is_error: bool) -> None:
-        nonlocal failed
-        failed = bool(is_error)
-
     if scope is None or scope.start is None or scope.finish is None:
-        yield outcome
+        yield _ToolOutcome()
         return
     if not scope.active:
         raise AgentDispatchStoppedError("The agent attempt has stopped.")
     seq = await scope.start(name)
+    outcome = _ToolOutcome(seq)
     started = time.monotonic()
     if not scope.active:
         raise AgentDispatchStoppedError("The agent attempt has stopped.")
@@ -202,6 +211,6 @@ async def agent_tool_execution(name: str) -> AsyncIterator[Callable[[bool], None
     else:
         if not scope.active:
             raise AgentDispatchStoppedError("The agent attempt has stopped.")
-        await scope.finish(seq, failed, max(0, int((time.monotonic() - started) * 1000)))
+        await scope.finish(seq, outcome.failed, max(0, int((time.monotonic() - started) * 1000)))
         if not scope.active:
             raise AgentDispatchStoppedError("The agent attempt has stopped.")

@@ -15,6 +15,7 @@ from audrey.agent_dispatch import (
     AgentActionReplyLostError,
     AgentDispatchStoppedError,
     AgentProposalRejectedError,
+    AgentStalledError,
 )
 from audrey.app_state.agent_actions import Action, AgentActions, Command, executing
 from audrey.file_rendering import MAX_INPUT_BYTES, CreateFileRequest
@@ -23,6 +24,7 @@ from audrey.tools.dispatch import ToolResult
 Dispatch = Callable[[dict], Awaitable[ToolResult]]
 _TOOLS = {
     "workspace_edit": "coding_workspace",
+    "workspace_repair": "coding_workspace",
     "workspace_test": "coding_workspace",
     "create_file": "create_file",
     "save_progress": "save_progress",
@@ -84,15 +86,30 @@ class AgentWorkflow:
         name = _TOOLS.get(action.command.kind)
         if not name or name not in self.tools:
             raise AgentDispatchStoppedError("A pending local action is no longer available.")
-        call = {"function": {"name": name, "arguments": action.command.arguments}}
+        # Only the coordinator creates this command. Keep its decision key
+        # and target tests out of the public workspace tool schema.
+        repair = action.command.kind == "workspace_repair"
+        args = action.command.arguments
+        call = {"function": {"name": name, "arguments": args["edit"] if repair else args}}
         if call_id is not None:
             call["id"] = call_id
         with executing(action):
             result = await dispatch(call)
+        error = None
+        if repair and result.is_error:
+            error = json.loads(result.content).get("error")
+            if error in {"timeout", "native_tool_unavailable", "private_tool_unavailable"}:
+                # The agent can retry the same immutable proposal. Never burn
+                # a repair strategy because the verifier could not respond.
+                raise AgentStalledError(
+                    "Audrey couldn't finish checking a proposed Python repair. Resume to retry it."
+                )
         committed = await self.actions.reconcile(self.lease, action, failed=result.is_error)
         if committed and result.is_error:
             raise AgentActionReplyLostError
-        return result, not committed and action.command.kind == "workspace_edit"
+        if error == "workspace_changed":
+            raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
+        return result, not committed and action.command.kind in {"workspace_edit", "workspace_repair"}
 
     async def resume(self, dispatch: Dispatch) -> None:
         """Complete the saved decision before constructing a fresh model context."""
@@ -119,21 +136,17 @@ class AgentWorkflow:
         results = iter(await self.dispatch_batch(allowed, dispatch))
         return [deferred[i] if i in deferred else next(results) for i in range(len(calls))]
 
-    async def repair_and_test(self, edit: dict, dispatch: Dispatch) -> tuple[ToolResult, ToolResult]:
-        """Queue one checked replacement and its verification as a single durable decision.
-
-        An edit advances the workspace by exactly one revision. Its transaction
-        moves the pending test's base to that revision. An edit rejection
-        invalidates the test, even if another writer created the same number.
-        """
+    async def repair_and_test(
+        self, edit: dict, dispatch: Dispatch, *, key: str, target_ids: list[str],
+    ) -> ToolResult:
+        """Persist a trial. Only its tested source and receipts can commit together."""
         command = self._command({"function": {"name": "coding_workspace", "arguments": edit}})
         if command is None or command.kind != "workspace_edit" or edit.get("action") != "replace":
             raise AgentDispatchStoppedError("The proposed Python repair is unavailable.")
-        test = {"action": "test", "revision": edit["expected_revision"] + 1}
-        saved, checked = await self.dispatch_batch([
-            {"function": {"name": "coding_workspace", "arguments": args}} for args in (edit, test)
-        ], dispatch)
-        return saved, checked
+        trial = Command("workspace_repair", {"edit": edit, "key": key, "target_ids": target_ids})
+        action, = await self.actions.ready(self.lease, self.stage, [trial])
+        result, _ = await self._execute(action, dispatch)
+        return result
 
     async def dispatch_batch(self, calls: list[dict], dispatch: Dispatch) -> list[ToolResult]:
         if self.coding and any((call.get("function") or {}).get("name") not in self.tools for call in calls):

@@ -13,6 +13,7 @@ from audrey.app_state.agents import AgentTaskError, validate_test_receipt
 SOCKET = "/run/audrey-tests/worker.sock"
 PRESET = "python-unittest"
 ACCEPTANCE_PRESET = "python-acceptance"
+PRESET_TIMEOUT_SECONDS = 55
 
 logger = logging.getLogger(__name__)
 # Never copy a worker reply, test output or exception string into a status or log.
@@ -129,7 +130,7 @@ async def run_workspace_tests(snapshot: dict, check_current: Callable[[], None],
     }, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
     try:
         # Up to four short jobs may already be waiting on the single runner.
-        async with asyncio.timeout(55):
+        async with asyncio.timeout(PRESET_TIMEOUT_SECONDS):
             retry = False
             while True:
                 try:

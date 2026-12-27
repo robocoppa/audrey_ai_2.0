@@ -13,6 +13,67 @@ const page = (items: api.AgentEvent[], has_more = false, truncated = false): api
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("AgentRecentActivity", () => {
+  const coding = event({ kind: "tool", tool: "coding_workspace", state: "completed", finished_at: "2026-11-03T14:00:01Z", duration_ms: 42 });
+  const counts = { tests_run: 4, failures: 1, errors: 0, skipped: 0 };
+  const failing: api.AgentTestResult = {
+    ...counts, revision: 3, status: "failed", current: true, tested_at: coding.finished_at!, preset: "python-unittest",
+    exit_code: 1, duration_ms: 42, output: "secret output", truncated: false,
+    issues: [{ test_id: "test_acceptance.py::Suite.test_order", kind: "failure", exception: "AssertionError",
+      message: "secret message", path: "private.py", line: 3 }],
+  };
+  it("distinguishes failed checks from failed tools, discarded proposals, partial repairs and ordinary edits", async () => {
+    vi.spyOn(api, "listAgentEvents").mockResolvedValue(page([
+      { ...coding, seq: 6, workspace: { revision: 4, action: "test", check: "independent", outcome: "passed", ...counts, failures: 0 } },
+      { ...coding, seq: 5, workspace: { revision: 4, action: "edit", outcome: "unchanged" } },
+      { ...coding, seq: 4, workspace: { revision: 3, action: "repair", outcome: "saved", check: "acceptance", ...counts } },
+      { ...coding, seq: 3, state: "failed", workspace: { revision: 2, action: "repair", outcome: "discarded" } },
+      { ...coding, seq: 2, workspace: { revision: 2, action: "test", check: "suite", outcome: "failed", ...counts, errors: 2, skipped: 1 } },
+      { ...coding, seq: 1, workspace: { revision: 2, action: "edit", outcome: "saved" } },
+    ]));
+    render(<AgentRecentActivity task={{ ...task, test_result: failing }} visible />);
+    const [pass, unchanged, repair, rejected, failure, edit] = await screen.findAllByRole("listitem");
+    expect(pass).toHaveTextContent("Independent checks · Revision 4");
+    expect(within(pass).getByText("Passed")).toBeVisible();
+    expect(unchanged).toHaveTextContent("Source edit · Revision 4");
+    expect(within(unchanged).getByText("Unchanged")).toBeVisible();
+    expect(repair).toHaveTextContent("Repair · Revision 3");
+    expect(within(repair).getByText("Saved")).toBeVisible();
+    expect(repair).toHaveTextContent("Acceptance replay · 4 tests · 1 failure · 42 ms");
+    expect(rejected).toHaveTextContent("Repair · Revision 2");
+    expect(within(rejected).getByText("Discarded")).toBeVisible();
+    expect(failure).toHaveTextContent("Python tests · Revision 2");
+    expect(within(failure).getByText("Failed")).toBeVisible();
+    expect(failure).toHaveTextContent("4 tests · 1 failure · 2 errors · 1 skipped · 42 ms");
+    expect(edit).toHaveTextContent("Source edit · Revision 2");
+    expect(within(edit).getByText("Saved")).toBeVisible();
+    // The new revision has reached activity before the task details refresh.
+    expect(screen.queryByText(/Suite.test_order/)).not.toBeInTheDocument();
+  });
+  it("clears an outdated failure as soon as the same revision passes a newer retest", async () => {
+    const check = { ...counts, revision: 3, action: "test", check: "suite", failures: 0, outcome: "passed" } as const;
+    vi.spyOn(api, "listAgentEvents")
+      .mockResolvedValueOnce(page([{ ...coding, workspace: check, finished_at: "2026-11-03T14:00:00Z" }]))
+      .mockResolvedValue(page([{ ...coding, seq: 2, workspace: check, finished_at: "2026-11-03T14:00:02Z" }]));
+    const { rerender } = render(<AgentRecentActivity task={{ ...task, test_result: failing }} visible />);
+    expect(await screen.findByText(/Suite.test_order/)).toBeVisible();
+    rerender(<AgentRecentActivity task={{ ...task, revision: 2, test_result: failing }} visible />);
+    await waitFor(() => expect(screen.queryByText(/Suite.test_order/)).not.toBeInTheDocument());
+  });
+  it.each([
+    ["test_result", "Python tests"], ["acceptance_result", "Acceptance replay"], ["independent_result", "Independent checks"],
+  ] as const)("shows only the first current failure from %s above the history", async (key, label) => {
+    vi.spyOn(api, "listAgentEvents").mockResolvedValue(page([coding]));
+    const issue = failing.issues![0];
+    const result = { ...failing, issues: [issue, { ...issue, test_id: "second" }] };
+    const { rerender } = render(<AgentRecentActivity task={{ ...task, [key]: result }} visible />);
+    expect(await screen.findByText(`${label} failed · Revision 3`)).toBeVisible();
+    expect(screen.getByText(issue.test_id)).toBeVisible();
+    expect(screen.getByRole("list")).not.toHaveTextContent(issue.test_id);
+    expect(screen.getByText("Coding workspace")).toBeVisible();
+    expect(screen.queryByText(/secret|second|private\.py/)).not.toBeInTheDocument();
+    rerender(<AgentRecentActivity task={{ ...task, [key]: { ...result, current: false } }} visible />);
+    expect(screen.queryByText(issue.test_id)).not.toBeInTheDocument();
+  });
   it("names the model recorded for each call and keeps older calls without a tag readable", async () => {
     vi.spyOn(api, "listAgentEvents").mockResolvedValue(page([
       event({ seq: 3, model: "qwen4:latest" }),

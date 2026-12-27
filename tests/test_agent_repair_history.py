@@ -118,6 +118,18 @@ async def test_review_revert_clears_decisions_even_if_it_cannot_renew_progress(s
     assert release_repair(saved, 3, "review").action == "test"
 
 
+async def test_manual_pause_keeps_rejected_options_for_current_diagnosis(state):
+    _, lease = await _release(state)
+    repo = state.store.agents
+    _tested(state.store, lease)
+    await repo.record_repair_rejection(**lease, stage="research", revision=1, key="b" * 64)
+    current = await repo.get(user_id=state.owner.user_id, task_id=lease["task_id"])
+    stopped = await _control(state, current, "pause")
+    await _control(state, stopped, "resume")
+    claimed = await repo.claim()
+    assert release_repair(claimed, 1, "research").tried_repairs == ("b" * 64,)
+
+
 @pytest.mark.parametrize("action", ["resume", "rerun", "redirect"])
 async def test_explicit_owner_control_reopens_repair_options(state, action):
     _, lease = await _release(state)

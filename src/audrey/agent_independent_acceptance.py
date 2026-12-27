@@ -135,7 +135,7 @@ async def ensure_independent_checks(
             store.agents.record_independent_check(current(), revision, digest, source)
 
     await authorize_agent_tool("coding_workspace")
-    async with agent_tool_execution("coding_workspace"):
+    async with agent_tool_execution("coding_workspace") as event:
         try:
             receipt = await run_workspace_tests(independent_snapshot(tested, source), check_current, acceptance=True)
         except TestWorkerUnavailableError as error:
@@ -144,7 +144,11 @@ async def ensure_independent_checks(
                 "The checks are saved. Resume to retry."
             ) from None
         with store._lock, write_transaction(store._conn):
-            store.agents.record_independent_check(current(), revision, digest, source, receipt)
+            record = current()
+            store.agents.record_independent_check(record, revision, digest, source, receipt)
+            store.agents.actions.annotate_workspace_locked(
+                record, action="test", revision=revision, outcome="passed", independent=receipt, event_seq=event.seq,
+            )
             live = current()
         if not verified_digest(live, revision) and not release_repair(live, revision, "review"):
             raise AgentStalledError(

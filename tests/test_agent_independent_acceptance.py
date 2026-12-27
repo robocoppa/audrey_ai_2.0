@@ -184,7 +184,23 @@ async def test_fresh_role_catches_uncovered_behavior_repairs_then_replays_same_c
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://test") as client:
         detail = await client.get(f"/api/agents/{owner['task_id']}")
         listing = await client.get("/api/agents")
+        activity = await client.get(f"/api/agents/{owner['task_id']}/events")
     assert detail.status_code == listing.status_code == 200
+    assert activity.status_code == 200
+    assert all(sensitive not in activity.text for sensitive in (
+        "BuilderOnly", "counter.py", "return 0", "IndependentUse", "test_acceptance.py", "0 != 2",
+        "original test console", "independent output",
+    ))
+    workspace = [event["workspace"] for event in reversed(activity.json()["items"]) if "workspace" in event]
+    assert workspace == [
+        {"action": "edit", "revision": 1, "outcome": "saved"},
+        {"action": "test", "revision": 1, "outcome": "passed", "check": "acceptance",
+         "tests_run": 1, "failures": 0, "errors": 0, "skipped": 0},
+        {"action": "test", "revision": 1, "outcome": "failed", "check": "independent",
+         "tests_run": 2, "failures": 1, "errors": 0, "skipped": 0},
+        {"action": "repair", "revision": 2, "outcome": "saved", "check": "independent",
+         "tests_run": 2, "failures": 0, "errors": 0, "skipped": 0},
+    ]
     assert "independent output" not in listing.text and "IndependentUse" not in detail.text
     assert detail.json()["independent_result"]["revision"] == 2 and detail.json()["independent_result"]["current"]
     output, = saved["outputs"]

@@ -24,7 +24,8 @@ conclusion. It is a small practical study, not a general leaderboard.
 - **Private** pairs Qwen 4 with Nemotron 3.5 Bolt for reasoning, coding
   and code review. Qwen 3.5 4B drafts for general chat and covers for
   an absent or cooling Bolt. Qwen 4 handles local tools and combines the
-  drafts. Panel quality and latency still need a live comparison.
+  drafts. Four live turns showed the expected pairings. The code passed
+  its own tests but missed an input-order bug. Timings were unavailable.
 
 - **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
   benchmark median excludes warm-up. In one 681.7s Private turn, five
@@ -353,6 +354,21 @@ used about 4.2 GB of GPU memory in a routing probe. Its benefit as a drafter
 remains unmeasured. Compare complete turns, load times and GPU placement.
 An idle Tower snapshot on December 27 showed 22,607 and 24,134 MiB free on
 the two cards, with no Ollama models loaded.
+
+**Private panel check on December 27.** The calculator turn showed one
+Qwen 3.5 4B call, three Qwen 4 calls and one tool call. It returned 391
+for 23 × 17. Coding, code review and reasoning each showed one Bolt call
+and two Qwen 4 calls, with no tool use. Private chat wrote the tests.
+A separate local run of the transcribed code passed all 28. Reversing
+`[(1, 1), (1, 2)]` changed the result with default settings. Test both
+orders when intervals share a start. The review correctly diagnosed an
+empty generator raising `IndexError` and its proposed iterator fix worked.
+
+The timing comparison correctly rejected a regression claim, then assumed
+the staging build was optimized and overstated what a workstation retest
+could establish. Check the proposed experiment as carefully as the opening
+conclusion. Only the combined replies were available. These examples do
+not isolate either model's contribution or measure panel latency.
 
 **Private comparison on December 22.** The owner saw one Qwen 3.5 4B call,
 one Qwen 3.8 call and two Qwen 4 calls. That fits routing, two drafts and

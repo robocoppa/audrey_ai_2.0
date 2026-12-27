@@ -23,6 +23,7 @@ from audrey.agent_dispatch import (
 from audrey.agent_executor import agent_settings, research_authority
 from audrey.agent_knowledge_drafts import DraftError, ReportKnowledgeDrafts
 from audrey.agent_python_release import verified_digest
+from audrey.agent_workspace_activity import WorkspaceActivity
 from audrey.app_state.agents import (
     AgentTaskAccessError,
     AgentTaskConflictError,
@@ -240,6 +241,7 @@ class AgentEventResponse(BaseModel):
     kind: Literal["stage", "model", "tool"]
     state: Literal["started", "completed", "failed", "interrupted"]
     model: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None)
+    workspace: WorkspaceActivity | None = Field(default=None, exclude_if=lambda value: value is None)
     tool: Literal["web_search", "web_fetch", "create_file", "read_selected_file", "search_selected_file",
                   "read_output_file", "calculate", "save_progress", "coding_workspace"] | None
     created_at: str

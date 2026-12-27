@@ -25,6 +25,7 @@ from audrey.agent_dispatch import (
     AgentReviewRepair,
     AgentStalledError,
     AgentStepTimer,
+    AgentTurnYielded,
     AgentWorkCheckpoint,
 )
 from audrey.app_state.agents import (
@@ -37,7 +38,8 @@ from audrey.app_state.agents import (
 logger = logging.getLogger(__name__)
 
 AgentExecutor = Callable[
-    [dict[str, Any], str], Awaitable[str | AgentInputRequest | AgentWorkCheckpoint | AgentReviewRepair | AgentReleaseApproval],
+    [dict[str, Any], str],
+    Awaitable[str | AgentInputRequest | AgentWorkCheckpoint | AgentReviewRepair | AgentReleaseApproval | AgentTurnYielded],
 ]
 _STEP_IDS = ("plan", "research", "review")
 
@@ -255,17 +257,17 @@ class AgentRuntime:
 
     async def _execute_step(self, task: dict, *, step_id: str, lease: dict, timer: AgentStepTimer) -> dict | None:
         input_correction = None
-        review_repair = None
-        last_review_edit = 0
         while True:
             # Reserve before model/tool dispatch; unknown crash outcomes retain
             # their charge even when only the uncommitted segment is repeated.
             operation_id = await self.repository.reserve_operation(**lease, step_id=step_id)
             execution_task = {**task, "operation_id": operation_id, "current_step": step_id}
+            execution_task["_watches_enabled"] = self.wake_watches is not None
             if input_correction is not None:
                 execution_task["input_correction"] = input_correction
-            if review_repair is not None:
-                execution_task["review_repair"] = review_repair
+            continuation = task["steps"][2].get("review_continuation") if step_id == "review" else None
+            if continuation:
+                execution_task["review_repair"] = continuation["finding"]
             if step_id == "research":
                 execution_task["work_checkpoint_limit"] = self.max_work_checkpoints
             try:
@@ -298,16 +300,21 @@ class AgentRuntime:
                 if step_id != "review" or not task.get("coding_workspace"):
                     raise _RejectedStepError("Coding Review could not finish the requested changes.")
                 # Only a revision returned by the workspace tool can extend
-                # Review repeatedly. A model finding alone grants one pass.
+                # Review repeatedly. A finding alone grants one pass per
+                # revision, including after another agent advances the tree.
                 if result.edited_revision is not None:
-                    if result.edited_revision <= last_review_edit:
+                    if continuation and result.edited_revision <= (continuation["edited_revision"] or 0):
                         raise AgentStalledError("Review repeated a saved revision. Resume or change direction.")
-                    last_review_edit = result.edited_revision
-                elif review_repair is not None:
+                elif continuation and (
+                    result.reviewed_revision is None or continuation["revision"] is None
+                    or result.reviewed_revision <= continuation["revision"]
+                ):
                     raise AgentStalledError("Review could not finish the changes. Resume or change direction.")
-                review_repair = result.finding
-                continue
-            if isinstance(result, AgentWorkCheckpoint):
+                task = await self.repository.commit_review_checkpoint(
+                    **lease, operation_id=operation_id, finding=result.finding, edited_revision=result.edited_revision,
+                    reviewed_revision=result.reviewed_revision, watches_enabled=self.wake_watches is not None,
+                )
+            elif isinstance(result, AgentWorkCheckpoint):
                 if step_id != "research":
                     raise _RejectedStepError("Only Work can save a checkpoint.")
                 # Compare new evidence and the live counter together in
@@ -320,7 +327,8 @@ class AgentRuntime:
                     result_digests=result.result_digests,
                     watches_enabled=self.wake_watches is not None,
                 )
-                if task["status"] == "queued":
+            if isinstance(result, (AgentReviewRepair, AgentWorkCheckpoint, AgentTurnYielded)):
+                if isinstance(result, AgentTurnYielded) or task["status"] == "queued":
                     if self.wake_watches is not None:
                         self.wake_watches()
                     # Ending this claim immediately wakes the dispatcher. Its

@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 26, 2026 · Steps 1–3 complete · Steps 4–6 passed their main Tower checks · Step 7 awaiting Tower verification**
+**December 27, 2026 · Steps 1–3 complete · Steps 4–6 passed their main Tower checks · Steps 7–9 awaiting Tower verification**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -436,6 +436,32 @@ Each milestone ends with an observable result.
     stale results and approval with scripted replies and an isolated store.
   - [ ] Verify the documented terminal launch and locked-door gameplay
     from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
+- [ ] **8. Test focused repairs before saving.** Protect the Project while
+  Audrey tries a fix for a failed Python ZIP check.
+  - [x] Save the proposed replacement and its target tests as one pending
+    action. Test a disposable copy. Rerun acceptance and any saved independent
+    checks as soon as the preceding checks pass.
+  - [x] Require measurable progress, preserve the test files and discard a
+    proposal that loses coverage or introduces a failure in a previously
+    tested group. Save the exact tested files and their results together.
+  - [x] Exercise rejection, an alternate fix, competing edits, cancellation,
+    worker unavailability and restarts on either side of the commit.
+  - [ ] Confirm a fresh verified ZIP on Tower after an initial failed test.
+    Check that all three passing results match the published revision.
+
+- [ ] **9. Share repair work and show outcomes.**
+  - [x] Checkpoint between coding Review passes and after rejecting a focused
+    fix. Give a waiting agent or a ready Watch on the same account a turn.
+    Continue immediately when nothing else is waiting.
+  - [x] Keep the Review finding private and use it only on the matching
+    workspace revision. Retain tried fixes across handoffs, restarts and
+    manual pauses. Pause with a reason when Review repeats without progress.
+  - [x] Show revision, test counts and saved or discarded repairs in Recent
+    activity. Show the first current failing test from the task details.
+    Schema 56 keeps test names, source and console output out of event history.
+  - [ ] Check the failed revision, subsequent fix and final ZIP on Tower.
+    During overlapping work, check that a waiting job can take a turn and
+    Review resumes without repeating a saved edit.
 
 ## First implementation and framework decision
 

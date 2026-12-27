@@ -27,7 +27,8 @@ async def test_schema55_rolls_back_then_replays_with_queued_watch_and_saved_pric
     with closing(sqlite3.connect(path)) as db, db:
         state.store._conn.backup(db)
         db.execute("DROP TABLE app_watch_price_targets")
-        db.execute("DELETE FROM app_schema_migrations WHERE version=55")
+        db.execute("ALTER TABLE app_agent_events DROP COLUMN workspace_json")
+        db.execute("DELETE FROM app_schema_migrations WHERE version>=55")
         db.execute("CREATE TRIGGER reject_schema55 BEFORE INSERT ON app_schema_migrations "
                    "WHEN NEW.version=55 BEGIN SELECT RAISE(ABORT,'fixture'); END")
     with pytest.raises(sqlite3.IntegrityError, match="fixture"):
@@ -39,7 +40,7 @@ async def test_schema55_rolls_back_then_replays_with_queued_watch_and_saved_pric
 
     with closing(ApplicationStore(path)) as upgraded:
         upgraded.watches._clock = state.clock
-        assert upgraded.schema_version == 55
+        assert upgraded.schema_version == 56
         assert not upgraded._conn.execute("SELECT 1 FROM app_watch_price_targets").fetchone()
         owner = state.owner.user_id
         assert await upgraded.watches.get(user_id=owner, watch_id=watch["id"]) == queued
@@ -50,7 +51,7 @@ async def test_schema55_rolls_back_then_replays_with_queued_watch_and_saved_pric
 
     with closing(ApplicationStore(path)) as replayed:
         replayed.watches._clock = state.clock
-        assert replayed.schema_version == 55
+        assert replayed.schema_version == 56
         price["price_summary"]["missed_checks"] = 2
         assert await _price(replayed, state.owner) == price
         assert await replayed.watches.get(user_id=owner, watch_id=watch["id"]) == queued

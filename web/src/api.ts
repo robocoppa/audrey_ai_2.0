@@ -728,6 +728,17 @@ export interface AgentTask {
   outputs?: AgentOutput[];
 }
 
+type WorkspaceCheck = Pick<AgentTestResult, "tests_run" | "failures" | "errors" | "skipped"> & {
+  check: "suite" | "acceptance" | "independent";
+};
+
+export type AgentWorkspaceEvent = { revision: number } & (
+  | { action: "edit"; outcome: "saved" | "unchanged" }
+  | { action: "repair"; outcome: "discarded" }
+  | ({ action: "repair"; outcome: "saved" } & WorkspaceCheck)
+  | ({ action: "test"; outcome: "passed" | "failed" } & WorkspaceCheck)
+);
+
 export interface AgentEvent {
   seq: number;
   attempt: number;
@@ -735,6 +746,7 @@ export interface AgentEvent {
   kind: "stage" | "model" | "tool";
   state: "started" | "completed" | "failed" | "interrupted";
   model?: string | null;
+  workspace?: AgentWorkspaceEvent;
   tool: "web_search" | "web_fetch" | "create_file" | "read_selected_file" | "search_selected_file" | "read_output_file" | "calculate" | "save_progress" | "coding_workspace" | null;
   created_at: string;
   finished_at: string | null;
@@ -744,6 +756,31 @@ export interface AgentEvent {
 }
 
 export interface AgentEventsPage { items: AgentEvent[]; has_more: boolean; truncated: boolean }
+
+function readWorkspaceEvent(event: AgentEvent): AgentWorkspaceEvent | undefined {
+  const item = event.workspace;
+  if (item === undefined) return undefined;
+  const invalid = () => new ApiError(502, "This agent’s activity could not be read. Try again.");
+  if (!item || typeof item !== "object" || event.tool !== "coding_workspace"
+    || !Number.isSafeInteger(item.revision) || item.revision < 1
+    || event.state !== (item.outcome === "discarded" ? "failed" : "completed")) throw invalid();
+  const { revision, action, outcome } = item;
+  if (action === "edit" || outcome === "discarded") {
+    if (Object.keys(item).length !== 3) throw invalid();
+    if (action === "edit" && (outcome === "saved" || outcome === "unchanged")) return { revision, action, outcome };
+    if (action === "repair" && outcome === "discarded") return { revision, action, outcome };
+    throw invalid();
+  }
+  const { check, tests_run, failures, errors, skipped } = item;
+  if (Object.keys(item).length !== 8 || !["suite", "acceptance", "independent"].includes(check)
+    || [tests_run, failures, errors, skipped].some((count) => !Number.isSafeInteger(count) || count < 0 || count > 2 ** 31 - 1)
+    || (outcome !== "failed" && (skipped || tests_run < (check === "independent" ? 2 : 1)))
+    || (outcome === "passed" && (failures || errors))) throw invalid();
+  const checked = { revision, check, tests_run, failures, errors, skipped };
+  if (action === "test" && (outcome === "passed" || outcome === "failed")) return { ...checked, action, outcome };
+  if (action === "repair" && outcome === "saved") return { ...checked, action, outcome };
+  throw invalid();
+}
 
 export async function listAgentEvents(taskId: string, signal?: AbortSignal, before?: number): Promise<AgentEventsPage> {
   if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) {
@@ -774,9 +811,11 @@ export async function listAgentEvents(taskId: string, signal?: AbortSignal, befo
     throw new ApiError(502, "This agent’s activity could not be read. Try again.");
   }
   return { has_more: result.has_more, truncated: result.truncated,
-    items: result.items.map(({ seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }) => (
-      { seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens }
-    )) };
+    items: result.items.map((event) => {
+      const { seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens } = event;
+      return { seq, attempt, stage, kind, state, model, tool, created_at, finished_at, duration_ms, input_tokens, output_tokens,
+        workspace: readWorkspaceEvent(event) };
+    }) };
 }
 
 export interface AgentFileInputs {

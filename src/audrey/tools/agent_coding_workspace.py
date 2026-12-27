@@ -17,9 +17,21 @@ from audrey.agent_coding_context import (
     release_repair_source,
     test_result_context,
 )
-from audrey.agent_dispatch import AgentDispatchStoppedError
-from audrey.agent_python_release import archive_snapshot, passed, repair_advice, verified_digest
-from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
+from audrey.agent_independent_acceptance import independent_snapshot
+from audrey.agent_python_release import (
+    archive_snapshot,
+    passed,
+    release_repair,
+    repair_advice,
+    verified_digest,
+)
+from audrey.agent_repair_quality import repair_rejection
+from audrey.agent_test_worker import (
+    PRESET_TIMEOUT_SECONDS,
+    TestWorkerUnavailableError,
+    run_workspace_tests,
+)
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import CODING_PERMISSIONS, AgentTaskAccessError, AgentTaskError
 from audrey.app_state.coding_workspaces import CodingWorkspaceConflictError
@@ -200,18 +212,29 @@ def _edit_text(snapshot: dict, request: CodingWorkspaceRequest) -> str:
     return text[:start] + request.new_text + text[start + len(request.old_text):]
 
 
-async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict:
+async def _test_revision(
+    binding: _Binding, user_id: str, revision: int, *, proposal: CodingWorkspaceRequest | None = None,
+) -> dict:
+    """Test a saved revision or a disposable repair, fencing the saved head in both cases."""
     store = binding.app.state.application_store
+    actions = store.agents.actions
+    trial = actions.active_repair()
 
     def current():
         record = _workspace_task(binding, user_id)
-        if "test" not in record.get("coding_permissions", CODING_PERMISSIONS):
+        permissions = record.get("coding_permissions", CODING_PERMISSIONS)
+        if "test" not in permissions:
             raise AgentTaskError("Python tests are disabled for this Agent.")
         head = store.coding_workspaces.snapshot_locked(
             user_id=binding.principal.user_id, project_id=record["project_context"]["project_id"],
         )
-        if head["revision"] != revision or not store.agents.actions.matches_base_locked(revision):
+        if head["revision"] != revision or not actions.matches_base_locked(revision):
             raise CodingWorkspaceConflictError(head["revision"])
+        if trial is not None:
+            state = release_repair(record, revision, binding.task["current_step"])
+            if ("edit" not in permissions or not state or not state.receipt
+                    or trial["key"] in state.tried_repairs):
+                raise AgentDispatchStoppedError("The Python repair is no longer current.")
         return record, head
 
     def check_current():
@@ -222,8 +245,13 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
         live, snapshot = current()
     if not snapshot["files"]:
         return {"error": "workspace_empty", "detail": "Save Python tests before running the test preset."}
+    if trial is not None:
+        if proposal is None or proposal.action != "replace":
+            raise AgentDispatchStoppedError("The queued Python repair is invalid.")
+        updated = _edit_text(snapshot, proposal)
+        snapshot = {"revision": revision + 1, "files": {**snapshot["files"], proposal.path: updated}}
     # No SQLite lock, transaction or GPU permit is held while the guest runs.
-    digest = acceptance = None
+    digest = acceptance = independent = None
     if filename := live.get("python_release"):
         try:
             snapshot, digest = await asyncio.to_thread(archive_snapshot, snapshot, filename)
@@ -234,9 +262,27 @@ async def _test_revision(binding: _Binding, user_id: str, revision: int) -> dict
     if digest and passed(receipt):
         check_current()
         acceptance = await run_workspace_tests(snapshot, check_current, acceptance=True)
+        source = live["steps"][1].get("independent_check", {}).get("source")
+        if trial is not None and passed(acceptance) and source:
+            check_current()
+            independent = await run_workspace_tests(
+                independent_snapshot(snapshot, source), check_current, acceptance=True,
+            )
     with store._lock, write_transaction(store._conn):
         record, _ = current()
-        saved = store.agents.record_workspace_test(record, receipt, archive_sha256=digest, acceptance=acceptance)
+        if trial is not None:
+            reason = repair_rejection(record, receipt, acceptance, independent, target_ids=tuple(trial["target_ids"]))
+            if reason:
+                actions.annotate_workspace_locked(record, action="repair", revision=revision, outcome="discarded")
+                return {"error": "repair_rejected", "detail": f"{reason} The proposed edit was discarded."}
+            store.agents.commit_workspace_repair_locked(
+                record, snapshot, suite=receipt, digest=digest, acceptance=acceptance, independent=independent,
+            )
+        else:
+            saved = store.agents.record_workspace_test(record, receipt, archive_sha256=digest, acceptance=acceptance)
+    if trial is not None:
+        binding.edited_revision = snapshot["revision"]
+        return {"revision": binding.edited_revision, "changed": True, "status": receipt["status"]}
     if digest:
         suite_passed = passed(saved) and passed(acceptance)
         saved["release_verified"] = suite_passed
@@ -324,9 +370,20 @@ def coding_workspace_handler(*, user_id: str | None):
                 return _read_file(snapshot, request.path, request.offset)
 
         try:
-            response = (await _test_revision(binding, user_id, request.revision)
-                        if request.action == "test" else await asyncio.to_thread(run))
+            if store.agents.actions.active_repair() is not None:
+                response = await _test_revision(binding, user_id, request.expected_revision, proposal=request)
+            elif request.action == "test":
+                response = await _test_revision(binding, user_id, request.revision)
+            else:
+                response = await asyncio.to_thread(run)
         except TestWorkerUnavailableError as error:
+            if store.agents.actions.active_repair() is not None:
+                detail = f"Revision {request.expected_revision} is unchanged. {error}"
+                if error.reason == "mismatch":
+                    raise AgentDispatchStoppedError(f"{detail} No verified ZIP was published.") from None
+                raise AgentStalledError(
+                    f"{detail} Check the Python test worker and resume to retry the saved proposal."
+                ) from None
             response = {"error": "test_worker_unavailable", "detail": str(error),
                         "reason": error.reason, "acceptance": error.acceptance}
         except CodingWorkspaceConflictError as error:
@@ -380,6 +437,9 @@ def with_coding_workspace(tools: ToolRegistry, *, allow_edit: bool = True, allow
     spec = ToolSpec(
         name="coding_workspace", description=description.strip(),
         parameters=parameters, server_url="http://native.invalid", path="/coding_workspace",
-        user_scope=declaration.user_scope, dependencies=declaration.dependencies, in_process_only=True, timeout_s=60,
+        user_scope=declaration.user_scope, dependencies=declaration.dependencies, in_process_only=True,
+        # A repair can run the suite, acceptance replay and pinned independent
+        # checks in sequence. Each preset still owns its original timeout.
+        timeout_s=3 * PRESET_TIMEOUT_SECONDS + 5,
     )
     return ToolRegistry({**tools.by_name, "coding_workspace": spec})

@@ -43,7 +43,7 @@ WITH recent AS (
   FROM recent JOIN app_agent_actions USING(task_id,user_id) WHERE state!='pending'
 ), repeats AS (
   SELECT count(*)-1 AS extra FROM receipts
-  WHERE kind='workspace_test' AND state='committed' AND typeof(revision)='integer' AND revision>0
+  WHERE kind IN ('workspace_test','workspace_repair') AND state='committed' AND typeof(revision)='integer' AND revision>0
   GROUP BY task_id,revision
 ), actions AS (
   SELECT count(*) FILTER (WHERE state='committed') AS committed,

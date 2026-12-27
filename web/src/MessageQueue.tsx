@@ -19,14 +19,10 @@ export function ComposerSubmit({ queueing, disabled }: { queueing: boolean; disa
     : state.composer.canSend && !state.thread.isRunning);
   // Both click and Enter go through the form's checks and retry bookkeeping.
   return (
-    <button type="submit" disabled={disabled || !available}
-      className={queueing ? "send-button queue-button" : "send-button"}
-      aria-label={queueing ? "Queue message" : "Send message"}>
-      {queueing ? "Queue" : (
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 19V5M6.5 10.5 12 5l5.5 5.5" />
-        </svg>
-      )}
+    <button type="submit" disabled={disabled || !available} className="send-button" aria-label="Send message">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 19V5M6.5 10.5 12 5l5.5 5.5" />
+      </svg>
     </button>
   );
 }

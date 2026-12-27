@@ -55,6 +55,7 @@ from audrey.agent_dispatch import (
     AgentReviewRepair,
     AgentStalledError,
     AgentStepTimer,
+    AgentTurnYielded,
     AgentWorkCheckpoint,
     agent_dispatch_scope,
     checkpoint_text,
@@ -1285,11 +1286,8 @@ class ResearchAgentExecutor:
         # stage registry that generated the model's tool definitions.
         native_names = _NATIVE_AGENT_TOOLS.intersection(tools.names())
         native_files = "create_file" in native_names
-        if python_release and native_step:
-            if not native_files:
-                raise AgentDispatchStoppedError("File storage is unavailable for the requested Python ZIP.")
-            # One release check can require two separately queued worker jobs.
-            tools.by_name["coding_workspace"].timeout_s = 120
+        if python_release and native_step and not native_files:
+            raise AgentDispatchStoppedError("File storage is unavailable for the requested Python ZIP.")
         endpoints = {spec.name: (spec.server_url, spec.path) for spec in tools.specs()}
         previous = {
             step["id"]: step["result"] for step in task["steps"] if step["status"] == "completed"
@@ -1425,7 +1423,11 @@ class ResearchAgentExecutor:
                 if "edit" in permissions and step_id == "research" and not previous_action and (focus := syntax_followup(evidence)):
                     task_context["next_work_step"] = focus
                 if step_id == "review" and task.get("review_repair"):
-                    task_context["previous_review_finding"] = task["review_repair"]
+                    # A different agent may have advanced this Project during
+                    # the handoff. Only apply a finding to the tree it reviewed.
+                    continuation = current["steps"][2].get("review_continuation", {})
+                    if continuation.get("revision") in (None, starting_revision):
+                        task_context["previous_review_finding"] = task["review_repair"]
                 return test_only and step_id == "research" and work.get("baseline_revision") != starting_revision
             return False
 
@@ -1899,7 +1901,7 @@ class ResearchAgentExecutor:
                 summary = f"Revision {revision}. The Python suite and separate acceptance run passed."
                 next_step = "Check the remaining requirements against this revision and finish the report."
             if step_id == "review":
-                return AgentReviewRepair(next_step, edited_revision=revision if edited else None)
+                return AgentReviewRepair(next_step, edited_revision=revision if edited else None, reviewed_revision=revision)
             return AgentWorkCheckpoint(label=label, summary=summary, next_step=next_step)
 
         # Keep successful implementation reads outside the tool transcript.
@@ -1921,7 +1923,7 @@ class ResearchAgentExecutor:
                     continue
                 request = await asyncio.to_thread(decision.request, task_context, inputs, snapshot)
                 if request is None:
-                    repair_fallback = "No complete source window fit the repair request."
+                    repair_fallback = repair_fallback or "No complete source window fit the repair request."
                     continue
                 logger.info("Agent release repair task=%s stage=%s revision=%d strategy=%s",
                             task["id"], step_id, starting_revision, decision.strategy)
@@ -1932,25 +1934,34 @@ class ResearchAgentExecutor:
                         response = await local.chat(model=local.model, timeout_s=settings.step_timeout_seconds, **request)
                 except _IncompleteAgentOutputError:
                     edit = None
-                    repair_fallback = "The local model returned an incomplete repair."
+                    repair_fallback = repair_fallback or "The local model returned an incomplete repair."
                 else:
                     await authorize()
                     edit = await decision.validate(response, snapshot)
-                    repair_fallback = "The local model proposed no valid implementation edit."
+                    if not edit and not repair_fallback:
+                        repair_fallback = "The local model proposed no valid implementation edit."
                 if edit:
-                    reply, testing = await workflow.repair_and_test(edit, dispatch_native)
-                    if reply.is_error and json.loads(reply.content).get("error") == "workspace_changed":
-                        raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
+                    reply = await workflow.repair_and_test(
+                        edit, dispatch_native, key=key, target_ids=decision.target_ids(plan.receipt),
+                    )
                     revision = binding.edited_revision
                     if not reply.is_error and revision is not None:
-                        if testing.is_error:
-                            release_test_error(revision, json.loads(testing.content))
                         return await repair_handoff(revision, already_tested=True, edited=True)
-                    repair_fallback = "The workspace rejected the proposed repair."
-                # A rejection is memory, never progress. A crash cannot make an
-                # exhausted option the first choice over and over again.
-                await repository.record_repair_rejection(**lease, stage=step_id, revision=starting_revision, key=key)
+                    rejection = json.loads(reply.content)
+                    repair_fallback = (rejection["detail"] if rejection.get("error") == "repair_rejected"
+                                       else "The workspace rejected the proposed repair.")
+                else:
+                    # A tested trial already recorded its rejection. Remember
+                    # an invalid proposal here before offering the next turn.
+                    await repository.record_repair_rejection(**lease, stage=step_id, revision=starting_revision, key=key)
                 plan.tried.add(key)
+                # During an investigation the newly read pages are transient.
+                # Finish that decision before handing back the workspace.
+                if not after_investigation and await repository.yield_after_rejection(
+                    **lease, operation_id=task["operation_id"], stage=step_id,
+                    revision=starting_revision, key=key, watches_enabled=task.get("_watches_enabled", False),
+                ):
+                    return AgentTurnYielded()
             return None
 
         async def finish_investigation(binding, *, cause=""):
@@ -2375,8 +2386,10 @@ class ResearchAgentExecutor:
                                 summary=f"Revision {revision}. {problem} No verified ZIP was published.",
                                 next_step=message,
                             )
-                        if step_id == "review" and (workspace.edited_revision is not None or not task.get("review_repair")):
-                            return AgentReviewRepair(message, edited_revision=workspace.edited_revision)
+                        if step_id == "review" and (
+                            workspace.edited_revision is not None or "previous_review_finding" not in task_context
+                        ):
+                            return AgentReviewRepair(message, edited_revision=workspace.edited_revision, reviewed_revision=revision)
                         if step_id == "review":
                             stop = "Review ended without saving a repair."
                         elif unchanged or previous_action == message:
@@ -2392,7 +2405,10 @@ class ResearchAgentExecutor:
                             f"Revision {revision} needs repair. {problem} {stop} "
                             "The source is saved in the Project. No verified ZIP was published."
                         )
-                if long_pass or step_id == "review" or workspace.edited_revision is None or evidence["python_syntax_issues"]:
+                # A recovered edit belongs to the baseline. A read-only pass
+                # still needs its completion check on either side of a restart.
+                read_only = workspace.edited_revision is None or (python_release and workspace.edited_revision == starting_revision)
+                if long_pass or step_id == "review" or read_only or evidence["python_syntax_issues"]:
                     with store._lock:
                         repository.fence_execution(**lease)
                         current = repository._lease(**lease)
@@ -2464,7 +2480,7 @@ class ResearchAgentExecutor:
                         # Only target an unambiguous, requested repair. A validated
                         # edit needs a new Work or Review pass before completion.
                         can_continue = (work_checkpoint_limit > 0 if step_id == "research"
-                                        else not task.get("review_repair"))
+                                        else "previous_review_finding" not in task_context)
                         if (can_continue and pending.syntax_error and workspace.edited_revision is None
                                 and len(evidence["python_syntax_issues"]) == 1):
                             issue = evidence["python_syntax_issues"][0]
@@ -2481,8 +2497,10 @@ class ResearchAgentExecutor:
                                 )
                             reason += " No valid repair was saved."
                         if (step_id == "review" and pending.status in {"edits_missing", "inspection_incomplete"}
-                                and (workspace.edited_revision is not None or (finding and not task.get("review_repair")))):
-                            return AgentReviewRepair(next_step, edited_revision=workspace.edited_revision)
+                                and (workspace.edited_revision is not None or (finding and can_continue))):
+                            return AgentReviewRepair(
+                                next_step, edited_revision=workspace.edited_revision, reviewed_revision=evidence["revision"],
+                            )
                         if pending.syntax_error:
                             issue = evidence["python_syntax_issues"][0]
                             reason += f" Python syntax check at revision {evidence['revision']}, line {issue['line']} — {issue['problem']}."

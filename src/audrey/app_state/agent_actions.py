@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_workspace_activity import workspace_summary
 
 if TYPE_CHECKING:
     from audrey.app_state.agents import AgentsRepository
@@ -69,6 +70,12 @@ class AgentActions:
             _active.set(replace(action, event_seq=seq))
 
     @staticmethod
+    def active_repair() -> dict | None:
+        """The saved coordinator decision, never a field supplied to a model tool."""
+        action = _active.get()
+        return action.command.arguments if action and action.command.kind == "workspace_repair" else None
+
+    @staticmethod
     def owns_event(task_id: str, fence: int, seq: int) -> bool:
         action = _active.get()
         return bool(action and (action.task_id, action.fence, action.event_seq) == (task_id, fence, seq))
@@ -84,10 +91,13 @@ class AgentActions:
         action = _active.get()
         if action is None:
             return True
-        return self._conn.execute(
-            "SELECT 1 FROM app_agent_actions WHERE action_id=? AND task_id=? AND state='pending' AND base_revision=?",
+        row = self._conn.execute(
+            "SELECT kind,arguments_json FROM app_agent_actions "
+            "WHERE action_id=? AND task_id=? AND state='pending' AND base_revision=?",
             (action.action_id, action.task_id, revision),
-        ).fetchone() is not None
+        ).fetchone()
+        return (row is not None and row["kind"] == action.command.kind
+                and (row["kind"] != "workspace_repair" or json.loads(row["arguments_json"]) == action.command.arguments))
 
     def _authorized(self, lease: dict, stage: str) -> dict:
         task = self._tasks._lease(**lease)
@@ -102,6 +112,11 @@ class AgentActions:
 
     async def ready(self, lease: dict, stage: str, commands: list[Command] | None = None) -> list[Action]:
         """Enqueue a decision atomically or reclaim the outstanding suffix."""
+        if commands and len(commands) > 1 and any(c.kind == "workspace_repair" for c in commands):
+            # A trial owns its entire read/test/write decision. There is no
+            # predictable next revision for another command to depend on.
+            raise AgentDispatchStoppedError("A workspace repair must run on its own.")
+
         def work():
             task = self._authorized(lease, stage)
             owner = task["task_id"], task["user_id"]
@@ -143,6 +158,41 @@ class AgentActions:
         return [{"stage": row["stage"], "kind": row["kind"], "state": row["state"],
                  **json.loads(row["receipt_json"])} for row in reversed(rows)]
 
+    def annotate_workspace_locked(
+        self, task: dict, *, action: str, revision: int, outcome: str, suite: dict | None = None,
+        acceptance: dict | None = None, independent: dict | None = None, event_seq: int | None = None,
+    ) -> None:
+        """Attach metadata to the exact invocation, in the same transaction as its result."""
+        active = _active.get()
+        if active is None:
+            # Independent review runs a separate, fixed check outside the action queue.
+            if event_seq is None:
+                return
+            if action != "test" or independent is None or suite is not None or acceptance is not None:
+                raise AgentDispatchStoppedError("Expected the independent check event.")
+            stage = "review"
+        else:
+            if (event_seq is not None or active.command.kind != f"workspace_{action}"
+                    or active.task_id != task["task_id"] or active.fence != task["fence"]):
+                raise AgentDispatchStoppedError("Unexpected workspace activity.")
+            stage, event_seq = active.stage, active.event_seq
+            if event_seq is None:
+                return
+        if not self._conn.in_transaction or not any(
+            s["id"] == stage and s["status"] == "running" for s in task["steps"]
+        ):
+            raise AgentDispatchStoppedError("Workspace activity needs the current stage transaction.")
+        summary = workspace_summary(
+            action=action, revision=revision, outcome=outcome, suite=suite, acceptance=acceptance, independent=independent,
+        )
+        # An event already pruned by activity retention must never block a valid commit.
+        self._conn.execute(
+            "UPDATE app_agent_events SET workspace_json=? "
+            "WHERE task_id=? AND user_id=? AND fence=? AND stage=? AND seq=? AND kind='tool' "
+            "AND tool='coding_workspace' AND state='started' AND workspace_json IS NULL",
+            (summary.model_dump_json(), task["task_id"], task["user_id"], task["fence"], stage, event_seq),
+        )
+
     def _finish(self, task: dict, action: Action, state: str, receipt: dict) -> None:
         if not self._conn.in_transaction:
             raise RuntimeError("Agent receipts require the native write transaction.")
@@ -164,6 +214,11 @@ class AgentActions:
                 (receipt["revision"], action.task_id),
             )
         if state == "committed" and action.event_seq is not None:
+            if action.command.kind == "workspace_edit" and receipt.get("revision"):
+                self.annotate_workspace_locked(
+                    task, action="edit", revision=receipt["revision"],
+                    outcome="saved" if receipt["changed"] else "unchanged",
+                )
             # A worker can disappear before dispatch returns its timing.
             # Acknowledged writes must still show as completed in activity.
             self._conn.execute(
@@ -191,13 +246,22 @@ class AgentActions:
         def work():
             task = self._authorized(lease, action.stage)
             row = self._conn.execute(
-                "SELECT state FROM app_agent_actions WHERE task_id=? AND user_id=? AND action_id=?",
+                "SELECT state,base_revision,arguments_json FROM app_agent_actions "
+                "WHERE task_id=? AND user_id=? AND action_id=?",
                 (task["task_id"], task["user_id"], action.action_id),
             ).fetchone()
             if row and row["state"] == "committed":
                 return True
             if not failed:
                 raise AgentDispatchStoppedError("The local action returned without a saved receipt.")
+            if row and row["state"] == "pending" and action.command.kind == "workspace_repair":
+                # Forget the proposal and mark its strategy tried in one transaction.
+                # A competing Project write invalidates this diagnosis entirely.
+                arguments = json.loads(row["arguments_json"])
+                if arguments["edit"]["expected_revision"] == row["base_revision"]:
+                    self._tasks._remember_repair_rejection_locked(
+                        task, stage=action.stage, revision=row["base_revision"], key=arguments["key"],
+                    )
             if action.command.kind == "workspace_edit":
                 # A later edit may name the revision the failed edit would
                 # have produced. Another worker can now own that same number.

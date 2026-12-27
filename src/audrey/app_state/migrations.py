@@ -234,6 +234,11 @@ AGENT_EVENT_MODEL_DEFINITION = (
     "AND length(model) BETWEEN 1 AND 200 AND instr(model,char(0))=0 "
     "AND model NOT GLOB '*[^a-zA-Z0-9._:/-]*'))"
 )
+AGENT_EVENT_WORKSPACE_DEFINITION = (
+    "TEXT CHECK (workspace_json IS NULL OR (kind='tool' AND tool='coding_workspace' "
+    "AND typeof(workspace_json)='text' AND length(CAST(workspace_json AS BLOB))<=512 "
+    "AND json_valid(workspace_json) AND json_type(workspace_json)='object'))"
+)
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (
@@ -2190,13 +2195,14 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         );
         """,
     ),
+    (56, f"ALTER TABLE app_agent_events ADD COLUMN workspace_json {AGENT_EVENT_WORKSPACE_DEFINITION};"),
 )
 
 __all__ = [
     "AGENT_PRIVATE_REQUIRED_DEFINITION", "AGENT_PRIVACY_GUARD_SQL",
     "AGENT_INPUT_REQUEST_BASE_DEFINITION", "AGENT_INPUT_REQUEST_HISTORY_SQL",
     "AGENT_CODING_WORKSPACE_DEFINITION", "CODING_WORKSPACE_SCHEMA_SQL", "CODING_WORKSPACE_EVENT_SCHEMA_SQL",
-    "AGENT_EVENT_MODEL_DEFINITION",
+    "AGENT_EVENT_MODEL_DEFINITION", "AGENT_EVENT_WORKSPACE_DEFINITION",
     "MIGRATIONS", "PRIVATE_PROCESSING_GUARDS_SQL", "PROJECT_FILE_ORIGIN_GUARD_SQL",
     "WATCH_PAGE_COLUMN_DEFINITIONS", "WATCH_PAGE_TABLE_SQL",
 ]

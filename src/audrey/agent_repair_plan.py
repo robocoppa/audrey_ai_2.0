@@ -46,6 +46,12 @@ class RepairDecision:
             return release_line_request(context, self.focus, inputs, snapshot)
         return release_repair_request(context, self.focus, inputs)
 
+    def target_ids(self, receipt: dict) -> list[str]:
+        """Include all tests at the selected sites, even when the prompt shows one example."""
+        sites = {(group["example"]["path"], group["example"]["line"]) for group in self.focus["failures"]}
+        return sorted({issue["test_id"] for issue in receipt["issues"]
+                       if (issue["path"], issue["line"]) in sites})
+
     async def validate(self, response: dict, snapshot: dict) -> dict | None:
         validate = validated_line_edit if self.strategy == "lines" else validated_release_edit
         return await validate(response, snapshot, self.focus)

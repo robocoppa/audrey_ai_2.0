@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from audrey.agent_code_snapshots import CodeSnapshotRequest, _check_path
+from audrey.agent_code_snapshots import CodeSnapshotRequest, _check_path, render_code_snapshot
 from audrey.agent_dispatch import (
     DEFAULT_WORK_CHECKPOINTS,
     MAX_AGENT_INPUT_REQUESTS,
@@ -44,6 +44,7 @@ from audrey.agent_python_release import (
     suite_digest,
     verified_digest,
 )
+from audrey.agent_workspace_activity import public_workspace
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
     CONTEXT_CHANGED,
@@ -486,7 +487,7 @@ class AgentsRepository:
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
                                       "python_release", "release_check", "independent_check", "release_download", "directions",
                                       "require_release_approval", "release_approval", "approval_report", "approval_direction",
-                                      "delivery_ready", "prior_work", "approval_notice",
+                                      "delivery_ready", "prior_work", "approval_notice", "review_continuation",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
                                       "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
@@ -568,6 +569,7 @@ class AgentsRepository:
     def _clear_lease(self, record: dict) -> None:
         if record["status"] in {"failed", "cancelled", "completed"}:
             self.actions.discard_pending_locked(record["task_id"])
+            _review_step(record["steps"]).pop("review_continuation", None)
             if record.get("require_release_approval") and record["status"] != "completed":
                 self._invalidate_release(record)
         self._interrupt_events(record)
@@ -641,6 +643,8 @@ class AgentsRepository:
         event = {key: row[key] for key in _EVENT_FIELDS}
         if "model" in row.keys() and row["model"] is not None:
             event["model"] = row["model"]
+        if workspace := public_workspace(row):
+            event["workspace"] = workspace
         return event
 
     def _start_event(
@@ -863,6 +867,18 @@ class AgentsRepository:
         saved = validate_test_receipt(receipt)
         if not self._test_current(live["user_id"], live["project_context"], saved):
             raise AgentTaskConflictError("The coding workspace changed before the test result was saved.")
+        self._set_workspace_test(live, saved, archive_sha256, acceptance)
+        self._save(live)
+        self.actions.annotate_workspace_locked(
+            live, action="test", revision=saved["revision"], outcome="passed", suite=saved, acceptance=acceptance,
+        )
+        self.actions.commit_locked(live, "workspace_test", **{
+            key: saved[key] for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
+        })
+        return {**saved, "current": True}
+
+    def _set_workspace_test(self, live: dict, saved: dict, archive_sha256: str | None, acceptance: dict | None) -> None:
+        """Attach validated results to a task before committing its owning action."""
         saved["tested_at"] = _stamp(self._clock())
         work = next(step for step in live["steps"] if step["id"] == "research")
         if live.get("python_release"):
@@ -883,11 +899,6 @@ class AgentsRepository:
             # This run's baseline survives history pruning. Run again on a
             # finished task keeps the previous result but requests a new run.
             work["baseline_revision"] = saved["revision"]
-        self._save(live)
-        self.actions.commit_locked(live, "workspace_test", **{
-            key: saved[key] for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
-        })
-        return {**saved, "current": True}
 
     def record_independent_check(
         self, record: dict, revision: int, archive_sha256: str, source: str, receipt: dict | None = None,
@@ -919,23 +930,39 @@ class AgentsRepository:
                 return
             check["source"] = source
         else:
-            saved = validate_test_receipt(receipt, acceptance=True)
-            if "source" not in check or saved["revision"] != revision:
-                raise AgentTaskConflictError("The independent tests were not pinned for this result.")
-            saved["tested_at"] = _stamp(self._clock())
-            record_independent_failure(check, saved)
-            check.update(sha256=archive_sha256, source_sha256=hashlib.sha256(source_bytes).hexdigest(), receipt=saved)
-            live["independent_result"] = {**saved, "current": True}
-            _review_step(live["steps"]).pop("release_download", None)
+            self._set_independent_result(live, revision, archive_sha256, receipt)
         self._save(live)
         record.update(live)
+
+    def _set_independent_result(self, live: dict, revision: int, digest: str, receipt: dict) -> None:
+        check = live["steps"][1]["independent_check"]
+        saved = validate_test_receipt(receipt, acceptance=True)
+        if "source" not in check or saved["revision"] != revision:
+            raise AgentTaskConflictError("The independent tests were not pinned for this result.")
+        saved["tested_at"] = _stamp(self._clock())
+        record_independent_failure(check, saved)
+        check.update(sha256=digest, source_sha256=hashlib.sha256(check["source"].encode()).hexdigest(), receipt=saved)
+        live["independent_result"] = {**saved, "current": True}
+        _review_step(live["steps"]).pop("release_download", None)
+
+    def _remember_repair_rejection_locked(self, record: dict, *, stage: str, revision: int, key: str) -> bool:
+        """Remember only decisions for the still-current failure. Never credit progress."""
+        _integer(revision, 1, 2**63 - 1)
+        _validate_digests((key,))
+        step = next(item for item in record["steps"] if item["id"] == stage)
+        state = release_repair(record, revision, stage)
+        if step["status"] != "running" or not state or not state.receipt:
+            return False
+        if key not in state.tried_repairs:
+            check = record["steps"][1]["independent_check" if state.independent else "release_check"]
+            check["tried_repairs"] = [*state.tried_repairs, key][-RECENT_WORK_RESULTS:]
+            self._save(record, revision=False)
+        return True
 
     async def record_repair_rejection(
         self, *, task_id: str, lease_token: str, fence: int, stage: str, revision: int, key: str,
     ) -> None:
         """Remember a rejected decision on this tested revision without crediting progress."""
-        _integer(revision, 1, 2**63 - 1)
-        _validate_digests((key,))
         if stage not in ("research", "review"):
             raise AgentTaskError("Only Work and Review can record a rejected repair.")
 
@@ -944,15 +971,8 @@ class AgentsRepository:
             self._context(record)
             self._account(record)
             self._budget(record)
-            step = next(item for item in record["steps"] if item["id"] == stage)
-            state = release_repair(record, revision, stage)
-            if step["status"] != "running" or not state or not state.receipt:
+            if not self._remember_repair_rejection_locked(record, stage=stage, revision=revision, key=key):
                 raise AgentTaskConflictError("The Python repair stage or tested revision changed.")
-            if key in state.tried_repairs:
-                return
-            check = record["steps"][1]["independent_check" if state.independent else "release_check"]
-            check["tried_repairs"] = [*state.tried_repairs, key][-RECENT_WORK_RESULTS:]
-            self._save(record, revision=False)
 
         await asyncio.to_thread(self._transaction, work)
 
@@ -1012,7 +1032,7 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
-    def record_workspace_edit(self, record: dict, revision: int) -> None:
+    def _set_workspace_edit(self, record: dict, revision: int) -> bool:
         """Retire older snapshots in the same transaction as the edit.
 
         Publication order is per step. A reused immutable file can have an older
@@ -1047,9 +1067,85 @@ class AgentsRepository:
                 step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
         if last_id:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
-        if last_id or advanced or renew or record.get("python_release"):
+        return bool(last_id or advanced or renew or record.get("python_release"))
+
+    def record_workspace_edit(self, record: dict, revision: int) -> None:
+        if self._set_workspace_edit(record, revision):
             self._save(record)
         self.actions.commit_locked(record, "workspace_edit", revision=revision, changed=True)
+
+    def commit_workspace_repair_locked(
+        self, task: dict, snapshot: dict, *, suite: dict, digest: str,
+        acceptance: dict | None, independent: dict | None,
+    ) -> dict:
+        """Advance one failed release to its tested replacement in a single write."""
+        from audrey.agent_code_repair import _implementation
+        from audrey.app_state.coding_workspaces import CodingWorkspacesRepository
+
+        if not self._conn.in_transaction:
+            raise RuntimeError("A tested repair requires a workspace transaction.")
+        command = self.actions.active_repair()
+        if command is None:
+            raise AgentTaskConflictError("Missing pending workspace repair.")
+        edit = command["edit"]
+        base = edit["expected_revision"]
+        _integer(base, 1, 2**63 - 2)
+        _validate_digests((command["key"], digest))
+        live = self._lease(task["task_id"], task["lease_token"], task["fence"])
+        self._context(live)
+        self._account(live)
+        self._budget(live)
+        stage = next((s["id"] for s in live["steps"] if s["status"] == "running"), None)
+        repair = release_repair(live, base, stage) if stage in {"research", "review"} else None
+        if (live["user_id"] != task["user_id"] or live["revision"] != task["revision"]
+                or not repair or not repair.receipt
+                or command["key"] in repair.tried_repairs or not self.actions.matches_base_locked(base)):
+            raise AgentTaskConflictError("The failed workspace or repair decision changed.")
+        validate_python_release(
+            live["python_release"], coding_workspace=live["coding_workspace"],
+            coding_permissions=live.get("coding_permissions"),
+        )
+        workspace = CodingWorkspacesRepository(self._conn)
+        owner = {"user_id": live["user_id"], "project_id": live["project_context"]["project_id"]}
+        head = workspace.snapshot_locked(**owner)
+        path, old, new = edit["path"], edit["old_text"], edit["new_text"]
+        text = head["files"].get(path, "")
+        start = text.find(old)
+        if (head["revision"] != base or edit["action"] != "replace" or not _implementation(path)
+                or not old.strip() or not new.strip() or old.rstrip() == new.rstrip()
+                or start < 0 or text.find(old, start + 1) >= 0):
+            raise AgentTaskConflictError("The pending source replacement no longer matches.")
+        changes = {path: text.replace(old, new, 1)}
+        revision = base + 1
+        if snapshot != {"revision": revision, "files": {**head["files"], **changes}}:
+            raise AgentTaskConflictError("The tested source differs from the pending repair.")
+        request = CodeSnapshotRequest.from_workspace(snapshot["files"], filename=live["python_release"])
+        if render_code_snapshot(request).sha256 != digest:
+            raise AgentTaskConflictError("The repair archive digest changed.")
+
+        saved = validate_test_receipt(suite)
+        if saved["revision"] != revision:
+            raise AgentTaskConflictError("The repair test result belongs to another revision.")
+        self._set_workspace_test(live, saved, digest, acceptance)
+        work = live["steps"][1]
+        pinned = work.get("independent_check", {}).get("source")
+        if (bool(pinned) and passed(work["release_check"]["acceptance"])) != (independent is not None):
+            raise AgentTaskConflictError("The independent checks changed during the repair.")
+        if independent is not None:
+            self._set_independent_result(live, revision, digest, independent)
+
+        if workspace.apply_locked(**owner, expected_revision=base, changes=changes) != snapshot:
+            raise AgentTaskConflictError("The saved repair differs from the tested source.")
+        self._set_workspace_edit(live, revision)
+        self._save(live)
+        self.actions.annotate_workspace_locked(
+            live, action="repair", revision=revision, outcome="saved", suite=saved,
+            acceptance=acceptance, independent=independent,
+        )
+        self.actions.commit_locked(live, "workspace_repair", changed=True, **{
+            key: saved[key] for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
+        })
+        return {**saved, "current": True}
 
     @staticmethod
     def pending_workspace_zip(record: dict) -> dict | None:
@@ -1457,7 +1553,7 @@ class AgentsRepository:
              "count": 1 if leaving else 1000},
         ).fetchall()
 
-    def _yield_work(self, record: dict, step: dict, *, watches_enabled: bool) -> None:
+    def _yield_at_checkpoint(self, record: dict, step: dict, *, watches_enabled: bool) -> None:
         """Release this owner only if another job could use the turn."""
         now = self._clock()
         if not self._candidates(now, leaving=record["task_id"]):
@@ -1468,12 +1564,54 @@ class AgentsRepository:
                 return
         # Preserve the active stage across this clean handoff. A control,
         # expired lease or failed context check still interrupts it normally.
-        step["yield_order"] = self._conn.execute(
+        # Queue ordering and attempt accounting have one shared location
+        # for the task, even when the active stage is Review.
+        record["steps"][1]["yield_order"] = self._conn.execute(
             "SELECT COALESCE(MAX(json_extract(steps_json,'$[1].yield_order')),0)+1 "
             "FROM app_agent_tasks WHERE status='queued'",
         ).fetchone()[0]
         step["status"] = "pending"
         record.update(status="queued", lease_token="", lease_expires_at=None, accounted_at=None)
+
+    def _commit_segment(self, record: dict, stage: str, operation_id: str) -> None:
+        """Close the current reservation and tool calls made in this segment."""
+        owner = (record["task_id"], record["fence"], stage)
+        if not self._conn.execute(
+            "SELECT 1 FROM app_agent_operations WHERE operation_id=? AND task_id=? "
+            "AND fence=? AND step_id=? AND status='reserved'", (operation_id, *owner),
+        ).fetchone():
+            raise AgentTaskConflictError("The checkpoint operation changed or expired.")
+        self._conn.execute(
+            "UPDATE app_agent_operations SET status='committed',committed_at=? "
+            "WHERE task_id=? AND fence=? AND step_id=? AND status='reserved'",
+            (_stamp(self._clock()), *owner),
+        )
+
+    async def yield_after_rejection(
+        self, *, task_id: str, lease_token: str, fence: int, operation_id: str, stage: str,
+        revision: int, key: str, watches_enabled: bool,
+    ) -> bool:
+        """Let a waiting job run between durable decisions without crediting a failed fix."""
+        def work() -> bool:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            step = next((s for s in record["steps"] if s["status"] == "running"), None)
+            if not step or step["id"] != stage or stage not in {"research", "review"}:
+                raise AgentTaskConflictError("Agent stage changed before the repair handoff.")
+            repair = release_repair(record, revision, stage)
+            if not repair or key not in repair.tried_repairs:
+                raise AgentTaskConflictError("The repair decision changed before the handoff.")
+            self.actions.require_drained_locked(task_id)
+            self._yield_at_checkpoint(record, step, watches_enabled=watches_enabled)
+            if record["status"] != "queued":
+                return False
+            self._commit_segment(record, stage, operation_id)
+            self._save(record)
+            return True
+
+        return await asyncio.to_thread(self._transaction, work)
 
     async def claim(self, *, lease_seconds: int = 60, max_attempts: int = 6) -> dict | None:
         _integer(lease_seconds, 1, 3600)
@@ -1672,6 +1810,7 @@ class AgentsRepository:
             step.update(status="completed", result=saved_result)
             if step_id == "review":
                 step.pop("approval_report", None)
+                step.pop("review_continuation", None)
             next_step = next((item for item in record["steps"] if item["status"] != "completed"), None)
             if next_step is not None:
                 next_step["status"] = "running"
@@ -1765,7 +1904,44 @@ class AgentsRepository:
                 "WHERE task_id=? AND fence=? AND step_id='research' AND status='reserved'",
                 (now, task_id, fence),
             )
-            self._yield_work(record, step, watches_enabled=watches_enabled)
+            self._yield_at_checkpoint(record, step, watches_enabled=watches_enabled)
+            self._save(record)
+            return self._internal(record)
+
+        return await asyncio.to_thread(self._transaction, work)
+
+    async def commit_review_checkpoint(
+        self, *, task_id: str, lease_token: str, fence: int, operation_id: str, finding: str,
+        edited_revision: int | None, reviewed_revision: int | None = None, watches_enabled: bool = False,
+    ) -> dict:
+        """Keep one private continuation and release the owner if another job is ready."""
+        if not isinstance(finding, str) or not finding.strip():
+            raise AgentTaskError("Missing Review finding.")
+        if edited_revision is not None:
+            _integer(edited_revision, 1, 2**63 - 1)
+        if reviewed_revision is not None:
+            _integer(reviewed_revision, 0, 2**63 - 1)
+        continuation = {
+            "operation_id": _text(operation_id, maximum=200, name="Review checkpoint operation"),
+            "finding": checkpoint_text(finding.strip(), WORK_CHECKPOINT_NEXT_STEP_BYTES),
+            "edited_revision": edited_revision,
+            "revision": edited_revision if edited_revision is not None else reviewed_revision,
+        }
+
+        def work() -> dict:
+            record = self._lease(task_id, lease_token, fence)
+            self._context(record)
+            self._account(record)
+            self._budget(record)
+            review = _review_step(record["steps"])
+            if not record["coding_workspace"] or review["status"] != "running":
+                raise AgentTaskConflictError("Only an active coding Review can save this checkpoint.")
+            self.actions.require_drained_locked(task_id)
+            if review.get("review_continuation") == continuation:
+                return self._internal(record)
+            self._commit_segment(record, "review", operation_id)
+            review["review_continuation"] = continuation
+            self._yield_at_checkpoint(record, review, watches_enabled=watches_enabled)
             self._save(record)
             return self._internal(record)
 
@@ -1861,12 +2037,13 @@ class AgentsRepository:
                 "sha256": digest, "requested_at": now, "status": "pending",
             }
             review["approval_report"] = report
+            review.pop("review_continuation", None)
             review["approval_notice"] = {"title": _agent_notice_title(record), "read_at": None}
             review["approval_direction"] = len(record.get("directions", ()))
             self._conn.execute(
                 "UPDATE app_agent_events SET state='completed',finished_at=? "
-                "WHERE task_id=? AND fence=? AND stage='review' AND kind='stage' AND state='started'",
-                (now, task_id, fence),
+                "WHERE task_id=? AND attempt=? AND stage='review' AND kind='stage' AND state='started'",
+                (now, task_id, record["attempts"]),
             )
             record.update(status="paused", error="", fence=fence + 1)
             self._clear_lease(record)
@@ -2052,7 +2229,7 @@ class AgentsRepository:
                 step["output_ids"] = []
             for key in ("work_checkpoints", "checkpoint_count", "result_digests", "pending_zip",
                         "coding_checkpoint_count", "coding_edit_revision", "baseline_revision",
-                        "test_result", "release_check", "release_download"):
+                        "test_result", "release_check", "release_download", "review_continuation"):
                 step.pop(key, None)
         record.update(attempt_base=record["attempts"], input_request_base=record["input_request_count"],
                       result="", error="")
@@ -2107,6 +2284,9 @@ class AgentsRepository:
             if action in {"resume", "rerun", "redirect", "approve"}:
                 self._context(record)
             self._account(record)
+            # Manual pause preserves tried strategies. A stalled agent needs
+            # a fresh investigation only when the owner explicitly retries it.
+            retry_stall = action == "resume" and bool(record["error"])
             if action in {"pause", "resume", "cancel"}:
                 record["error"] = ""
             if action == "pause":
@@ -2124,7 +2304,7 @@ class AgentsRepository:
                 self._budget(record)
             if action == "redirect":
                 self._redirect(record, instruction)
-            if action in {"resume", "rerun"} and record.get("python_release"):
+            if (retry_stall or action == "rerun") and record.get("python_release"):
                 # An explicit owner retry keeps the diagnosis and starts a
                 # fresh investigation. Worker restarts preserve cycle detection.
                 work = next(step for step in record["steps"] if step["id"] == "research")

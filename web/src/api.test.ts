@@ -65,6 +65,41 @@ describe("Agent activity metadata", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ items, has_more: false, truncated: false })));
     expect((await listAgentEvents("owned")).items).toEqual(items);
   });
+  const coding = { ...event, kind: "tool", tool: "coding_workspace", input_tokens: null, output_tokens: null };
+  const testRun = { revision: 3, action: "test", outcome: "failed", check: "suite", tests_run: 4, failures: 0, errors: 1, skipped: 0 };
+  it("retains only revision and verification metadata for workspace operations", async () => {
+    const items = [
+      { ...coding, seq: 6, workspace: { ...testRun, check: "independent", action: "repair", outcome: "saved" } },
+      { ...coding, seq: 5, state: "failed", workspace: { revision: 2, action: "repair", outcome: "discarded" } },
+      { ...coding, seq: 4, workspace: { ...testRun, revision: 2 } },
+      { ...coding, seq: 3, workspace: { revision: 2, action: "edit", outcome: "unchanged" } },
+      { ...coding, seq: 2, workspace: { revision: 2, action: "edit", outcome: "saved" } },
+      { ...coding, seq: 1, workspace: { ...testRun, revision: 1, check: "acceptance", outcome: "passed", errors: 0 } },
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      items: items.map((item) => ({ ...item, filename: "private.py", test_id: "case", arguments: { new_text: "secret" } })),
+      has_more: false, truncated: false,
+    })));
+    expect((await listAgentEvents("owned")).items).toEqual(items);
+  });
+  it.each([
+    { tool: "calculate" }, { kind: "model", tool: null }, { stage: "plan" }, { state: "failed" },
+    { workspace: null }, { workspace: { ...testRun, revision: 0 } }, { workspace: { ...testRun, errors: -1 } },
+    { workspace: { ...testRun, tests_run: 2.1 } }, { workspace: { ...testRun, skipped: null } },
+    { workspace: { ...testRun, check: "arbitrary" } }, { workspace: { ...testRun, outcome: "passed" } },
+    { workspace: { ...testRun, check: "independent", tests_run: 1, outcome: "passed", errors: 0 } },
+    { workspace: { ...testRun, action: "repair", check: "independent", tests_run: 1, outcome: "saved" } },
+    { workspace: { ...testRun, failures: 2 ** 31 } },
+    { workspace: { ...testRun, test_id: "hidden" } }, { workspace: { ...testRun, action: "edit", outcome: "saved" } },
+    { workspace: { revision: 1, action: "repair", outcome: "saved" } },
+    { workspace: { revision: 1, action: "repair", outcome: "discarded" } },
+    { workspace: { revision: 1, action: "edit", outcome: "passed" } },
+  ])("rejects invalid workspace metadata %#", async (patch) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      items: [{ ...coding, workspace: testRun, ...patch }], has_more: false, truncated: false,
+    })));
+    await expect(listAgentEvents("owned")).rejects.toThrow("This agent’s activity could not be read.");
+  });
   it("accepts selected-file reads as metadata-only tool activity", async () => {
     const read = { ...event, kind: "tool", tool: "read_selected_file", input_tokens: null, output_tokens: null };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ items: [{ ...read, text: "source body must be dropped", offset: 9000 }], has_more: false, truncated: false })));

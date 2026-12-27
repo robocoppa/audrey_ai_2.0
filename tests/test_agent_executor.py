@@ -1168,6 +1168,47 @@ async def test_coding_review_has_one_fresh_pass_with_untrusted_finding_and_reche
     assert sum(c.get("format") is not None for c in _content_requests(s)) == 2
 
 
+@pytest.mark.parametrize("new_finding", [None, "Version 2 also needs a public helper."])
+async def test_review_reloads_a_changed_project_without_reusing_the_stale_finding(state, monkeypatch, new_finding):
+    from test_coding_workspaces import _edit
+
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    repo = state.store.agents
+    task = await repo.create(
+        user_id=state.owner.user_id, project_id=project.project_id,
+        coding_workspace=True, objective="Check the library.", request_id="updated-project",
+    )
+    finding = "The validator for version 1 needs a fix."
+    state.responses.extend([
+        _answer("Plan."), _save_module(1), _answer("Saved."),
+        _answer("Check again."), _answer(json.dumps({"status": "edits_missing", "remaining": finding})),
+    ])
+    if new_finding:
+        state.responses.extend([
+            _answer("Found another issue."), _answer(json.dumps({"status": "edits_missing", "remaining": new_finding})),
+            _coding_call(action="append", path="module.py", expected_revision=2, new_text="def version(): return VERSION\n"),
+        ])
+    state.responses.extend([_answer("Checked the new version."), _coding_status()])
+    commit = repo.commit_review_checkpoint
+
+    async def change(**kwargs):
+        result = await commit(**kwargs)
+        if result["steps"][2]["review_continuation"]["revision"] == 1:
+            _edit(state.store, user_id=state.owner.user_id, project_id=project.project_id,
+                  expected_revision=1, changes={"module.py": "VERSION = 2\n"})
+        return result
+
+    monkeypatch.setattr(repo, "commit_review_checkpoint", change)
+    assert await AgentRuntime(repo, state.executor).run_once()
+    saved = await repo.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not state.responses
+    retry = _task_context(_content_requests(state)[5])
+    assert retry["current_workspace"]["revision"] == 2
+    assert "previous_review_finding" not in retry and finding not in str(retry)
+    if new_finding:
+        assert new_finding in _task_context(_content_requests(state)[7])["previous_review_finding"]
+
+
 async def test_coding_review_continues_across_committed_fixes_and_incomplete_reports(state):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
     task = await state.store.agents.create(

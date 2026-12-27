@@ -781,6 +781,40 @@ test.describe("workspace URLs", () => {
     await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
   }
 
+  test("keeps a long current failure separate from scrollable repair history on laptop and mobile", async ({ page }) => {
+    const testId = `test_acceptance.py::Counter.test_${"long_name_".repeat(24)}`;
+    const counts = { tests_run: 9, failures: 1, errors: 0, skipped: 0 };
+    const agent = { ...agents[0], status: "paused", coding_workspace: true, python_release: "counter.zip",
+      test_result: { ...counts, current: true, revision: 3, preset: "python-unittest", status: "failed", tested_at: date,
+        duration_ms: 500, exit_code: 1, output: "Private console", truncated: false, omitted_issues: 0,
+        issues: [{ kind: "failure", test_id: testId, exception: "AssertionError", path: "counter.py", line: 1, message: "Private detail" }] },
+    };
+    const items = Array.from({ length: 7 }, (_, i) => ({
+      seq: 7 - i, attempt: 1, stage: "research", kind: "tool", tool: "coding_workspace", state: "completed",
+      created_at: date, finished_at: date, duration_ms: 500, input_tokens: null, output_tokens: null,
+      workspace: i === 0 ? { revision: 3, action: "repair", outcome: "saved", check: "suite", ...counts } : undefined,
+    }));
+    await page.route("**/api/agents", (route) => json(route, { items: [agent] }));
+    await page.route("**/api/agents/agt_0", (route) => json(route, agent));
+    await page.route("**/api/agents/agt_0/events?**", (route) => json(route, { items, has_more: false, truncated: false }));
+    await page.goto("/agents/agt_0");
+    const activity = page.getByRole("region", { name: "Recent activity" });
+    const list = activity.getByRole("list", { name: "Agent operations" });
+    await expect(activity.getByTitle(testId)).toBeVisible();
+    await expect(list).toContainText("Repair · Revision 3");
+    await expect(list).toContainText("Python tests · 9 tests · 1 failure");
+    await expect(list).not.toContainText(testId);
+    await expect(activity).not.toContainText("Private");
+    for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await expect(activity.getByTitle(testId)).toBeVisible();
+      expect(await activity.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+      expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientHeight > 0 && el.scrollHeight > el.clientHeight)).toBe(true);
+      await list.focus();
+      await expect(list).toBeFocused();
+    }
+  });
+
   test("Ctrl-click opens the selected project in another tab and leaves the current chat intact", async ({ page, context }) => {
     await page.goto(`/projects/${project.id}`);
     await expectWorkspace(page, `/projects/${project.id}`, project.name);
@@ -3219,6 +3253,69 @@ test("exports archived chat and durably deletes Audrey data", async ({ page }) =
 
 
 
+// The composer moves from the welcome view to the thread after the first send.
+async function sendArrowLayout(send: Locator) {
+  return send.evaluate((button) => {
+    const form = button.closest("form")!.getBoundingClientRect();
+    const { width, height, right, top } = button.getBoundingClientRect();
+    return { width, height, right: form.right - right, top: top - form.top };
+  });
+}
+
+test("queues a Private follow-up before the first run sends any progress", async ({ page }) => {
+  const requests: Array<{ model: string | null; content: string }> = [];
+  let release: () => void = () => undefined;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  await mockAudreyApi(page, async (route) => {
+    const request = route.request();
+    const model = new URL(request.url()).searchParams.get("model");
+    const { messages } = request.postDataJSON() as { messages: Array<{ content: string }> };
+    const turn = requests.push({ model, content: messages[0].content });
+    if (turn === 1) await waiting;
+    const runId = `run_private_${turn}`;
+    const messageId = `msg_private_${turn}`;
+    await route.fulfill({
+      status: 200, contentType: "text/event-stream", body: aguiStream([
+        { type: "RUN_STARTED", threadId: CONVERSATION_ID, runId },
+        { type: "TEXT_MESSAGE_START", messageId, role: "assistant" },
+        { type: "TEXT_MESSAGE_CONTENT", messageId, delta: `Private answer ${turn}.` },
+        { type: "TEXT_MESSAGE_END", messageId },
+        { type: "RUN_FINISHED", threadId: CONVERSATION_ID, runId, outcome: { type: "success" } },
+      ]),
+    });
+  });
+  await page.route("**/api/models", (route) => json(route, {
+    items: browserModels().map((model) => model.id === "local" ? {
+      ...model, id: "private", label: "Private", capabilities: [...model.capabilities, "private"],
+    } : model),
+  }));
+  await page.route(/\/api\/conversations\?/u, (route) => json(route, {
+    items: [{
+      ...browserConversation("Private chat"), default_mode: "local", default_model_id: "private", private_required: true,
+    }], next_cursor: null,
+  }));
+  await page.route("**/tax-review", (route) => json(route, { case: null }));
+  await page.goto("./");
+  await expect(page.getByRole("note", { name: "Private processing" })).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Ask Audrey" });
+  const queue = page.getByRole("region", { name: "Message queue" });
+  const send = page.getByRole("button", { name: "Send message" });
+  await composer.fill("First question");
+  const idleBounds = await sendArrowLayout(send);
+  await send.click();
+  await composer.fill("Follow-up");
+  await expect(send.locator("svg")).toBeVisible();
+  await expect(send).toHaveText("");
+  expect(await sendArrowLayout(send)).toEqual(idleBounds);
+  await send.click();
+  await expect(queue).toContainText("Follow-up");
+  expect(requests).toEqual([{ model: "private", content: "First question" }]);
+  release();
+  await expect(page.getByText("Private answer 2.")).toBeVisible();
+  await expect(queue).toBeHidden();
+  expect(requests[1]).toEqual({ model: "private", content: "Follow-up" });
+});
+
 test("keeps a two-message queue in its chat and sends edited follow-ups in order", async ({ page }) => {
   const agent = await installNavigableAgent(page);
   await mockAudreyApi(page);
@@ -3230,22 +3327,22 @@ test("keeps a two-message queue in its chat and sends edited follow-ups in order
   await page.goto("./");
 
   const composer = page.getByRole("textbox", { name: "Ask Audrey" });
-  const add = page.getByRole("button", { name: "Queue message" });
+  const send = page.getByRole("button", { name: "Send message" });
   const queue = page.getByRole("region", { name: "Message queue" });
   await composer.fill("Plan a weekend trip.");
   await composer.press("Enter");
   await expect(page.getByText("Preparing the background answer")).toBeVisible();
-  await expect(add).toBeDisabled();
+  await expect(send).toBeDisabled();
   await composer.fill("Include a hike.");
   await composer.press("Enter");
   await expect(composer).toHaveValue("");
   await composer.fill("Suggest a campsite.");
-  await add.click();
+  await send.click();
   await expect(queue).toContainText("Suggest a campsite.");
   await expect(composer).toHaveValue("");
 
   await composer.fill("Keep this draft.");
-  await expect(add).toBeDisabled();
+  await expect(send).toBeDisabled();
   await composer.press("Enter");
   await expect(composer).toHaveValue("Keep this draft.");
   await expect(queue.getByRole("button", { name: /^Edit queued message /u })).toHaveCount(2);
@@ -3296,18 +3393,24 @@ test("pauses the message queue on Stop and resumes only the remaining follow-up 
   await page.goto("./");
   const composer = page.getByRole("textbox", { name: "Ask Audrey" });
   const queue = page.getByRole("region", { name: "Message queue" });
+  const send = page.getByRole("button", { name: "Send message" });
   await composer.fill("Begin planning.");
+  const idleBounds = await sendArrowLayout(send);
   await composer.press("Enter");
   await expect(page.getByText("Preparing the background answer")).toBeVisible();
+  await expect(send.locator("svg")).toBeVisible();
+  expect(await sendArrowLayout(send)).toEqual(idleBounds);
   for (const text of ["Keep this follow-up.", "Remove this follow-up."]) {
     await composer.fill(text);
-    await page.getByRole("button", { name: "Queue message" }).click();
+    await send.click();
     await expect(queue).toContainText(text);
   }
 
   const stop = page.getByRole("button", { name: "Stop", exact: true });
   const remove = queue.getByRole("button", { name: "Remove queued message 2" });
   await expectInViewport(page, stop);
+  await expectInViewport(page, send);
+  expect((await stop.boundingBox())!.x).toBeLessThan((await send.boundingBox())!.x);
   await expectInViewport(page, remove);
   await queue.getByRole("button", { name: "Edit queued message 2" }).click();
   const editor = queue.getByRole("textbox", { name: "Queued message 2" });
@@ -4871,7 +4974,7 @@ test("recovers a reloaded active attached run and retries after stopping it", as
   await expect(recoveredStatus).toBeVisible();
   await expect(recoveredStatus.locator(".recovered-run-orb")).toBeVisible();
   await expect(page.getByText("Audrey is still answering the previous question.")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Queue message" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Retry last question" })).toHaveCount(0);
   await page.getByRole("button", { name: "Stop run" }).click();
   const retry = page.getByRole("button", { name: "Retry last question" });
