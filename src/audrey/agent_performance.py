@@ -23,6 +23,7 @@ def runtime_lines(text: str) -> list[str]:
     """Read the running process's counters. The CLI's own registry is empty."""
     values = {}
     models = set()
+    placements = set()
     for family in text_string_to_metric_families(text):
         for sample in family.samples:
             if not sample.name.startswith(("audrey_gpu_", "audrey_local_admission_wait_",
@@ -33,6 +34,8 @@ def runtime_lines(text: str) -> list[str]:
             values[sample.name, frozenset(sample.labels.items())] = sample.value
             if sample.name == "audrey_model_load_seconds_count":
                 models.add(sample.labels["model"])
+            if sample.name == "audrey_gpu_residency_checks_total":
+                placements.add(sample.labels["model"])
 
     def read(metric: str, **labels: str) -> float:
         # Labeled counters are absent until their first use.
@@ -84,6 +87,25 @@ def runtime_lines(text: str) -> list[str]:
             if read("audrey_model_load_seconds_count", model=model, workload=workload):
                 duration = timing("audrey_model_load_seconds", model=model, workload=workload)
                 lines.append(f"  {label} · {workload} · {duration}")
+    if placements:
+        lines.append("Ollama placement before requests · since backend start")
+    for model in sorted(placements):
+        label = model if re.fullmatch(r"[a-zA-Z0-9._:/-]{1,160}", model) else "other"
+        checks = {
+            state: read("audrey_gpu_residency_checks_total", model=model, placement=state, action="retain")
+            for state in ("gpu", "cold", "partial", "cpu", "unknown")
+        }
+        releases = 0
+        for state in ("partial", "cpu"):
+            count = read("audrey_gpu_residency_checks_total", model=model,
+                         placement=state, action="release")
+            checks[state] += count
+            releases += count
+        lines.append(
+            f"  {label} · {checks['gpu']:.0f} fully on GPU · {checks['cold']:.0f} absent · "
+            f"{checks['partial']:.0f} split · {checks['cpu']:.0f} CPU · {checks['unknown']:.0f} unknown · "
+            f"{releases:.0f} {'release' if releases == 1 else 'releases'} requested"
+        )
     reasons = {
         "length": "hit output limit", "empty": "empty", "oversized": "oversized", "invalid": "invalid",
         "unoffered_tool": "unavailable tool requests",

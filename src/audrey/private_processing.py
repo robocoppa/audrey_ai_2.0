@@ -134,15 +134,28 @@ async def prepare_processing_policy(
         await ollama.aclose()
 
 
-def _private_writers(raw: Mapping[str, Any]) -> dict[str, str]:
-    """Resolve server-selected text writers before sending any Private content."""
+def _private_drafts(raw: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """Resolve verified-role candidates in draft order, with the tool user last."""
     settings = raw["private_processing"]
     chat = _model_name(settings.get("chat_model"))
     code = _model_name(settings.get("code_model"))
     capable = (raw.get("fast_path") or {}).get("tool_capable_models") or []
     if not isinstance(capable, list) or chat not in capable or code not in capable:
         raise ProcessingPolicyError("private_processing_unavailable")
-    return {"general": chat, "reasoning": chat, "code": code}
+    if "peer_model" in settings:
+        peer = _model_name(settings["peer_model"])
+        # A verified router can contribute an independent text draft without
+        # inheriting tool access. Merely being pinned never grants a role.
+        router = (raw.get("router") or {}).get("model")
+        if peer in (chat, code) or (peer != router and peer not in capable):
+            raise ProcessingPolicyError("private_processing_unavailable")
+        chat_drafts, code_drafts = (peer, chat), (peer, code)
+    else:
+        # Older configurations use each writer as the other's peer, or
+        # explicitly select a single model for both roles.
+        chat_drafts = (code, chat) if code != chat else (chat,)
+        code_drafts = (chat, code) if code != chat else (code,)
+    return {"general": chat_drafts, "reasoning": chat_drafts, "code": code_drafts}
 
 
 def private_configuration(cfg: Any, policy: ProcessingPolicy) -> Any:
@@ -150,24 +163,23 @@ def private_configuration(cfg: Any, policy: ProcessingPolicy) -> Any:
     isolated = copy(cfg)
     raw = deepcopy(cfg.raw)
     if (raw.get("private_processing") or {}).get("enabled") is True:
-        writers = _private_writers(raw)
-        for model in set(writers.values()):
-            policy.assert_model_allowed(model)
-        # Only the two verified writers may draft or synthesize. The separate
-        # Local panel and the router, title and embedding pins grant no roles.
+        drafts = _private_drafts(raw)
+        # Only explicitly selected, verified models may draft or synthesize.
+        # The separate Local panel cannot add models to this request.
         raw["model_registry"] = {
-            task: [{"name": model, "location": "local"}] for task, model in writers.items()
+            task: [{"name": workers[-1], "location": "local"}] for task, workers in drafts.items()
         }
         for key in ("deep_panel", "deep_panel_cloud", "deep_panel_research"):
             raw.pop(key, None)
         panel = raw["deep_panel_local"] = {}
-        for task, writer in writers.items():
-            peer = writers["general"] if task == "code" else writers["code"]
+        for task, workers in drafts.items():
+            for model in workers:
+                policy.assert_model_allowed(model)
             # Queue the tool user last so synthesis can reuse its loaded weights.
             panel[task] = {
-                "workers": [peer, writer] if peer != writer else [writer],
-                "synthesizer": writer,
-                "fallback_synth": peer,
+                "workers": list(workers),
+                "synthesizer": workers[-1],
+                "fallback_synth": workers[0],
             }
         # Both drafts need the complete request, including any file instructions.
         raw.setdefault("agentic", {}).setdefault("planning", {})["enabled"] = False
@@ -227,7 +239,8 @@ async def prepare_native_private_runtime(app: Any, *, tax_review: bool = False) 
     titles = cfg.raw.get("title_generation") or {}
     if titles.get("enabled", True):
         names.add(str(titles.get("model") or cfg.router.get("model") or ""))
-    names.update(_private_writers(cfg.raw).values())
+    for workers in _private_drafts(cfg.raw).values():
+        names.update(workers)
     summary = ((cfg.raw.get("kb") or {}).get("video") or {}).get("summarise_model")
     if summary:
         names.add(str(summary))
@@ -315,6 +328,7 @@ class PrivateProcessingRuntime:
                 ollama = OllamaClient(
                     self.policy.ollama_base_url, default_timeout_s=timeout,
                     trust_env=False, transport=self.ollama_transport,
+                    residency=getattr(app.state, "gpu_residency", None),
                 )
                 stack.push_async_callback(ollama.aclose)
                 http = await stack.enter_async_context(httpx.AsyncClient(

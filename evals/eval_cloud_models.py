@@ -144,25 +144,65 @@ def inventory(client: httpx.Client, models: tuple[str, ...] = MODELS, *, preset:
     return {tag: tags[tag] for tag in models}
 
 
-def _residency(client: httpx.Client, model: str, digest: str) -> dict[str, int]:
-    """Best effort. Keep only the requested weights' memory statistics."""
+def _residency(
+    client: httpx.Client, model: str, digest: str, *, timeout: float = 1.0,
+) -> tuple[bool | None, dict[str, int]]:
+    """True for one exact resident, False for absent, None for unknown or shared weights."""
+    digest = digest.removeprefix("sha256:")
     try:
-        running = client.get("/api/ps", timeout=10).raise_for_status().json()["models"]
+        running = client.get("/api/ps", timeout=timeout).raise_for_status().json()["models"]
+        if not isinstance(running, list):
+            return None, {}
+        matches = []
         for row in running:
-            if (row.get("name") == model
-                    and row.get("digest", "").removeprefix("sha256:") == digest.removeprefix("sha256:")):
-                return {
-                    key: row[key] for key in ("size", "size_vram", "context_length")
-                    if type(row.get(key)) is int and row[key] >= 0
-                }
+            name = row["name"]
+            identity = row["digest"].removeprefix("sha256:")
+            if (not isinstance(name, str) or not name or row.get("model", name) != name
+                    or not re.fullmatch("[a-f0-9]{64}", identity)):
+                return None, {}
+            if name == model or identity == digest:
+                matches.append(row)
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-        pass
-    return {}
+        return None, {}
+    if not matches:
+        return False, {}
+    for row in matches:
+        if row["name"] == model and row["digest"].removeprefix("sha256:") == digest:
+            stats = {
+                key: row[key] for key in ("size", "size_vram", "context_length")
+                if type(row.get(key)) is int and row[key] >= 0
+            }
+            unique = len(matches) == 1 and not (row.get("remote_host") or row.get("remote_model"))
+            return (True if unique and stats.get("size") else None), stats
+    return None, {}
 
 
-def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
+def _wait_for_release(client: httpx.Client, model: str, digest: str) -> None:
+    """Allow asynchronous unload to settle. Never send a second unload request."""
+    deadline = time.monotonic() + 3.0
+    while (remaining := deadline - time.monotonic()) > 0:
+        loaded, _ = _residency(client, model, digest, timeout=min(1.0, remaining))
+        if loaded is False:
+            return
+        if loaded is None:
+            break
+        time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+    print(f"Warning: could not confirm GPU release for {model}.", file=sys.stderr)
+
+
+def _placement_warning(model: str, stats: dict[str, int]) -> str:
+    if "size_vram" in stats and stats["size_vram"] < stats.get("size", 0):
+        return (f"Warning: {model} was only partly GPU resident after warm-up "
+                f"({stats['size_vram']/2**30:.2f} of {stats['size']/2**30:.2f} GiB). "
+                "CPU work can distort timing comparisons.")
+    return ""
+
+
+def fetch(client: httpx.Client, model: str, prompt: str, *, release: bool = False) -> dict:
     """Record visible content and native stream termination without retaining thinking."""
     body = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": True}
+    if release:
+        body["keep_alive"] = 0
     timing = StreamTiming()
     native: dict = {}
     parts: list[str] = []
@@ -204,6 +244,22 @@ def fetch(client: httpx.Client, model: str, prompt: str) -> dict:
         error = f"Ollama stream {type(exc).__name__}: {str(exc)[:240]}"
     timing.total_s = time.monotonic() - start
     return {"answer": "".join(parts), "error": error, "timing": asdict(timing), **native}
+
+
+def _prime(client: httpx.Client, model: str, digest: str) -> tuple[dict, bool]:
+    """Only request expiry for exact weights absent before this benchmark block."""
+    if (model.lower().endswith((":cloud", "-cloud")) or not isinstance(digest, str)
+            or not re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", digest)):
+        return fetch(client, model, _WARMUP_PROMPT), False
+    before, _ = _residency(client, model, digest)
+    response = fetch(client, model, _WARMUP_PROMPT)
+    if response["error"]:
+        return response, False
+    after, stats = _residency(client, model, digest)
+    response["residency"] = stats
+    if warning := _placement_warning(model, stats):
+        print(warning, file=sys.stderr)
+    return response, before is False and after is True
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -283,33 +339,38 @@ def collect(args: argparse.Namespace) -> int:
             out.write(json.dumps(manifest) + "\n")
             out.flush()
             previous_model = None
+            loaded_here = False
             skipped = set()
-            for case in requests:
+            for index, case in enumerate(requests):
                 model = case["model"]
                 if benchmark and model != previous_model:
                     if general and inventory(client, (model,), preset=args.preset)[model] != tags[model]:
                         kind = "cloud" if model.endswith((":cloud", "-cloud")) else "local"
                         raise ValueError(f"{kind} tag changed since preflight: {model}")
                     print(f"priming: {model}…", file=sys.stderr)
-                    response = fetch(client, model, _WARMUP_PROMPT)
-                    if args.preset in _RESIDENCY_PRESETS:
-                        if response["error"]:
-                            skipped.add(model)
-                            print(f"Skipping {model} after warm-up failed: {response['error']}", file=sys.stderr)
-                        elif not model.endswith((":cloud", "-cloud")):
-                            response["residency"] = _residency(client, model, tags[model])
+                    response, loaded_here = _prime(client, model, tags[model])
+                    if args.preset in _RESIDENCY_PRESETS and response["error"]:
+                        skipped.add(model)
+                        print(f"Skipping {model} after warm-up failed: {response['error']}", file=sys.stderr)
                     out.write(json.dumps({"model": model, "warmup": True, **response}) + "\n")
                     out.flush()
                 previous_model = model
                 if model in skipped:
                     continue
                 print(f"running: {case['name']}…", file=sys.stderr)
+                last = index + 1 == len(requests) or requests[index + 1]["model"] != model
+                # Check aliases again in case the model changed during a long run.
+                release = loaded_here and last and _residency(client, model, tags[model])[0] is True
                 if general and case["category"] == local.TOOLS:
-                    response = local.fetch_stock(client, model)
+                    response = local.fetch_stock(client, model, release=release)
+                    # Early tool failures may never reach the final request.
+                    release = release and len(response["tool_steps"]) >= local.TOOL_TURNS - 1
                 else:
-                    response = fetch(client, model, case["prompt"])
+                    response = fetch(client, model, case["prompt"], release=release)
                 out.write(json.dumps({"name": case["name"], **response}) + "\n")
                 out.flush()
+                if release:
+                    _wait_for_release(client, model, tags[model])
     return 0
 
 
@@ -460,13 +521,16 @@ def _memory_report(records: list[dict], warmups: dict[str, dict]) -> str:
         "| Model | Resident GiB | GPU GiB | Context tokens | Load p50 / p95 (s) |",
         "|---|---:|---:|---:|---:|",
     ]
+    warnings = []
     for model, stats in snapshots.items():
+        if warning := _placement_warning(model, stats):
+            warnings.append(warning)
         memory = [f"{stats[key] / 2**30:.2f}" if key in stats else "—" for key in ("size", "size_vram")]
         times = [_sample(r["ollama"].get("load_s")) for r in records if r["model"] == model and not r["error"]]
         lines.append(
             f"| `{model}` | {memory[0]} | {memory[1]} | {stats.get('context_length', '—')} | {_distribution(times)} |"
         )
-    return "\n".join(lines)
+    return "\n".join([*lines, "", *warnings]).rstrip()
 
 
 def _match_capture(
@@ -565,9 +629,9 @@ def score(args: argparse.Namespace) -> int:
         if preset in coding.EXTENDED_PRESETS:
             parts.append(coding.series_summary(records, cases))
         single = [row for row in records if row["skill"] != local.TOOLS]
+        if memory := _memory_report(single, warmups):
+            parts.append(memory)
         if single:
-            if preset in _RESIDENCY_PRESETS and (memory := _memory_report(single, warmups)):
-                parts.append(memory)
             parts.append(performance_comparison(single, tags, warmups, title="Single-request"))
         rubrics = manifest["quality_rubrics"]
         if rubrics:
@@ -586,6 +650,8 @@ def score(args: argparse.Namespace) -> int:
             performance_comparison(records, tags, warmups, title=performance_title)
             if performance_title is not None else comparison(records, tags)
         )
+        if memory := _memory_report(records, warmups):
+            report += f"\n\n{memory}"
     if reveal_key:
         with args.answers.open("a") as answers:
             answers.write(f"\n{reveal_key.rstrip()}\n")

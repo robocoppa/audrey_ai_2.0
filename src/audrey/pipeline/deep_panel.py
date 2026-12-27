@@ -63,6 +63,7 @@ from audrey.pipeline.prompts import (
     DEEP_WORKER_SYSTEM,
     FACTCHECK_STRUCTURE_SYSTEM,
     FACTCHECK_SYSTEM,
+    PRIVATE_CODE_PEER_SYSTEM,
     PRIVATE_DEEP_WORKER_SYSTEM,
     PRIVATE_PEER_SYSTEM,
     RESEARCH_STRUCTURE_SYSTEM,
@@ -672,7 +673,8 @@ def _prepare_panel(
         if have_tools and name in capable:
             msgs = _with_worker_system(msgs, worker_role)
         elif private:
-            msgs = _with_worker_system(msgs, PRIVATE_PEER_SYSTEM)
+            code_peer = task == "code" and i < len(workers) - 1
+            msgs = _with_worker_system(msgs, PRIVATE_CODE_PEER_SYSTEM if code_peer else PRIVATE_PEER_SYSTEM)
         per_worker_messages.append(msgs)
         per_worker_subtask.append(subtask)
 

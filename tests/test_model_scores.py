@@ -197,6 +197,61 @@ def test_nemotron_review_totals_use_the_correct_letter_for_every_draw():
         assert sum(sum(map(int, grades[case][letter])) for case, letter in key.items()) == total
 
 
+def test_local_python_review_compares_the_same_first_attempts():
+    results = EVALS / "results"
+    review = json.loads((results / "2026-12-26-local-python-review.json").read_text())
+    grades = review["scores_by_case"]
+    prompts, submissions, letters = {}, {}, {}
+    for run in review["runs"]:
+        answers = (results / run["answer_key"]).read_text()
+        comparison = (results / run["comparison"]).read_text()
+        assert run["review_id"] in answers and run["review_id"] in comparison
+        body, _, key = answers.partition("## Blind review answer key")
+        for section in body.split("\n---\n\n## ")[1:]:
+            heading, metadata, _ = section.split("\n\n", 2)
+            task, tag = heading.removesuffix("]").split(" [")
+            if "#" not in task:
+                submissions.setdefault(tag, {})[task] = metadata
+        for line in key.splitlines():
+            if line.startswith("| code-") and "#" not in line:
+                task, letter, tag = line.strip("| ").split(" | ")
+                letters[task, tag.strip("`")] = "Q" if "qwen4-code" in run["comparison"] else letter
+        for task in grades:
+            prompt = comparison.split(f"\n## {task}\n", 1)[1].split("\n### Response A", 1)[0]
+            assert prompts.setdefault(task, prompt) == prompt
+
+    assert len(grades) == 12 and len(submissions) == 4
+    assert submissions.keys() == review["first_pass"].keys()
+    for tag, rows in submissions.items():
+        assert rows.keys() == grades.keys()
+        stats = review["first_pass"][tag]
+        assert sum("- status: PASS\n" in row for row in rows.values()) == stats["passes"]
+        checks = [check for row in rows.values()
+                  for check in row.split("- checks: ")[1].splitlines()[0].split() if check.startswith("test_")]
+        assert len(checks) == 48
+        assert sum(check.endswith(":✅") for check in checks) == stats["groups"]
+        assert sum("groups passed" in row for row in rows.values()) == stats["executed"]
+        times = [float(row.split("total:")[1].split("s")[0]) for row in rows.values()]
+        assert round(median(times), 2) == stats["median_seconds"]
+        assert round(sum(times), 1) == stats["request_seconds"]
+        points = {}
+        for task, row in grades.items():
+            assert sorted(row["order"]) == list("ABCQ")
+            grade = row["scores"][row["order"].index(letters[task, tag])]
+            points[task] = sum(map(int, grade or "000"))
+        assert sum(points.values()) == stats["source_points"]
+        assert sum(points[k] for k, v in grades.items() if None not in v["scores"]) == stats["source_points_all_visible"]
+
+
+def test_flint_advice_uses_the_first_pass_and_explains_the_timing_limit():
+    query = "How good is Flint 1.1 for coding?"
+    assert model_advice_query(query) == query
+    assert model_advice_query("Is flint a rock?") is None
+    report = model_advice_message(query, [])["content"]
+    assert "Flint 1.1 | 5/12" in report and "Qwen 4 | 8/12" in report
+    assert "11.76/18.61 GiB" in report
+
+
 def test_advanced_coding_advice_tracks_blind_reviews_and_untested_submissions():
     results = EVALS / "results"
     review = json.loads((results / "2026-12-24-195601-nemotron35-code-review.json").read_text())

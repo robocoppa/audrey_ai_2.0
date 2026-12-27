@@ -361,6 +361,13 @@ PRIVATE_PEER_SYSTEM = (
     "no tools in this draft. Never claim to have read other sources or taken actions."
 )
 
+PRIVATE_CODE_PEER_SYSTEM = (
+    PRIVATE_PEER_SYSTEM
+    + "\nCheck your proposed solution against edge cases and failure paths. "
+    "For a repair, identify the cause and suggest a minimal fix and a regression test. "
+    "Respect the requested output format."
+)
+
 PRIVATE_DEEP_WORKER_SYSTEM = (
     _DEEP_WORKER_ROLE
     + "- When the supplied information suffices, answer directly without tools. "

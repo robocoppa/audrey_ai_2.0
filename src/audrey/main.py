@@ -48,6 +48,7 @@ from audrey.metrics import render as render_metrics
 from audrey.models.health import HealthTracker
 from audrey.models.ollama import OllamaClient
 from audrey.models.registry import ModelRegistry
+from audrey.models.residency import GpuResidency
 from audrey.pipeline.chat_archive import ChatArchiveClient, ChatArchiveQueue
 from audrey.pipeline.fair_gate import FairLocalGate
 from audrey.pipeline.graph import build_graph
@@ -140,10 +141,12 @@ async def lifespan(app: FastAPI):
         )
 
     default_timeout = float(cfg.timeouts.get("medium", 180))
-    ollama = OllamaClient(cfg.env.ollama_host, default_timeout_s=default_timeout)
+    gpu = cfg.raw.get("gpu", {})
+    residency = GpuResidency.model_validate(gpu["residency"]) if "residency" in gpu else None
+    ollama = OllamaClient(cfg.env.ollama_host, default_timeout_s=default_timeout, residency=residency)
     registry = ModelRegistry(cfg)
     health = HealthTracker()
-    gpu_concurrency = int(cfg.raw.get("gpu", {}).get("concurrency", 1))
+    gpu_concurrency = int(gpu.get("concurrency", 1))
     fairness_cfg = cfg.raw.get("fairness", {}) or {}
     scheduling = LocalSchedulingSettings.model_validate(fairness_cfg)
     gpu_background_share_target.set(scheduling.background_gpu_share)
@@ -291,6 +294,7 @@ async def lifespan(app: FastAPI):
     app.state.tax_review_exports = tax_review_exports
     app.state.cloudflare_access_verifier = cloudflare_access_verifier
     app.state.ollama = ollama
+    app.state.gpu_residency = residency
     app.state.registry = registry
     app.state.health = health
     app.state.gate = gate

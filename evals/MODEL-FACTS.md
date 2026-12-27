@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 26, 2026 · Measurements collected July–December 2026
+Updated December 27, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -15,16 +15,17 @@ conclusion. It is a small practical study, not a general leaderboard.
   (including 0813), GLM 5.4 for GLM 5.2 and 5.3, and Kimi K3.1 Pro for
   K2.6, K2.7 Code and K3. Earlier model and workflow results are historical.
 
-- **For advanced Python**, Kimi K3.1 Pro led with 15/16 passes. Nemotron 3.5
-  Super Cloud passed 13/16 in a median 29s. Locally, Bolt passed 10/16 but
-  returned no code four times. Qwen 3.8 passed 9/16, returned code every
-  time and took a median 64s against Bolt's 140s. These direct tests
-  excluded agent tools and retries.
+- **For local Python**, Qwen 4 passed 8/12 first attempts on December 26.
+  Bolt passed 7, Qwen 3.8 passed 6 and Flint 1.1 passed 5. Qwen 3.8 led
+  on source review and passed 24/36 across three rounds. Qwen 4 had only
+  one round. The two Qwens ran under different GPU memory conditions.
+  In the earlier mixed comparison Kimi K3.1 Pro led with 15/16 passes.
 
-- **Private** combines independent drafts from Qwen 4 and Qwen 3.8.
-  Qwen 4 handles local tools and synthesis for chat and reasoning.
-  Qwen 3.8 takes that role for code generation. One live comparison still
-  ranked the evidence without a common baseline. Live timing is pending.
+- **Private** pairs Qwen 4 with the small Qwen 3.5 4B already used for
+  routing and titles. Qwen 4 handles local tools and combines the drafts.
+  Qwen 3.5 contributes an independent reading. Its routing scores do not
+  establish drafting quality. The new pairing awaits live verification.
+  Qwen 3.8 remains available for direct selection.
 
 - **Mistral 5 Nano** scored 35/36 on six synthesis replies. Its 8.80s
   benchmark median excludes warm-up. In one 681.7s Private turn, five
@@ -80,9 +81,10 @@ Exact tested tags are retained because `latest` can change over time.
 Immutable weight identifiers were not consistently recorded, which limits
 exact reproduction of older runs.
 
-**Current local models, December 21.** Qwen 4 and Qwen 3.8 use the mainline
+**Current local models, December 27.** Qwen 4 and Qwen 3.8 use the mainline
 `:latest` tags. The extra Qwen 3.8 quantization and context tags were retired.
-Qwen 3.5 4B still classifies requests and titles chats. Qwen3-VL 32B handles
+Qwen 3.5 4B classifies requests, titles chats and drafts alongside Qwen 4
+on local text panels. Qwen3-VL 32B handles
 images and video frames. Document search uses Qwen3 Embedding 4B and
 conversation search uses Nomic Embed Text.
 
@@ -124,6 +126,48 @@ passed. Timing comparisons apply to the measured workload and setup.
 
 ## 1. Local answers: strengths and weaknesses
 
+### Local Python coding with Qwen 4, Qwen 3.8, Bolt and Flint 1.1 · December 26
+
+Each model got the same 12 tasks with four hidden check groups each.
+Compare first attempts only. Median times exclude warm-up. Three AI
+reviewers graded anonymized code, one reviewer per task. They saw check
+outcomes and gave partial credit for readable but untested code.
+
+| Model | Passes | Groups | Source review | Median |
+|---|---:|---:|---:|---:|
+| Qwen 4 | 8/12 | 38/48 | 61/72 | 115s |
+| Nemotron 3.5 Bolt | 7/12 | 37/48 | 55/72 | 150s |
+| Qwen 3.8 | 6/12 | 34/48 | 64/72 | 289s |
+| Flint 1.1 | 5/12 | 32/48 | 56/72 | 140s |
+
+**Qwen 4 is a strong first choice for a fresh implementation.** Both
+Qwens passed 4/8 older tasks and 22/32 groups. Qwen 4 passed all four
+new tasks. Qwen 3.8 missed cache testing and undoing circuit conflicts.
+Qwen 4 accepted a malformed frame, rejected a correct implementation
+in its test suite, missed cancellation cleanup and ran out of output
+before returning the profile merge. Qwen 3.8's regression answer had
+two competing code blocks. Reviewers credited the correction, but the
+scorer could not select a single file.
+
+**Qwen 3.8 merits keeping for repairs.** It passed async repair, stream
+reading and transactional import on all three tries. Its rounds scored
+6, 11 and 7 passes. Across 36 attempts Bolt passed 20 and Flint 16.
+Both solved scheduling and reversible circuits every time. Output limits
+cut off six Bolt and eight Flint answers. Qwen 4 ran once, so repeatability
+and performance with agent tools remain open.
+
+**Speed depends on placement.** After warm-up Qwen 4 had 21.05/21.05 GiB
+in GPU memory. Qwen 3.8 had 11.76/18.61 GiB. The same Qwen 3.8 digest
+previously fit entirely on GPU. Median generation fell from 108.69 to
+25.52 tokens/s across the two runs. A single memory snapshot cannot
+establish the cause or an inherent speed advantage.
+
+[First-attempt review](results/2026-12-26-local-python-review.json) ·
+[Three-model report](results/2026-12-26-133429-flint11-code-onbox-compare.md) ·
+[Answers](results/2026-12-26-133429-flint11-code-onbox-answers.md) ·
+[Qwen 4 report](results/2026-12-26-214824-qwen4-code-onbox-compare.md) ·
+[Qwen 4 answers](results/2026-12-26-214824-qwen4-code-onbox-answers.md)
+
 ### Advanced Python coding with Qwen, Kimi and Nemotron 3.5 · December 24–25
 
 Eight tasks ran twice per model with provider defaults. Each attempt started
@@ -140,7 +184,7 @@ requests that produced no code. Agent performance remains untested here.
 | Qwen 4 | 6/16 | 1/8 | 31/64 | 2 | 122.28s | 65 |
 | Nemotron 3.5 Lightning | 3/16 | 0/8 | 28/64 | 2 | 382.32s | 57 |
 
-**Local coding.** Try Qwen 3.8 first for repeated edits. It solved both
+**Local coding in this run.** Qwen 3.8 solved both
 async repairs, schedules and profile merges, but both stream readers read
 too far. Bolt led local full passes and solved both regression suites,
 ledgers, timelines and schedules. It gave no code on either maze and one
@@ -287,19 +331,24 @@ requests returned HTTP 400. Neither tested recall.
 [Answers](results/2026-12-21-142437-mistral5-nano-onbox-answers.md) ·
 [Blind review](results/2026-12-21-142437-mistral5-nano-review.json)
 
-### Audrey model routing, December 22
+### Audrey model routing, December 27
 
-Fast uses Qwen 4 for general chat, Qwen 3.8 for code generation, DeepSeek
-V4.1 Flash 1214 for reasoning and Qwen3-VL for images. Code review counts
-as reasoning. Agents and Watches stay on local Qwen 4.
+Fast uses Qwen 4 for general chat and code generation, DeepSeek V4.1
+Flash 1214 for reasoning and Qwen3-VL for images. Code review counts as
+reasoning. Kimi K3.1 Pro is next for Fast coding if Qwen 4 is unavailable.
+Agents and Watches stay on local Qwen 4. Qwen 3.8 is a direct option.
 
-Private sends the complete request to both verified Qwens. The first draft
-checks the supplied evidence independently. The second can use local tools,
-including file creation. The model drafting second also combines both answers
-to reduce reloads. This is Qwen 4 for chat, reasoning and code review, or
-Qwen 3.8 for code generation. The other Qwen backs up synthesis. Qwen 3.5
-4B can classify requests and title conversations. Tax review keeps its
-separate Qwen 4 tool loop.
+Private sends the complete request to two verified local models. Qwen 3.5
+4B drafts independently without tools. Qwen 4 can use local tools including
+file creation and then synthesizes both answers. The smaller model backs up
+text synthesis. Tax review keeps its separate Qwen 4 tool loop.
+
+The choice reuses a model already needed for classification and titles.
+Qwen 3.5 4B used about 4.2 GB of GPU memory in a routing probe. Its ability
+to help a stronger model produce better answers remains unmeasured. Compare
+answer quality and placement under actual load before drawing conclusions.
+An idle Tower snapshot on December 27 showed 22,607 and 24,134 MiB free on
+the two cards, with no Ollama models loaded.
 
 **Private comparison on December 22.** The owner saw one Qwen 3.5 4B call,
 one Qwen 3.8 call and two Qwen 4 calls. That fits routing, two drafts and
@@ -309,16 +358,10 @@ than 640 ms. It assumed a different build on staging. Neither the staging build
 nor the statistic behind 180 ms was given. Check conclusions against the
 original observations even when a response starts with a sound caveat.
 
-The Local text panels pair Mistral 5 Nano with Muse Glimmer 1.5
-for general work and reasoning, or Qwen 3.8 for code. Mistral drafts last
-to reduce reloads, then combines the answers. Qwen 4 backs up general
-and reasoning synthesis. Qwen 3.8 backs up code synthesis.
-
-Mixed Deep uses the local draft model as backup for GLM 5.4 synthesis.
-That local draft comes from Mistral for general and reasoning tasks or
-Qwen 3.8 for code. Cloud uses Kimi K3.1 Pro for synthesis. Research uses
-GLM 5.4 to verify and write, DeepSeek to fact-check and Qwen 3.8 as its
-local code researcher.
+The Local API text panels use the same pair. Mixed Deep uses Qwen 4
+for its local text draft and as backup for GLM 5.4 synthesis. Cloud uses
+Kimi K3.1 Pro for synthesis. Research uses GLM 5.4 to verify and write,
+DeepSeek to fact-check and Qwen 4 as its local text researcher.
 
 On December 21, Audrey's counters and Ollama's log agreed on six successful
 chat calls for one turn on the former Private panel. Only Mistral had tools enabled. Its five
@@ -1661,6 +1704,7 @@ covers its intended use according to Ollama.
 | `deepseek-v4-pro:cloud` | Document comparisons | Quick replies in cloud tests. Compared documents accurately when given the full text. |
 | `embeddinggemma-2:latest` | Fast passage retrieval | Fast text retrieval with strong top-result rankings on synthetic passages. |
 | `ergo:cloud` | Weighing conflicting evidence | Combined conflicting evidence without assuming a cause. Passed all six Python checks. |
+| `flint-1.1:latest` | Scheduling and graph algorithms | Passed both tasks three times. Eight of 36 advanced Python answers hit the output limit. |
 | `gemma4:31b-32k` | Detailed report writing | Wrote the most reports that met the test criteria, but took longer to finish. |
 | `gemma4:31b-it-q4_K_M` | Reasoning and coding | Designed for reasoning and coding. Audrey tested a separate 32K variant for reports. |
 | `glm-5.3:cloud` | Python programming | Passed all six Python checks and handled the tested function calls. |
@@ -1680,7 +1724,7 @@ covers its intended use according to Ollama.
 | `mistral-5-nano:latest` | Reviewing conflicting evidence | Strong synthesis and short Python fixes. Loading took over a minute on several requests. |
 | `muse-glimmer-1.5:latest` | Comparing evidence and reviewing code | Kept conflicting test conditions separate. Loading took over a minute on the first request. |
 | `muse-glimmer:latest` | Earlier local model | Replaced by Glimmer 1.5. Strong in the August document tests, with slower replies. |
-| `nemotron-3.5-bolt:latest` | Regression tests and synthesis | Led local Python passes at 10/16. Four requests returned no code. |
+| `nemotron-3.5-bolt:latest` | Scheduling and timelines | Passed 20/36 advanced Python attempts, including every schedule, timeline and reversible circuit. |
 | `nemotron-3.5-decision:latest` | Request classification | Chooses among supplied labels. Fast when warm, with 12.49 GB of GPU memory in the probe. |
 | `nemotron-3.5-lightning:latest` | Short Python functions | Passed 12 short Python checks but only 3 of 16 advanced attempts. |
 | `nemotron-3.5-super:cloud` | Fast cloud coding | Passed 13 of 16 advanced Python attempts. Check cancellation and replay logic. |
@@ -1693,10 +1737,10 @@ covers its intended use according to Ollama.
 | `qwen3.8:27b-mtp-q4_K_M` | Faster code generation | Passed all 25 executable code checks with thinking enabled in the quantization test. |
 | `qwen3.8:27b-mtp-q8_0` | Code generation | Passed 24 of 25 executable code checks with thinking enabled. The tested Q4 tag was faster. |
 | `qwen3.8:32k` | Fast structured reports | Fastest of three in the structured report test. Verify claims about missing settings. |
-| `qwen3.8:latest` | Local Python programming | Returned code on all 16 advanced attempts. Passed 9, including both async repairs. |
+| `qwen3.8:latest` | Local Python programming | Passed 24/36 advanced attempts, including every async repair, stream reader and stock import. |
 | `qwen3.8:q8-32k` | Structured reports | Higher-precision report-writing variant. Quality was similar to Q4, with longer runtimes. |
 | `qwen3-vl:32b` | Image and frame analysis | Local image and video-frame specialist. Descriptions improved with task-specific prompts. |
-| `qwen4:latest` | Python and arithmetic | Passed both reservation ledgers. Its regression tests rejected correct code twice. |
+| `qwen4:latest` | Python and arithmetic | Matched Qwen 3.8 on eight older Python tasks and passed all four new ones in a single round. |
 | `tev1:0.8b` | Fast classification | Small, fast decision model. Less accurate than Qwen 3.5 in the routing test. |
 
 ## How to use these results

@@ -28,6 +28,7 @@ from audrey.metrics import (
     model_usage_observations_total,
 )
 from audrey.models.registry import _location_from_tag
+from audrey.models.residency import GpuResidency
 from audrey.processing_policy import (
     ProcessingPolicyError,
     current_processing_policy,
@@ -443,7 +444,9 @@ class OllamaClient:
         default_timeout_s: float = 120.0,
         transport: httpx.AsyncBaseTransport | None = None,
         trust_env: bool = True,
+        residency: GpuResidency | None = None,
     ) -> None:
+        self._residency = residency
         self._base_url = base_url.rstrip("/")
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
@@ -616,6 +619,17 @@ class OllamaClient:
             model, installed_models=installed, metadata=metadata,
         )
 
+    async def _generation_options(
+        self, payload: dict[str, Any], options: dict[str, Any] | None,
+    ) -> None:
+        if self._residency is not None:
+            seconds = await self._residency.keep_alive(self._client, payload["model"])
+            if seconds is not None:
+                payload["keep_alive"] = seconds
+        bounded = await _budget_options(options)
+        if bounded:
+            payload["options"] = bounded
+
     # ─── Chat ───────────────────────────────────────────────────────────
 
     async def chat(
@@ -663,17 +677,13 @@ class OllamaClient:
             "messages": _to_ollama_messages(messages),
             "stream": False,
         }
-        if options:
-            payload["options"] = options
         if tools:
             payload["tools"] = tools
         if format is not None:
             payload["format"] = format
         if think is not None:
             payload["think"] = think
-        bounded_options = await _budget_options(options)
-        if bounded_options:
-            payload["options"] = bounded_options
+        await self._generation_options(payload, options)
         _report_model_call(model)
         budget_observation = _BudgetObservation()
         observation = _GenerationObservation(model)
@@ -747,8 +757,6 @@ class OllamaClient:
             "messages": _to_ollama_messages(messages),
             "stream": True,
         }
-        if options:
-            payload["options"] = options
         if tools:
             payload["tools"] = tools
         if format is not None:
@@ -756,9 +764,7 @@ class OllamaClient:
         if think is not None:
             payload["think"] = think
         timeout = httpx.Timeout(timeout_s) if timeout_s else httpx.USE_CLIENT_DEFAULT
-        bounded_options = await _budget_options(options)
-        if bounded_options:
-            payload["options"] = bounded_options
+        await self._generation_options(payload, options)
         _report_model_call(model)
         budget_observation = _BudgetObservation()
         observation = _GenerationObservation(model)

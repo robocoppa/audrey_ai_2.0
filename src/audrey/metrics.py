@@ -114,6 +114,12 @@ model_seconds = Histogram(
     buckets=_MODEL_BUCKETS,
 )
 
+gpu_residency_checks = Counter(
+    "audrey_gpu_residency_checks",
+    "Pre-call Ollama placement and requested post-generation action for preferred models.",
+    labelnames=("model", "placement", "action"),
+)
+
 model_load_seconds = Histogram(
     "audrey_model_load_seconds",
     "Load time reported by local Ollama for successful generations. Includes warm calls.",
@@ -552,6 +558,7 @@ __all__ = [
     "dispatch_total",
     "model_seconds",
     "model_load_seconds",
+    "gpu_residency_checks",
     "model_tokens_total",
     "model_usage_observations_total",
     "gpu_gate_wait_seconds",

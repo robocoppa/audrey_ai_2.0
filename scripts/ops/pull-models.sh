@@ -18,16 +18,13 @@ OLLAMA_HOST="${OLLAMA_HOST:-http://localhost:11434}"
 # ▶ `scripts/ops/check_model_inventory.py` compares CONFIG to the box; it cannot see
 #   this file. Reconcile the two by hand whenever either changes.
 LOCAL_MODELS=(
-  # THE ROUTER — deliberately tiny, on the hot path of every non-skipped
-  # request, and NOT GPU-gated, so a big model here evicts the deep worker
-  # rather than queueing behind it. Replaced qwen3:4b on 2026-08-16 after
-  # probing; see the notes at `router:` in config.yaml.
+  # Router, titles and the independent local draft.
   "qwen3.5:4b"
   # Primary Qwen generation tag for Chat, Agents, panels and summaries.
   "qwen4:latest"
-  # Fast code and local coding drafts across Local, Deep and Research.
+  # Compatibility and direct selection only.
   "qwen3.8:latest"
-  # Mistral drafts in Deep. Muse remains a local registry candidate.
+  # Additional local registry candidates.
   "mistral-5-nano:latest"
   "muse-glimmer-1.5:latest"
   # Local direct candidates. Super on this list uses the cloud tag only.

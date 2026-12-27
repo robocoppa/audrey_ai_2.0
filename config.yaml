@@ -8,10 +8,11 @@ version: "7.0.0"
 # Unsupported media and OCR are refused rather than sent elsewhere; Private Projects are supported.
 private_processing:
   enabled: true
-  # Both verified models draft independently. The task's model handles
-  # local tools and synthesizes the answer. Tax review uses chat_model alone.
+  # The peer drafts independently and can take over synthesis. Queue the
+  # tool user last to reuse its weights. Tax review uses chat_model alone.
+  peer_model: "qwen3.5:4b"
   chat_model: "qwen4:latest"
-  code_model: "qwen3.8:latest"
+  code_model: "qwen4:latest"
 
 router:
   # Use a small local classifier. Graph and streaming requests use keyword
@@ -145,10 +146,9 @@ watches:
 # Per task type, ranked by priority (higher = preferred when healthy).
 model_registry:
   code:
-    # December 21 Tower run: Qwen 3.8 passed 12/12 short Python cases.
-    # Keep a second local, tool-capable option before the cloud candidates.
-    - { name: "qwen3.8:latest",          priority: 100, location: local }
-    - { name: "qwen4:latest",            priority:  98, location: local }
+    # December 26 Python first attempts. Qwen 4 passed 8/12. The older
+    # Qwen 3.8 remains available by direct selection.
+    - { name: "qwen4:latest",            priority: 100, location: local }
     - { name: "kimi-k3.1-pro:cloud",      priority:  92, location: cloud }
     - { name: "glm-5.4:cloud",            priority:  88, location: cloud }
     - { name: "deepseek-v4.1-flash:1214-cloud", priority: 82, location: cloud }
@@ -200,6 +200,8 @@ model_registry:
     # Cloud panel draft slot. Keep its registry priority below the existing
     # general-chat preferences.
     - { name: "hy4:cloud",                priority: 53, location: cloud }
+    # Independent text draft alongside Qwen 4. No tool access.
+    - { name: "qwen3.5:4b",               priority: 51, location: local }
     - { name: "nemotron-3.5-super:cloud", priority: 50, location: cloud }
 
   vl:
@@ -283,8 +285,6 @@ fast_path:
     # pulled. A phantom here is worse than a phantom in a pool: this list gates
     # whether the fast path runs the TOOL loop at all.
     - "qwen4:latest"
-    # Both recovered from a failed tool call on both December 21 draws.
-    - "qwen3.8:latest"
     - "mistral-5-nano:latest"
     # Ollama declares tool calling for the installed tag.
     # https://ollama.com/library/kimi-k3.1-pro:cloud
@@ -308,7 +308,7 @@ fast_path:
 # at `agentic.max_deep_workers_cloud`, default 3), so the second cloud draft is
 # near-free on wall-clock and gives the synthesizer a third, independent take.
 # The two cloud models are deliberately different vendors for draft diversity.
-# VRAM on the host fits one local model at a time (GPU_CONCURRENCY=1).
+# The gate admits one local generation at a time. Text panels reuse Qwen 4.
 # 2026-11-26: Kimi K3.1 Pro takes the first worker slot in each cloud-bearing
 # panel under the existing worker and cloud concurrency limits.
 # A healthy Super 3.5 may replace one unavailable cloud drafter. This
@@ -317,22 +317,21 @@ deep_panel:
   code:
     # Keep two cloud drafts and one local draft. The local worker can
     # synthesize without a third cloud call if GLM is unavailable.
-    workers: ["kimi-k3.1-pro:cloud", "qwen3.8:latest", "deepseek-v4.1-flash:1214-cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "deepseek-v4.1-flash:1214-cloud"]
     fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "qwen3.8:latest"
-  # Quality-oriented panels can afford Mistral's longer load times.
+    fallback_synth: "qwen4:latest"
   # Code review is classified as reasoning, distinct from writing code.
   reasoning:
-    workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
     fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "mistral-5-nano:latest"
+    fallback_synth: "qwen4:latest"
   general:
-    workers: ["kimi-k3.1-pro:cloud", "mistral-5-nano:latest", "minimax-m3.1-flash:cloud"]
+    workers: ["kimi-k3.1-pro:cloud", "qwen4:latest", "minimax-m3.1-flash:cloud"]
     fallback_cloud_worker: "nemotron-3.5-super:cloud"
     synthesizer: "glm-5.4:cloud"
-    fallback_synth: "mistral-5-nano:latest"
+    fallback_synth: "qwen4:latest"
   # vl stays one local + one cloud: the deep path rebuilds prompts text-only,
   # so the cloud workers never see the image — and image turns force the fast
   # path anyway (the local qwen3-vl is the real worker). A second cloud draft
@@ -382,21 +381,20 @@ deep_panel_cloud:
 # `passthrough.allowed_models` and `scripts/ops/pull-models.sh` as out of date.
 # Its measurements are kept in evals/MODEL-FACTS.md as the reason.
 deep_panel_local:
-  # The December 21 blind review favored Mistral for combining evidence.
-  # Schedule it last in the GPU queue so synthesis can reuse loaded weights.
+  # Schedule each synthesizer last so it can reuse loaded weights.
   # Native Private chat builds a separate panel from private_processing.
   code:
-    workers: ["qwen3.8:latest", "mistral-5-nano:latest"]
-    synthesizer: "mistral-5-nano:latest"
-    fallback_synth: "qwen3.8:latest"
+    workers: ["qwen3.5:4b", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen3.5:4b"
   reasoning:
-    workers: ["muse-glimmer-1.5:latest", "mistral-5-nano:latest"]
-    synthesizer: "mistral-5-nano:latest"
-    fallback_synth: "qwen4:latest"
+    workers: ["qwen3.5:4b", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen3.5:4b"
   general:
-    workers: ["muse-glimmer-1.5:latest", "mistral-5-nano:latest"]
-    synthesizer: "mistral-5-nano:latest"
-    fallback_synth: "qwen4:latest"
+    workers: ["qwen3.5:4b", "qwen4:latest"]
+    synthesizer: "qwen4:latest"
+    fallback_synth: "qwen3.5:4b"
   vl:
     workers: ["qwen3-vl:32b", "llava:34b"]
     synthesizer: "qwen4:latest"
@@ -434,7 +432,7 @@ deep_panel_local:
 # Kimi K3.1 Pro can write if GLM fails and Kimi is still healthy after research.
 deep_panel_research:
   code:
-    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen3.8:latest"]
+    researchers: ["kimi-k3.1-pro:cloud", "deepseek-v4.1-flash:1214-cloud", "qwen4:latest"]
     fallback_cloud_worker: "nemotron-3.5-super:cloud"
     verifier: "glm-5.4:cloud"
     factchecker: "deepseek-v4.1-flash:1214-cloud"
@@ -1283,6 +1281,13 @@ readiness:
 # ─── GPU concurrency ───────────────────────────────────────────────────
 gpu:
   concurrency: 1                         # local-model semaphore; cloud bypasses
+  # Reuse the primary writer and router across turns. Other local generators
+  # expire sooner after their last call. CPU embeddings have independent timers.
+  residency:
+    warm_models: ["qwen4:latest", "qwen3.5:4b"]
+    warm_seconds: 900
+    other_seconds: 60
+    recovery_cooldown_seconds: 600
 
 # ─── Per-user fairness (Phase 20) ──────────────────────────────────────
 # Layer 1 (FairLocalGate): prefer interactive work, sharing each class's

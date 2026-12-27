@@ -152,35 +152,33 @@ def test_fast_code_and_review_take_distinct_routes(cfg):
     assert review and review.task == "reasoning"
     registry = ModelRegistry(SimpleNamespace(model_registry=cfg["model_registry"]))
     health = HealthTracker()
-    assert pick_fast_model(registry, health, task=code.task).name == "qwen3.8:latest"
+    assert pick_fast_model(registry, health, task=code.task).name == "qwen4:latest"
     assert pick_fast_model(registry, health, task=review.task).name == "deepseek-v4.1-flash:1214-cloud"
     assert pick_fast_model(registry, health, task="general").name == "qwen4:latest"
-    health.record_failure("qwen3.8:latest", "unavailable")
-    assert pick_fast_model(registry, health, task=code.task).name == "qwen4:latest"
-    assert {"qwen3.8:latest", "mistral-5-nano:latest", "qwen4:latest"} <= set(
-        cfg["fast_path"]["tool_capable_models"]
-    )
-    assert cfg["deep_panel_research"]["code"]["researchers"][-1] == "qwen3.8:latest"
+    health.record_failure("qwen4:latest", "unavailable")
+    assert pick_fast_model(registry, health, task=code.task).name == "kimi-k3.1-pro:cloud"
+    assert "qwen4:latest" in cfg["fast_path"]["tool_capable_models"]
+    assert "qwen3.5:4b" not in cfg["fast_path"]["tool_capable_models"]
+    [direct] = cmi.config_models(cfg)["qwen3.8:latest"]
+    assert direct.startswith("passthrough.allowed_models[")
 
 
-@pytest.mark.parametrize(("task", "lead", "fallback"), [
-    ("general", "muse-glimmer-1.5:latest", "qwen4:latest"),
-    ("reasoning", "muse-glimmer-1.5:latest", "qwen4:latest"),
-    ("code", "qwen3.8:latest", "qwen3.8:latest"),
-])
-async def test_local_text_drafts_and_synthesis_with_local_fallback(cfg, task, lead, fallback):
-    mistral = "mistral-5-nano:latest"
+@pytest.mark.parametrize("task", ["general", "reasoning", "code"])
+async def test_local_text_drafts_and_synthesis_with_local_fallback(cfg, task):
+    peer, writer = "qwen3.5:4b", "qwen4:latest"
     runtime = Config(cfg, EnvOverrides.model_construct())
     registry = ModelRegistry(runtime)
     mixed = cfg["deep_panel"][task]
-    assert mixed["workers"][1] == mixed["fallback_synth"] == (lead if task == "code" else mistral)
+    assert mixed["workers"][1] == mixed["fallback_synth"] == writer
+    assert cfg["deep_panel_research"][task]["researchers"][-1] == writer
     assert mixed["synthesizer"] == "glm-5.4:cloud"
-    assert all(registry.location_of(name) == "local" for name in {lead, mistral, fallback})
+    assert set(cfg["gpu"]["residency"]["warm_models"]) == {peer, writer}
+    assert all(registry.location_of(name) == "local" for name in {peer, writer})
     messages = [{"role": "user", "content": "Complete the task."}]
     calls = []
 
     async def chat(*, model, think, **kwargs):
-        assert model in {lead, mistral, fallback}
+        assert model in {peer, writer}
         calls.append((model, think))
         return {"message": {"content": "draft or final answer"}}
 
@@ -195,14 +193,14 @@ async def test_local_text_drafts_and_synthesis_with_local_fallback(cfg, task, le
     result = await synthesize(
         runtime, ollama, registry, health, gate, pool_key="deep_panel_local", drafts=drafts, **common,
     )
-    assert calls == [(lead, None), (mistral, None), (mistral, None)]
-    assert result["synthesizer_model"] == mistral
-    health.record_failure(mistral, "unavailable")
+    assert calls == [(peer, None), (writer, None), (writer, None)]
+    assert result["synthesizer_model"] == writer
+    health.record_failure(writer, "unavailable")
     result = await synthesize(
         runtime, ollama, registry, health, gate, pool_key="deep_panel_local", drafts=drafts, **common,
     )
-    assert calls[3:] == [(fallback, None)]
-    assert result["synthesizer_model"] == fallback
+    assert calls[3:] == [(peer, None)]
+    assert result["synthesizer_model"] == peer
 
 
 def test_all_configured_panel_workers_fit_their_runtime_cloud_caps(cfg):
@@ -267,9 +265,9 @@ def test_local_failure_does_not_make_a_cloud_vacancy(cfg):
     registry = ModelRegistry(runtime)
     health = HealthTracker()
     primaries = cfg["deep_panel"]["code"]["workers"]
-    health.record_failure("qwen3.8:latest", "unavailable")
+    health.record_failure("qwen4:latest", "unavailable")
     workers = select_workers(runtime, registry, health, pool_key="deep_panel", task="code", max_workers_cloud=3)
-    assert [name for name, _ in workers] == [name for name in primaries if name != "qwen3.8:latest"]
+    assert [name for name, _ in workers] == [name for name in primaries if name != "qwen4:latest"]
     for name in primaries:
         health.record_failure(name, "unavailable")
     # Leave the existing registry fallback in charge when all primaries are out.

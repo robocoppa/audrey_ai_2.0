@@ -61,7 +61,7 @@ def general_cases(text_cases: list[dict]) -> list[dict]:
     return [{**case, "category": _CATEGORIES[case["name"].split("-")[0]]} for case in cases]
 
 
-def fetch_stock(client: httpx.Client, model: str) -> dict:
+def fetch_stock(client: httpx.Client, model: str, *, release: bool = False) -> dict:
     """Return canned data only for the three exact calls. Never dispatch requested tools."""
     messages = [{"role": "user", "content": STOCK_PROMPT}]
     start = time.monotonic()
@@ -70,6 +70,8 @@ def fetch_stock(client: httpx.Client, model: str) -> dict:
     try:
         for index in range(TOOL_TURNS):
             body = {"model": model, "messages": messages, "tools": STOCK_TOOLS, "stream": False}
+            if release and index == TOOL_TURNS - 1:
+                body["keep_alive"] = 0
             response = client.post("/api/chat", json=body)
             if response.status_code == 400 and "does not support tools" in response.text.lower():
                 error = _UNSUPPORTED

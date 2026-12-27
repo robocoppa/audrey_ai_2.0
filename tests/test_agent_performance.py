@@ -34,6 +34,11 @@ def test_contested_report_uses_seconds_not_grant_count_or_idle_capacity():
     loads.labels("qwen4:latest", "interactive").observe(0)
     loads.labels("qwen4:latest", "background").observe(12)
     loads.labels("invalid\nlabel", "interactive").observe(1)
+    placement = Counter("audrey_gpu_residency_checks", "", ("model", "placement", "action"), registry=registry)
+    placement.labels("qwen4:latest", "partial", "retain").inc(2)
+    placement.labels("qwen4:latest", "partial", "release").inc()
+    placement.labels("qwen4:latest", "gpu", "retain").inc(4)
+    placement.labels("qwen4:latest", "cold", "retain").inc(2)
     Counter("audrey_agent_discarded_replies_total", "", ("reason",), registry=registry).labels("length").inc(3)
     Counter("audrey_agent_skipped_questions_total", "", ("reason",), registry=registry).labels("answered").inc(2)
     output = "\n".join(report.runtime_lines(generate_latest(registry).decode()))
@@ -45,6 +50,7 @@ def test_contested_report_uses_seconds_not_grant_count_or_idle_capacity():
     assert "Of that, initial wait on arrival · 1 call · 6.00s mean" in output
     assert "qwen4:latest · background · 1 call · 12.00s mean" in output
     assert "qwen4:latest · interactive · 1 call · 0.00s mean" in output
+    assert "4 fully on GPU · 2 absent · 3 split · 0 CPU · 0 unknown · 1 release requested" in output
     assert "invalid\nlabel" not in output
     assert "3 hit output limit" in output and "2 already answered" in output
 

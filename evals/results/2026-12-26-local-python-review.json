@@ -1,0 +1,207 @@
+{
+  "runs": [
+    {
+      "comparison": "2026-12-26-133429-flint11-code-onbox-compare.md",
+      "answer_key": "2026-12-26-133429-flint11-code-onbox-answers.md",
+      "review_id": "60f4540fc3e48682"
+    },
+    {
+      "comparison": "2026-12-26-214824-qwen4-code-onbox-compare.md",
+      "answer_key": "2026-12-26-214824-qwen4-code-onbox-answers.md",
+      "review_id": "83df782a6797d5a0"
+    }
+  ],
+  "method": [
+    "Take the first response per task from both runs. All 12 prompts and published criteria matched. Each request began fresh. Check groups and execution status come from the saved scorer. Request seconds use rounded entries from the answers and exclude warm-ups.",
+    "Three AI reviewers each read four tasks. Each task contained the original prompt, published criteria, check group outcomes and four anonymously reshuffled first responses. Reviewers had no model names or key. Each task was rated by one reviewer.",
+    "Order gives the four samples as shown to reviewers. A, B and C refer to the original letters in the Flint report for that task. Q is response A in the Qwen 4 report. The three digits follow the published rubric, scoring 0 for missing or wrong, 1 for partial and 2 for met.",
+    "Source points out of 72 give credit for readable partial answers. Null means no visible code and counts as zero. The all-visible subset covers 8 tasks out of 12, for at most 48 points. The source review measures implementation quality separately from executable delivery.",
+    "No untested reply receives an automated pass. Qwen 3.8 returned two source blocks for the regression suite and its second block received inspection credit. Flint returned a partial stock importer. Neither was executed. Qwen 4 returned no visible profile merge code."
+  ],
+  "first_pass": {
+    "flint-1.1:latest": {
+      "passes": 5,
+      "groups": 32,
+      "executed": 10,
+      "source_points": 56,
+      "source_points_all_visible": 41,
+      "request_seconds": 1663.6,
+      "median_seconds": 139.65,
+      "passes_by_round": [
+        5,
+        7,
+        4
+      ]
+    },
+    "nemotron-3.5-bolt:latest": {
+      "passes": 7,
+      "groups": 37,
+      "executed": 10,
+      "source_points": 55,
+      "source_points_all_visible": 43,
+      "request_seconds": 1862.9,
+      "median_seconds": 150.2,
+      "passes_by_round": [
+        7,
+        7,
+        6
+      ]
+    },
+    "qwen3.8:latest": {
+      "passes": 6,
+      "groups": 34,
+      "executed": 11,
+      "source_points": 64,
+      "source_points_all_visible": 45,
+      "request_seconds": 3639.1,
+      "median_seconds": 289.15,
+      "passes_by_round": [
+        6,
+        11,
+        7
+      ]
+    },
+    "qwen4:latest": {
+      "passes": 8,
+      "groups": 38,
+      "executed": 11,
+      "source_points": 61,
+      "source_points_all_visible": 43,
+      "request_seconds": 1739.8,
+      "median_seconds": 115.4,
+      "passes_by_round": [
+        8
+      ]
+    }
+  },
+  "reviewer_groups": [
+    [
+      "code-chip-maze",
+      "code-regression-tests",
+      "code-profile-merge",
+      "code-reversible-circuit"
+    ],
+    [
+      "code-build-schedule",
+      "code-batch-fetch",
+      "code-priority-timeline",
+      "code-cache-tests"
+    ],
+    [
+      "code-stream-log",
+      "code-reservation-ledger",
+      "code-stock-import",
+      "code-wire-resync"
+    ]
+  ],
+  "scores_by_case": {
+    "code-chip-maze": {
+      "order": "CQAB",
+      "scores": [
+        "212",
+        "222",
+        "211",
+        null
+      ]
+    },
+    "code-build-schedule": {
+      "order": "CBAQ",
+      "scores": [
+        "222",
+        "222",
+        "222",
+        "222"
+      ]
+    },
+    "code-stream-log": {
+      "order": "CAQB",
+      "scores": [
+        "122",
+        "122",
+        "122",
+        "222"
+      ]
+    },
+    "code-regression-tests": {
+      "order": "QACB",
+      "scores": [
+        "112",
+        "222",
+        "122",
+        "222"
+      ]
+    },
+    "code-batch-fetch": {
+      "order": "BCAQ",
+      "scores": [
+        "222",
+        "222",
+        "221",
+        "221"
+      ]
+    },
+    "code-profile-merge": {
+      "order": "BCAQ",
+      "scores": [
+        "212",
+        "222",
+        "212",
+        null
+      ]
+    },
+    "code-reservation-ledger": {
+      "order": "ACBQ",
+      "scores": [
+        "212",
+        null,
+        "112",
+        "222"
+      ]
+    },
+    "code-priority-timeline": {
+      "order": "BACQ",
+      "scores": [
+        null,
+        "222",
+        "222",
+        "222"
+      ]
+    },
+    "code-stock-import": {
+      "order": "CAQB",
+      "scores": [
+        "122",
+        "121",
+        "221",
+        "210"
+      ]
+    },
+    "code-cache-tests": {
+      "order": "BCQA",
+      "scores": [
+        "122",
+        "222",
+        "222",
+        "122"
+      ]
+    },
+    "code-wire-resync": {
+      "order": "ACBQ",
+      "scores": [
+        "222",
+        "122",
+        "212",
+        "222"
+      ]
+    },
+    "code-reversible-circuit": {
+      "order": "BQCA",
+      "scores": [
+        "222",
+        "222",
+        "222",
+        "212"
+      ]
+    }
+  }
+}

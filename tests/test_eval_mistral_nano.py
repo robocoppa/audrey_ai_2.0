@@ -3,6 +3,7 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -43,8 +44,8 @@ def suite(monkeypatch, tmp_path):
                     {"name": model, "digest": str(i) * 64} for i, model in enumerate(models)
                 ]})
             if request.url.path == "/api/ps":
-                assert models in (FLINT, NEMOTRON, QWEN_CODE) and ps is not None
-                return ps()
+                assert "--check" not in args
+                return ps() if ps else httpx.Response(503)
             body = json.loads(request.content)
             if request.url.path == "/api/show":
                 assert body["model"] in models and body["model"].endswith(":latest")
@@ -191,8 +192,12 @@ def test_tool_case_requires_exact_calls_receipts_and_final_answer(suite, outcome
             args = {"part_id": "other"}
         return _reply(calls=[{"function": {"name": name, "arguments": args}}])
 
-    assert collect("--models", MODELS[0], "--only", "tools", "--repeat", 1, chat=chat) == 0
+    loaded = [{"name": MODELS[0], "digest": "0" * 64, "size": 100, "size_vram": 100}]
+    snapshots = iter([[], loaded, loaded, []])
+    assert collect("--models", MODELS[0], "--only", "tools", "--repeat", 1, chat=chat,
+                   ps=lambda: httpx.Response(200, json={"models": next(snapshots)})) == 0
     assert len(turns) == {"invented": 1, "wrong_argument": 2}.get(outcome, 4)
+    assert all(turn.get("keep_alive") == (0 if i == 3 else None) for i, turn in enumerate(turns))
     assert "hidden scratch" not in capture.read_text()
     report, _, (record,) = score(0 if outcome == "complete" else 1)
     assert record["ok"] is (outcome == "complete")
@@ -501,6 +506,8 @@ def test_nemotron_mixed_comparison_and_residency(suite):
         return _reply("A brief answer.")
 
     def ps():
+        if not calls:
+            return httpx.Response(200, json={"models": []})
         tag = calls[-1]
         assert tag.endswith(":latest")
         if tag == NEMOTRON[1]:
@@ -521,8 +528,90 @@ def test_nemotron_mixed_comparison_and_residency(suite):
     assert "# Nemotron 3.5" in report and "Mistral" not in report
     assert "nemotron-3.5-super:cloud` | Cloud |" in report
     assert "nemotron-3.5-bolt:latest` | 24.00 | 22.00 | 8192 |" in report
+    assert "nemotron-3.5-bolt:latest was only partly GPU resident" in report
     assert "nemotron-3.5-super:latest" not in report
     assert "nemotron-3.5-lightning:latest` | — | — | — |" in report
     review = report.split("# Blind answer review")[1]
     assert review.count("### Response F") == 24 and all(model not in review for model in NEMOTRON)
     assert "Blind review answer key" in answers and "Blind review answer key" not in report
+
+
+def test_releases_only_new_benchmark_models_after_final_case_and_waits_for_removal(suite, capsys):
+    collect, score, capture = suite
+    models = (*NEMOTRON[:2], NEMOTRON[-1])
+    calls = []
+    other = {"name": "other-user", "digest": "e" * 64}
+    rows = [{"name": tag, "digest": f"sha256:{str(i)*64}", "size": 24 << 30, "size_vram": 19 << 30}
+            for i, tag in enumerate(models[:2])]
+    snapshots = iter([[], [rows[0]], [rows[0]], [rows[0]], [], [], [rows[1]], [rows[1]], []])
+
+    def ps():
+        resident = next(snapshots)
+        calls.append(("ps", bool(resident)))
+        return httpx.Response(200, json={"models": [other, *resident]})
+
+    def chat(body):
+        calls.append((body["model"], body.get("keep_alive")))
+        return _reply("COLD_START_MS: 2140")
+
+    assert collect("--only", "ground-fact-present", "--models", ",".join(models), "--repeat", "2",
+                   preset="nemotron35", chat=chat, ps=ps) == 0
+    assert calls == [
+        ("ps", False), (models[0], None), ("ps", True), (models[0], None), ("ps", True), (models[0], 0),
+        ("ps", True), ("ps", False),
+        ("ps", False), (models[1], None), ("ps", True), (models[1], None), ("ps", True), (models[1], 0),
+        ("ps", False), *[(models[2], None)] * 3,
+    ]
+    assert "other-user" not in capture.read_text()
+    assert "only partly GPU resident" in capsys.readouterr().err
+    report, _, records = score(0)
+    assert all(row["ok"] for row in records) and "CPU work can distort timing" in report
+
+
+@pytest.mark.parametrize("condition", ["already-loaded", "alias", "unknown", "invalid", "replaced", "shared"])
+def test_does_not_expire_preexisting_or_unconfirmed_models(suite, condition):
+    collect, _, _ = suite
+    tag = QWEN_CODE[0]
+    loaded = {"name": tag, "digest": "0" * 64, "size": 100}
+    alias = {**loaded, "name": "shared-local:latest"}
+    initial = {
+        "already-loaded": [loaded], "alias": [alias], "unknown": None,
+        "invalid": [{"name": tag}], "replaced": [], "shared": [],
+    }[condition]
+    final = [{**loaded, "digest": "a" * 64}] if condition == "replaced" else [loaded, alias]
+    snapshots = iter([initial, [loaded], final])
+
+    def ps():
+        snapshot = next(snapshots)
+        return httpx.Response(503) if snapshot is None else httpx.Response(200, json={"models": snapshot})
+
+    def chat(body):
+        assert "keep_alive" not in body
+        return _reply("ready")
+
+    assert collect("--only", "profile-merge", preset="qwen4-code", ps=ps, chat=chat) == 0
+
+
+def test_unconfirmed_release_warns_and_continues_without_extra_generation(suite, monkeypatch, capsys):
+    import eval_cloud_models as harness
+
+    collect, _, _ = suite
+    now = 0.0
+    calls = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def ps():
+        rows = [{"name": QWEN_CODE[0], "digest": "0" * 64, "size": 100}] if calls else []
+        return httpx.Response(200, json={"models": rows})
+
+    def chat(body):
+        calls.append(body.get("keep_alive"))
+        return _reply("ready")
+
+    monkeypatch.setattr(harness, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    assert collect("--only", "profile-merge", preset="qwen4-code", ps=ps, chat=chat) == 0
+    assert "could not confirm GPU release" in capsys.readouterr().err
+    assert calls == [None, 0] and now == pytest.approx(3.0)

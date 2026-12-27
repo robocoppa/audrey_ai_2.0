@@ -78,6 +78,29 @@ docker logs -f ollama
   below the configured model count. Tower has two 24 GiB RTX 3090 Ti cards.
   Audrey schedules one GPU generation at a time by default.
 
+## GPU memory in Audrey
+
+`gpu.residency` in `config.yaml` controls the idle time Audrey requests
+on each local generation. Qwen 4 and Qwen 3.5 4B get 15 minutes. Other
+local generators get one minute. Ollama can reclaim memory sooner.
+These [keep-alive settings](https://docs.ollama.com/faq#how-do-i-keep-a-model-loaded-in-memory-or-make-it-unload-immediately)
+leave the generation context, output allowance and CPU embedding timers alone.
+
+Audrey samples [Ollama's running models](https://docs.ollama.com/api/ps)
+before each preferred model call. If the model has some or all of its
+reported size outside VRAM, Audrey requests release at the end of that
+call. The next request can load it again. A per-model ten-minute cooldown
+prevents repeated immediate releases under sustained pressure. These are
+requests to Ollama. Other clients, active contexts and per-card capacity
+can still affect placement.
+
+`docker exec audrey /opt/venv/bin/python -m audrey.agent_performance`
+shows counts since startup. An absent model is normal on the first call.
+Repeated split placements or slow loads on consecutive calls warrant
+checking `docker exec ollama ollama ps` and GPU use while the work is running.
+The direct benchmark harness separately requests expiry on the last call
+for local weights it identified as newly loaded during that run.
+
 ## Optional CPU embeddings
 
 Tower has a 32-core Threadripper 7970X, one NUMA node, 62 GiB of visible
