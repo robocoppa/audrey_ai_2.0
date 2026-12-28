@@ -14,7 +14,6 @@ from typing import Literal
 
 from audrey.agent_code_repair import (
     release_line_request,
-    release_repair_context,
     release_repair_request,
     release_repair_targets,
     validated_line_edit,
@@ -82,22 +81,26 @@ class RepairPlan:
         return self.repeats > sum(1 for _ in release_repair_targets(self.snapshot, self.receipt, []))
 
     def decisions(self, *, after_investigation: bool, reads: list) -> Iterator[RepairDecision]:
-        if after_investigation:
-            if reads:
-                focus = release_repair_context(self.snapshot, self.receipt, reads, require_new_source=True)
-                if focus:
-                    yield RepairDecision("inspected", focus)
-        elif not self.repeats:
-            focus = release_repair_context(self.snapshot, self.receipt, [])
-            if focus:
-                yield RepairDecision("grouped", focus)
+        # Bind the proposed edit and the progress check to the same site.
+        # An improvement in an unrelated group cannot validate this repair.
+        if after_investigation and reads:
+            inspected = release_repair_targets(self.snapshot, self.receipt, reads, require_new_source=True)
+            if focus := next(inspected, None):
+                yield RepairDecision("inspected", focus)
+
+        targets = release_repair_targets(self.snapshot, self.receipt, reads)
+        first = next(targets, None)
+        if not first:
+            return
+        if not after_investigation and not self.repeats:
+            yield RepairDecision("grouped", first)
 
         # One difficult failure must not hide the next independent one. With
         # only one site let the model inspect dependencies before narrowing.
-        targets = list(release_repair_targets(self.snapshot, self.receipt, reads))
-        if not targets or (not after_investigation and len(targets) == 1):
+        ordered = [first, *targets]
+        if not after_investigation and len(ordered) == 1:
             return
         # When an edit left the same failures, start with a different cause.
-        offset = self.repeats % len(targets)
-        for focus in targets[offset:] + targets[:offset]:
+        offset = self.repeats % len(ordered)
+        for focus in ordered[offset:] + ordered[:offset]:
             yield RepairDecision("lines", focus)

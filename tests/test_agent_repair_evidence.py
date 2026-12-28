@@ -51,6 +51,28 @@ def test_volatile_messages_do_not_reset_a_rejected_decision():
     assert decision("elapsed 100 ms", "value = 1").key != original.key
 
 
+def test_each_proposal_only_targets_cases_at_one_site_including_after_investigation():
+    snapshot = {"revision": 8, "files": {
+        "api.py": "def read(): return None\n", "helper.py": "value = 0\n",
+        "storage.py": "def save(): raise ValueError\n",
+    }}
+    cases = ["test_read", "test_save", "test_flush"]
+    receipt = _failure(issues=[
+        {"path": file, "line": 1, "test_id": name}
+        for file, name in zip(("api.py", "storage.py", "storage.py"), cases, strict=True)
+    ])
+    plan = RepairPlan(snapshot, ReleaseRepair("repair", 8, receipt))
+    first, numbered, alternate = plan.decisions(after_investigation=False, reads=[])
+    page = {"revision": 8, "path": "helper.py", "text": "value = 0\n", "start": 0, "end": 10}
+    reads = [ToolResult("coding_workspace", None, json.dumps(page), 0, False)]
+    inspected = next(plan.decisions(after_investigation=True, reads=reads))
+    assert inspected.strategy == "inspected" and "helper.py" in inspected.focus["implementation"]
+    for proposal in (first, numbered, inspected):
+        assert len(proposal.focus["failures"]) == 1
+        assert proposal.target_ids(receipt) == ["test_flush", "test_save"]
+    assert alternate.target_ids(receipt) == ["test_read"]
+
+
 async def test_restarted_repair_follows_only_local_imports_and_anchors_on_calls():
     files = {
         "test_acceptance.py": (

@@ -77,7 +77,7 @@ content belongs; they do not authorize new writing or immediate file removal.
 | `lesson-06c-the-model-layer.md` | 8: Choosing a model; renamed from 06b (2026-10-30) to keep reading order |
 | `lesson-07-calling-models.md` | 9: Calling models, including a high-level Private explanation |
 | `lesson-08-classification-and-routing.md` | 7: Routing; move model-access detail to 6 |
-| `lesson-08b-fair-scheduling.md` | 10: Fair scheduling; refreshed and moved from 15 (2026-11-04) to keep reading order |
+| `lesson-08b-fair-scheduling.md` | 10: Fair scheduling; refreshed and moved from 15 (2026-11-04) to keep reading order; rewritten for GPU time sharing (2026-12-27) |
 | `lesson-09-deep-mode.md` | 11: Deep and research together |
 | `lesson-10-tool-use-and-react.md` | 12: Tools and the ReAct loop |
 | `lesson-11-how-function-calling-works.md` | 12: Protocol essentials; 25: Caller-executed tools; cut vendor tour; then retire source |

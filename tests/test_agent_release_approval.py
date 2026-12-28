@@ -240,7 +240,12 @@ async def test_redirect_replans_with_saved_answer_and_replaces_pending_approval(
             assert updated["release_approval"]["id"] != approval_id
             assert updated["release_approval"]["revision"] == 2
             assert updated["release_approval"]["sha256"] != pending["release_approval"]["sha256"]
-            assert [job["revision"] for job in jobs] == [1, 1, 2, 2]
+            # Change direction retires the original checks. The new Work
+            # pass starts with its own baseline before editing the README.
+            assert [job["revision"] for job in jobs] == [1, 1, 1, 1, 2, 2]
+            work = _task_context(_content_requests(s)[index + 1])
+            assert work["current_workspace"]["test_result"]["revision"] == 1
+            assert work["acceptance_run"]["current"] and work["acceptance_run"]["status"] == "passed"
             assert jobs[-1]["files"] == {**_SOURCE, "README.md": "Use count(items)."}
             context = _task_context(_content_requests(s)[index])
             assert instruction in json.dumps(context) and "Keep count." in json.dumps(context)

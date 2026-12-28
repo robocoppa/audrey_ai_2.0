@@ -412,7 +412,7 @@ async def test_restart_skips_rejected_strategies_and_repairs_other_failure_first
     edits = [_task_context(r) for r in _content_requests(s)
              if r.get("format", {}).get("title") in {"_ReleaseEdit", "_LineEdit"}]
     assert [(item["revision"], [group["example"]["path"] for group in item["failures"]]) for item in edits] == [
-        (1, ["counter.py", "formatter.py"]), (1, ["counter.py"]), (1, ["formatter.py"]), (2, ["counter.py"]),
+        (1, ["counter.py"]), (1, ["counter.py"]), (1, ["formatter.py"]), (2, ["counter.py"]),
     ]
     assert [j["revision"] for j in jobs] == [1, 2, 3, 3]
     assert jobs[1]["files"] == {**files, "formatter.py": "def label(n): return str(n)\n"}
@@ -637,7 +637,8 @@ async def test_resume_rebuilds_grouped_repair_from_the_current_revision(file_sta
     focused = [_task_context(call) for call in _content_requests(s)
                if call.get("format", {}).get("title") == "_ReleaseEdit"]
     assert [item["revision"] for item in focused] == [1, 1, 2]
-    assert [group["count"] for group in focused[1]["failures"]] == [2, 1]
+    assert [group["count"] for group in focused[1]["failures"]] == [2]
+    assert list(focused[1]["implementation"]) == ["counter.py"]
     assert focused[1]["failures"][0]["example"]["path"] == "counter.py"
     assert list(focused[2]["implementation"]) == ["formatter.py"]
     assert [j["revision"] for j in jobs] == [1, 2, 3, 3]

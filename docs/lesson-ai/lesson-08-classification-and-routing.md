@@ -113,6 +113,8 @@ async def node_classify(state: PipelineState) -> dict[str, Any]:
         router_cfg=router_cfg,
         cfg=cfg,
         registry=_model_tools(state),
+        gate=gate,
+        user_id=state.get("user_id") or None,
     )
     log.info("classify: %s (%s, conf=%.2f)", task, reason, conf)
     return {"task_type": task, "classify_reason": reason, "classify_confidence": conf}
@@ -121,15 +123,15 @@ async def node_classify(state: PipelineState) -> dict[str, Any]:
 The three keys matter later. `task_type` goes to the model layer.
 `classify_reason` is a breadcrumb for the logs (`keyword:code_strong`,
 `router:general`, `fallback:general`). `classify_confidence` feeds the
-escalation rule in §2.7.
+escalation rule in §2.8.
 
 The work happens in
-[`classify_with_registry`](../../src/audrey/pipeline/classify.py#L335), which
+[`classify_with_registry`](../../src/audrey/pipeline/classify.py#L352), which
 both drivers call, so the graph and the streaming driver classify the same
 way. It reads the `router` settings, passes along the names of the tools this
-turn may use (§2.3 shows why), and calls `classify`. Then it applies one last
-rule, at
-[`classify.py:397`](../../src/audrey/pipeline/classify.py#L397):
+turn may use (§2.3 shows why) and the GPU gate (§2.5), and calls `classify`.
+Then it applies one last rule, at
+[`classify.py:418`](../../src/audrey/pipeline/classify.py#L418):
 
 ```python
 if task == "vl" and not conversation_has_image(messages):
@@ -145,7 +147,7 @@ follow-up about an image attached earlier stays `vl`.
 ### 2.3 The cheap first pass: keyword signals
 
 Asking a model costs time, and many prompts announce their kind plainly. So
-[`keyword_classify`](../../src/audrey/pipeline/classify.py#L109) checks a few
+[`keyword_classify`](../../src/audrey/pipeline/classify.py#L113) checks a few
 regular expressions first, in a deliberate order:
 
 ```python
@@ -176,21 +178,21 @@ slowing down for.
 the word "photo", which would otherwise look like vision work. But the person
 asked for a tool, the general path always has a model that can call one, and
 the vision models can't call tools at all. So
-[`_tool_mention_signal`](../../src/audrey/pipeline/classify.py#L91) returns
+[`_tool_mention_signal`](../../src/audrey/pipeline/classify.py#L95) returns
 `general` when the prompt names a tool this turn may use. That's why the
 helper passes the tool names in.
 
 **Reviewing code is reasoning.** "Review this code for bugs" contains code,
 but the job is analysis and judgment, not writing code, so
-[`_REVIEW_OVERRIDE`](../../src/audrey/pipeline/classify.py#L77) sends it to
+[`_REVIEW_OVERRIDE`](../../src/audrey/pipeline/classify.py#L81) sends it to
 `reasoning` before the code checks can claim it.
 
 ### 2.4 Short prompts skip the router
 
 Before asking the router model,
-[`classify`](../../src/audrey/pipeline/classify.py#L265) takes one more
+[`classify`](../../src/audrey/pipeline/classify.py#L269) takes one more
 shortcut, at
-[`classify.py:302`](../../src/audrey/pipeline/classify.py#L302):
+[`classify.py:309`](../../src/audrey/pipeline/classify.py#L309):
 
 ```python
 signal = keyword_classify(user_text, tool_names=tool_names)
@@ -204,7 +206,7 @@ if skip_llm_under_tokens > 0 and _short_prompt_tokens(user_text) <= skip_llm_und
 ```
 
 A prompt of only a few tokens with no strong keyword
-([`skip_llm_under_tokens`](../../config.yaml#L69) sets "a few") goes straight
+([`skip_llm_under_tokens`](../../config.yaml#L75) sets "a few") goes straight
 to `general`, or to its weak keyword's task. Short plain prompts are almost
 always general questions, and on a busy machine the router call would be most
 of the wait before the answer starts.
@@ -213,9 +215,9 @@ of the wait before the answer starts.
 
 Plain prose like *"Could you help me think through whether this backup plan
 is sensible?"* matches no keyword, so
-[`router_classify`](../../src/audrey/pipeline/classify.py#L159) asks a small
+[`router_classify`](../../src/audrey/pipeline/classify.py#L163) asks a small
 model. Its instructions,
-[`CLASSIFIER_SYSTEM`](../../src/audrey/pipeline/prompts.py#L50), ask for one
+[`CLASSIFIER_SYSTEM`](../../src/audrey/pipeline/prompts.py#L263), ask for one
 JSON object:
 
 ```text
@@ -225,34 +227,38 @@ JSON object:
 The call is built to be cheap and predictable:
 
 - **Only the start of the prompt.** The router sees at most the first 2,000
-  characters ([`classify.py:204`](../../src/audrey/pipeline/classify.py#L204 '{"role": "user", "content": user_text[:2000]}')).
+  characters ([`classify.py:208`](../../src/audrey/pipeline/classify.py#L208 '{"role": "user", "content": user_text[:2000]}')).
   Deciding "this is code" doesn't need the whole pasted file.
 - **Temperature 0, the answer pinned to a schema, thinking off.** The label is
   the whole product, so the output is constrained to the JSON shape above,
   and a model that would reason first is told not to, because reasoning was
   measured to cost seconds per turn for a four-way choice.
 - **A forgiving parser.**
-  [`_parse_router_output`](../../src/audrey/pipeline/classify.py#L226) takes
+  [`_parse_router_output`](../../src/audrey/pipeline/classify.py#L230) takes
   the first `{...}` it finds and clamps the confidence between 0 and 1.
 
-The [`router`](../../config.yaml#L12) settings name the model, its timeout and
+The [`router`](../../config.yaml#L22) settings name the model, its timeout and
 how many failed attempts to allow. The model is kept deliberately small. The
-router runs on nearly every request and doesn't wait for the GPU gate, so a
-large router model wouldn't queue behind a deep worker on the GPU: It would
-push that worker's model out of memory.
+router runs on nearly every request, so Audrey keeps its model loaded beside the
+main writer between turns, and both have to fit in GPU memory together. The
+router also never waits its turn for the GPU: If no slot is free at that moment,
+`classify` skips it and routes by keywords.
 
-When the router fails (a timeout, unparseable output, an unknown label), the
-attempt counts as a strike, and `classify` tries again up to the configured
-limit. The whole decision order:
+When the router's reply can't be used (unparseable output, an unknown label),
+the attempt counts as a strike, and `classify` tries again up to the
+configured limit. All the attempts share one timeout, though: When it runs
+out, `classify` stops asking, so a slow router delays the answer once, not
+once per attempt. The whole decision order:
 
 ```text
 strong keyword              -> that task                          (confidence 0.95)
 short prompt, no strong one -> weak keyword's task, or general    (0.6 or 0.5)
 router answers              -> its task                           (its confidence)
-router keeps failing        -> weak keyword's task, or general    (0.6 or 0.25)
+GPU busy, or router fails   -> weak keyword's task, or general    (0.6 or 0.25)
 ```
 
-Routing gets less clever when the router is down, but the request goes on.
+Routing gets less clever when the GPU is busy or the router is down, but the
+request goes on.
 
 ### 2.6 Complexity: a separate gate
 
@@ -262,7 +268,7 @@ tokens in the conversation, using
 [`_iter_text_parts`](../../src/audrey/pipeline/complexity.py#L43) so an
 attached image counts as nothing rather than as megabytes of data, and
 [`is_complex`](../../src/audrey/pipeline/complexity.py#L99) compares the count
-with a threshold from [`complexity`](../../config.yaml#L1330) in config.
+with a threshold from [`complexity`](../../config.yaml#L1250) in config.
 A long paste is the clearest sign that one quick answer is the wrong shape.
 
 Length misses one case: a short prompt that asks for a lot ("compare the top
@@ -274,9 +280,9 @@ make every later follow-up deep.
 
 ### 2.7 The mode decision
 
-[`node_complexity`](../../src/audrey/pipeline/graph.py#L330) gathers its
+[`node_complexity`](../../src/audrey/pipeline/graph.py#L336) gathers its
 inputs first, at
-[`graph.py:337`](../../src/audrey/pipeline/graph.py#L337):
+[`graph.py:343`](../../src/audrey/pipeline/graph.py#L343):
 
 ```python
 gate_messages = without_skill_instruction(
@@ -292,7 +298,7 @@ image_turn = has_image_part(routing_messages)
 `without_skill_instruction` is the principle from §1.2 in code: The length
 gate measures the person's words with the skill's instructions taken out.
 Then the decision, at
-[`graph.py:347-373`](../../src/audrey/pipeline/graph.py#L347-L373):
+[`graph.py:353-379`](../../src/audrey/pipeline/graph.py#L353-L379):
 
 ```python
 if image_turn and not describe_first:
@@ -329,7 +335,7 @@ Read it top to bottom; the first rule that applies wins.
 
 The `reason` lands in the log line, so `complexity: 640 tokens -> deep
 (tokens>=500)` tells you exactly which rule fired. LangGraph then follows the
-mode: [`route_after_complexity`](../../src/audrey/pipeline/graph.py#L584)
+mode: [`route_after_complexity`](../../src/audrey/pipeline/graph.py#L590)
 returns `"fast"` or `"deep"`, and the graph's wiring maps those to the fast
 path or the planner.
 
@@ -362,7 +368,7 @@ it out ("You're running a Threadripper" turning into "I can't see your
 computer").
 
 Only then come the two triggers: an answer shorter than
-[`min_chars`](../../config.yaml#L871), or a classification confidence under
+[`min_chars`](../../config.yaml#L790), or a classification confidence under
 the ceiling. Two kinds of confidence don't count, because they're
 placeholders rather than measurements: the one `general` gets when the router
 never answered and no keyword matched, and the ones a prompt gets when it was
@@ -384,7 +390,7 @@ can.
 
 ### 2.9 The streaming driver makes the same decisions
 
-[`_stream_via_pipeline`](../../src/audrey/routes/openai/pipeline.py#L276)
+[`_stream_via_pipeline`](../../src/audrey/routes/openai/pipeline.py#L277)
 can't run `node_complexity`, because it wants a banner on screen before
 classification finishes. So it makes the mode decision itself, from the
 choice, an attached image, the prompt's length and depth cues, in the same
@@ -452,11 +458,11 @@ image anywhere in the conversation. A vision model given that question would
 have nothing to look at and no tools to fetch the transcript; as `general`,
 the fast path can call a tool to read the file's text and answer from it.
 
-**4. The router model times out on every attempt. What task does the request
-get, and can that make a fast answer escalate?**
+**4. The router model times out. What task does the request get, and can that
+make a fast answer escalate?**
 
-`classify` counts each timeout as a strike and tries again up to the
-configured limit, then falls back, and the request goes on. If a weak keyword
+The attempts share one timeout, so `classify` stops asking and falls back, and
+the request goes on. If a weak keyword
 matched, the request gets that keyword's task and confidence, which sits under
 the escalation ceiling, so a fast answer escalates unless a guard stops it
 first: The keyword is a real signal, if a weak one. If nothing matched, it
@@ -477,5 +483,5 @@ replace the specific, correct fact with a generic answer.
 
 [Lesson 8b — Fair scheduling: how Audrey shares one GPU](lesson-08b-fair-scheduling.md)
 covers what happens once a routed request starts calling local models: who gets
-the GPU next when several requests want it, and how chat stays ahead of agents
-and watches working in the background.
+the GPU next when several requests want it, and how chat and background work,
+such as agents and watches, share its time.

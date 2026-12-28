@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 27, 2026 · Steps 1–3 complete · Steps 4–6 passed their main Tower checks · Steps 7–9 awaiting Tower verification**
+**December 27, 2026 · Steps 1–3 and 8 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 10 ready for Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -434,9 +434,11 @@ Each milestone ends with an observable result.
     runs on the published revision, including before owner approval.
   - [x] Exercise automatic repair, repeated verification, interruption,
     stale results and approval with scripted replies and an isolated store.
+  - [x] Confirm independent checks on Tower. The Counter reviewer exercised
+    an empty list, a generator, a singleton and a three-item list at revision 2.
   - [ ] Verify the documented terminal launch and locked-door gameplay
     from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
-- [ ] **8. Test focused repairs before saving.** Protect the Project while
+- [x] **8. Test focused repairs before saving.** Protect the Project while
   Audrey tries a fix for a failed Python ZIP check.
   - [x] Save the proposed replacement and its target tests as one pending
     action. Test a disposable copy. Rerun acceptance and any saved independent
@@ -446,9 +448,11 @@ Each milestone ends with an observable result.
     tested group. Save the exact tested files and their results together.
   - [x] Exercise rejection, an alternate fix, competing edits, cancellation,
     worker unavailability and restarts on either side of the commit.
-  - [ ] Confirm a fresh verified ZIP on Tower after an initial failed test.
-    Check that all three passing results match the published revision.
-
+  - [x] Confirm a fresh verified ZIP on Tower after an initial failure.
+    Counter had two failing tests at revision 1. Revision 2 passed all three
+    suite tests, the same three in a separate replay and four independent
+    checks with no skips. Audrey published `counter.zip` at revision 2.
+    The result alone does not identify which edit path produced the fix.
 - [ ] **9. Share repair work and show outcomes.**
   - [x] Checkpoint between coding Review passes and after rejecting a focused
     fix. Give a waiting agent or a ready Watch on the same account a turn.
@@ -459,9 +463,22 @@ Each milestone ends with an observable result.
   - [x] Show revision, test counts and saved or discarded repairs in Recent
     activity. Show the first current failing test from the task details.
     Schema 56 keeps test names, source and console output out of event history.
-  - [ ] Check the failed revision, subsequent fix and final ZIP on Tower.
-    During overlapping work, check that a waiting job can take a turn and
-    Review resumes without repeating a saved edit.
+  - [x] Confirm the failed revision, subsequent fix and final ZIP in the
+    Counter result on Tower.
+  - [ ] Check the earlier failure and save entries in Recent activity.
+  - [ ] During overlapping work, check that a waiting job can take a turn
+    and Review resumes without repeating a saved edit.
+- [ ] **10. Start from the existing Project's tests.**
+  - [x] For a verified Python ZIP, test a nonempty workspace before the first
+    Work decision. Recover pending actions first. Reuse the saved result
+    across restarts and stop if the Project changes during the check.
+  - [x] Give each focused repair one failure location, the affected test
+    context and the matching setup code. Start with the most frequent
+    location. A partial fix must resolve a test at the selected location.
+  - [x] Check recovery with missing tests, an unavailable worker, an
+    interrupted acknowledgement and a competing edit in isolated tests.
+  - [ ] Confirm on Tower that a new Agent tests the existing revision before
+    editing and publishes the updated ZIP after all three checks pass.
 
 ## First implementation and framework decision
 
