@@ -190,6 +190,7 @@ class FixtureTrial:
     original: str
     candidate: str
     receipt: dict
+    argument: dict | None
 
     def rejection(self, suite: dict, acceptance: dict | None) -> str | None:
         # Unlike a product edit, an input fix must clear the entire affected
@@ -221,6 +222,13 @@ def validate_trial(snapshot: dict, state: ReleaseRepair, command: dict, updated:
             if _replacement_ok(item, new["value"]):
                 expected = source[:item["start"]] + _literal(new["value"]) + source[item["end"]:]
                 if updated == expected:
-                    return FixtureTrial(option.key, option.cases, option.path, source, updated, state.receipt)
+                    # Retain the shape of a working public argument, never its
+                    # value, the test source, expected result or failure text.
+                    argument = new["argument"]
+                    if argument:
+                        argument = {**argument, "type": type(new["value"]).__name__}
+                        if isinstance(new["value"], str):
+                            argument["length"] = len(new["value"])
+                    return FixtureTrial(option.key, option.cases, option.path, source, updated, state.receipt, argument)
                 return None
     return None

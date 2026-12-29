@@ -37,6 +37,8 @@ def test_unicode_offsets_and_original_line_breaks():
     ]
     assert candidates[1]["start"] == source.index("123")
     assert candidates[-1]["end"] < source.index("def test_output")
+    assert candidates[0]["argument"] is None
+    assert candidates[-1]["argument"] == {"module": "product", "name": "build", "position": 3}
 
 
 def test_aliased_imports_and_class_selection(tmp_path):
@@ -125,7 +127,8 @@ def test_rebound_setup_and_imported_module_attribute():
 
 @pytest.mark.parametrize("payload", [
     b"not JSON", b"null", b"[{}]", b'[{"start":1,"end":2,"line":1,"value":true}]',
-    b'[{"start":2,"end":1,"line":1,"value":3}]',
+    b'[{"start":2,"end":1,"line":1,"value":3,"argument":null}]',
+    b'[{"start":1,"end":2,"line":1,"value":3,"argument":{"module":"product","name":"build","position":true}}]',
 ])
 def test_unexpected_parser_result_fails_closed(payload, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, payload))

@@ -49,10 +49,19 @@ def setup_inputs(
             return []
         previous = 0
         for item in inputs:
-            if (not isinstance(item, dict) or item.keys() != {"start", "end", "line", "value"}
+            if (not isinstance(item, dict) or item.keys() != {"start", "end", "line", "value", "argument"}
                     or any(type(item[key]) is not int for key in ("start", "end", "line"))
                     or not previous <= item["start"] < item["end"] <= len(source)
                     or not 1 <= item["line"] <= len(source) or not literal_allowed(item["value"])):
+                return []
+            arg = item["argument"]
+            if arg is not None and (
+                not isinstance(arg, dict) or arg.keys() != {"module", "name", "position"}
+                or not isinstance(arg["module"], str) or len(arg["module"]) > 512
+                or (modules is not None and arg["module"] not in modules)
+                or not isinstance(arg["name"], str) or not arg["name"].isidentifier() or len(arg["name"]) > 128
+                or type(arg["position"]) is not int or not 1 <= arg["position"] <= _MAX_INPUTS
+            ):
                 return []
             previous = item["end"]
         return inputs
@@ -109,7 +118,7 @@ def _resolve(expr: ast.expr, imports: dict[str, tuple[str, str]]) -> tuple[str, 
     raise ValueError
 
 
-def _fixture(tree: ast.Module, name: str, modules: list[str] | None) -> list[ast.expr]:
+def _fixture(tree: ast.Module, name: str, modules: list[str] | None) -> list[tuple[str, str, ast.expr]]:
     imports = _imports(tree, name)
     cls, = (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == name)
     if (cls not in tree.body or cls.decorator_list or cls.keywords or cls.type_params
@@ -148,7 +157,7 @@ def _fixture(tree: ast.Module, name: str, modules: list[str] | None) -> list[ast
             or any(_PROTECTED.search(part) for part in [*module.split("."), symbol])):
         return []
     values = [data.pop(arg.id) if isinstance(arg, ast.Name) else arg for arg in call.args]
-    return [] if data else values
+    return [] if data else [(module, symbol, value) for value in values]
 
 
 def _literals(expr: ast.expr, depth: int = 0):
@@ -165,7 +174,7 @@ def _inspect(source: str, name: str, modules: list[str] | None) -> list[dict]:
     # AST columns count UTF-8 bytes. Keep original line terminators in offsets.
     starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", source))]
     inputs = []
-    for value in _fixture(ast.parse(source), name, modules):
+    for position, (module, symbol, value) in enumerate(_fixture(ast.parse(source), name, modules), 1):
         for node in _literals(value):
             if len(inputs) >= _MAX_INPUTS or node.end_lineno != node.lineno:
                 return []
@@ -180,7 +189,12 @@ def _inspect(source: str, name: str, modules: list[str] | None) -> list[dict]:
                     return []
             elif raw != str(node.value):
                 return []
-            inputs.append({"start": start, "end": end, "line": node.lineno, "value": node.value})
+            # Only direct arguments tell us the public input type. A string
+            # inside a list, for example, says nothing about scalar calls.
+            argument = ({"module": module, "name": symbol, "position": position}
+                        if node is value and len(symbol) <= 128 and position <= _MAX_INPUTS else None)
+            inputs.append({"start": start, "end": end, "line": node.lineno, "value": node.value,
+                           "argument": argument})
     return sorted(inputs, key=lambda item: item["start"])
 
 

@@ -1150,6 +1150,8 @@ class AgentsRepository:
         work = live["steps"][1]
         if fixture is not None:
             work["release_check"]["last_setup_repair"] = revision
+            if fixture.argument:
+                work["release_check"]["setup_argument"] = fixture.argument
         pinned = work.get("independent_check", {}).get("source")
         if (bool(pinned) and passed(work["release_check"]["acceptance"])) != (independent is not None):
             raise AgentTaskConflictError("The independent checks changed during the repair.")

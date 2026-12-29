@@ -26,6 +26,7 @@ from audrey.agent_independent_author import (
 from audrey.agent_python_release import (
     archive_snapshot,
     release_repair,
+    setup_review_conflict,
     suite_digest,
     verified_digest,
 )
@@ -83,6 +84,7 @@ async def _author(
             messages = await asyncio.to_thread(
                 author_messages, record["objective"], files, directions=record.get("directions", []),
                 clarifications=clarifications, instructions=instructions,
+                setup_argument=record["steps"][1]["release_check"].get("setup_argument"),
                 correction=rejection.reason if rejection else "", cases=cases,
             )
         except ChallengeRejectedError as error:
@@ -132,6 +134,8 @@ async def ensure_independent_checks(
 
     with store._lock:
         live = current()
+        if conflict := setup_review_conflict(live, revision):
+            raise AgentStalledError(conflict)
         if verified_digest(live, revision) or release_repair(live, revision, "review"):
             return live
         pin = live["steps"][1]["independent_check"]
@@ -165,6 +169,8 @@ async def ensure_independent_checks(
                 record, action="test", revision=revision, outcome="passed", independent=receipt, event_seq=event.seq,
             )
             live = current()
+        if conflict := setup_review_conflict(live, revision):
+            raise AgentStalledError(conflict)
         if not verified_digest(live, revision) and not release_repair(live, revision, "review"):
             raise AgentStalledError(
                 f"Independent checks could not verify revision {revision} ({receipt['status']}, "

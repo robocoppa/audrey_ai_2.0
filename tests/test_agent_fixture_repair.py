@@ -12,13 +12,17 @@ from test_agent_executor import file_state as file_state
 from test_agent_executor import state as state
 from test_agent_existing_release import _finish
 from test_agent_independent_acceptance import _REVIEWER, _independent
+from test_agent_independent_store import _PASS, _save
 from test_agent_python_release import _output, _result
 from test_agent_release_approval import _restart
 from test_agent_repair_commit import _commit
+from test_agent_repair_history import _tested
 from test_agent_store import _lease, _step
+from test_agent_test_receipts import _failed
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
+from audrey.agent_dispatch import AgentStalledError
 from audrey.agent_fixture_repair import fixture_decisions, protected_tests, validate_trial
 from audrey.agent_python_release import ReleaseRepair, archive_snapshot, release_repair
 from audrey.agent_runtime import AgentRuntime
@@ -262,6 +266,39 @@ async def test_workspace_cannot_overwrite_append_or_delete_a_protected_module_ev
             {"path": "test_extra.py", "content": "import unittest\n"},
         ]})
         assert result["revision"] == 2
+
+
+async def test_legacy_review_edit_cannot_trigger_more_repairs_or_direct_writes(file_state):
+    s = file_state
+    workspace, _ = await _project(s)
+    repo = s.store.agents
+    task = await _step(s, await _step(s, await repo.claim(), "plan"), "research")
+    lease = _lease(task)
+    await repo.reserve_operation(**lease, step_id="review")
+    _edit(s.store, **workspace, expected_revision=1, changes={_TEST: _FIX})
+    _edit(s.store, **workspace, expected_revision=2, changes={"counter.py": _FILES["counter.py"] + "# changed\n"})
+    _tested(s.store, lease, revision=3, acceptance=True, failure=False)
+    _save(s.store, lease, revision=3)
+    _save(s.store, lease, {**_PASS, **_failed(), "revision": 3}, revision=3)
+    with s.store._lock, write_transaction(s.store._conn):
+        live = repo._lease(**lease)
+        work, review = live["steps"][1:]
+        work["release_check"]["last_setup_repair"] = work["coding_edit_revision"] = 2
+        review["coding_edit_revision"] = 3
+        repo._save(live)
+    assert not release_repair(live, 3, "review")
+    with coding_workspace_scope(app=s.app, principal=s.owner, task=task):
+        tool = coding_workspace_handler(user_id=s.owner.storage_namespace)
+        with pytest.raises(AgentStalledError, match="Change direction"):
+            await tool({"action": "append", "expected_revision": 3, "path": "counter.py", "new_text": "# ignored"})
+        historical = await tool({"action": "read", "path": "counter.py", "revision": 2})
+        assert historical["text"] == _FILES["counter.py"]
+    assert _snapshot(s.store, **workspace)["revision"] == 3
+
+    # If Work continued a broader assignment after fixing setup, the
+    # coordinator can still fix the new product work during independent review.
+    work["coding_edit_revision"] = 3
+    assert release_repair(live, 3, "review").independent
 
 
 async def test_acceptance_only_repair_needs_the_exact_checked_input_at_commit(file_state):

@@ -68,6 +68,8 @@ def record_release_failure(work: dict, check: dict, suite: dict) -> None:
     prior = work.get("release_check", {})
     if prior.get("last_setup_repair"):
         check["last_setup_repair"] = prior["last_setup_repair"]
+        if prior["last_setup_repair"] == suite["revision"] and prior.get("setup_argument"):
+            check["setup_argument"] = prior["setup_argument"]
     result = _failure(suite, check["acceptance"])
     if not result:
         previous = prior.get("failure")
@@ -108,6 +110,31 @@ class ReleaseRepair:
     allow_fixture_repairs: bool = False
 
 
+def setup_review_conflict(record: dict, revision: int) -> str | None:
+    """A new reviewer assumption alone cannot authorize expanding a successful setup fix."""
+    if not record.get("allow_fixture_repairs") or not suite_digest(record, revision):
+        return None
+    work, review = record["steps"][1:]
+    setup = work["release_check"].get("last_setup_repair")
+    result = record.get("independent_result")
+    if (not setup or not result or not result.get("current") or result["revision"] != revision
+            or not _failure(record["test_result"], result)):
+        return None
+    # Older workers could already have committed a partial repair in Review.
+    # Keep that history, but don't treat Resume as permission to keep editing.
+    # If Work itself went on to make more changes, normal product repair applies.
+    if work.get("coding_edit_revision", setup) != setup:
+        return None
+    if setup != revision and review.get("coding_edit_revision") != revision:
+        return None
+    return (
+        f"The saved tests and acceptance replay passed at revision {revision}, but independent checks failed. "
+        f"The test setup was corrected at revision {setup}. Further edits are on hold. "
+        "See Independent checks, then use Change direction to clarify the expected behavior "
+        "and which files may change. No verified ZIP was published."
+    )
+
+
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
     if not record.get("python_release"):
         return None
@@ -118,6 +145,8 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
         receipt = _failure(record.get("test_result"), record.get("independent_result"))
         if check and receipt:
             if not receipt.get("current") or receipt["revision"] != revision or not suite_digest(record, revision):
+                return None
+            if setup_review_conflict(record, revision):
                 return None
             check = record["steps"][1]["independent_check"]
             independent = True

@@ -511,8 +511,17 @@ Each milestone ends with an observable result.
     If both module drafts fail validation, assemble two reviewer-written
     method bodies into a test class. Offline checks covered recovery from
     this pause and an interruption after the checks were saved.
-  - [ ] Resume the existing Fixture Test agent on Tower. Verify independent
-    checks and `limits.zip` at revision 2. Inspect the downloaded source.
+  - [x] On Tower, Resume reached independent execution. Two errors became
+    one after Review changed the implementation at revision 3. The remaining
+    reviewer scenario treated `parse_limit('5')` as a valid call despite
+    the three-digit requirement. The function correctly raised `ValueError`.
+  - [x] Include bounded public documentation and the type and string length
+    of a directly corrected argument in the review context. Offline checks
+    confirmed that conflicting checks after a setup fix preserve the source
+    across restart and Resume. Regular product repairs remain available.
+  - [ ] Clarify the contract with Change direction on Fixture Test. Compare
+    the implementation to revision 2, restore it and verify the downloaded
+    `limits.zip` against the resulting revision.
 
 ## First implementation and framework decision
 
@@ -554,7 +563,11 @@ New **Verify Python ZIP** assignments add **Independent checks** in Review
 after the packaged suite and the root acceptance replay pass. Older
 assignments keep their original checks. A separate call to the configured
 local model writes at least two scenarios. The reviewer has no tool access.
-Audrey validates each draft before saving it. If the reviewer cannot produce
+Public signatures take priority over short docstring excerpts. For a direct
+setup argument corrected on this revision, the reviewer can see the public
+callable, argument position, type and string length. The value and test
+assertions stay private. Audrey validates each draft before saving it.
+If the reviewer cannot produce
 a usable module after feedback, Audrey provides the class and method
 definitions. The reviewer still supplies the inputs, calls and assertions.
 Only a fixed rejection category goes into logs alongside the task ID and
@@ -566,7 +579,10 @@ the builder's original file. Audrey records the revision, archive digest,
 reviewer source digest and outcome. Failures go through the implementation
 repair process with excerpts from the exact failing copy. The checks stay
 fixed until a change of direction or a new run of a completed task.
-An unsupported assumption in a check can still need owner clarification.
+If Work finished with a successful setup correction and an independent
+check fails, Audrey holds further edits until the owner clarifies the
+requirements with **Change direction**. Resume keeps the same evidence.
+Change direction starts new checks and retains all committed edits.
 Passing these scenarios gives evidence for the cases exercised.
 
 After a pause or worker restart, Audrey finishes pending actions before

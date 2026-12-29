@@ -26,6 +26,7 @@ from audrey.agent_python_release import (
     passed,
     release_repair,
     repair_advice,
+    setup_review_conflict,
     verified_digest,
 )
 from audrey.agent_repair_quality import repair_rejection
@@ -233,6 +234,8 @@ async def _test_revision(
         if head["revision"] != revision or not actions.matches_base_locked(revision):
             raise CodingWorkspaceConflictError(head["revision"])
         if trial is not None:
+            if conflict := setup_review_conflict(record, revision):
+                raise AgentStalledError(conflict)
             state = release_repair(record, revision, binding.task["current_step"])
             if ("edit" not in permissions or not state or not state.receipt
                     or trial["key"] in state.tried_repairs):
@@ -365,6 +368,8 @@ def coding_workspace_handler(*, user_id: str | None):
                             head = store.coding_workspaces.snapshot_locked(**owner)
                             changes = {request.path: _edit_text(head, request)}
                         if live.get("python_release"):
+                            if conflict := setup_review_conflict(live, head["revision"]):
+                                raise AgentStalledError(conflict)
                             protected = protected_tests(live, head["files"])
                             if any(head["files"].get(path) != changes[path] for path in protected.intersection(changes)):
                                 return {"error": "test_protected", "detail": (
