@@ -73,6 +73,66 @@ def test_each_proposal_only_targets_cases_at_one_site_including_after_investigat
     assert alternate.target_ids(receipt) == ["test_read"]
 
 
+def _regression_plan(*, historical=True, independent=False, other_caller_changed=False):
+    files = {
+        "library.py": "class Inventory:\r\n    def __init__(self):\r\n        self.stock = set()\r\n"
+                      "        self.enabled = True\r\n        self.count = 0",
+        "tests/test_list.py": "from library import Inventory\nitems = Inventory().stock\nitems.append(1)\n",
+        "test_total.py": "from library import Inventory\nassert Inventory().total == 0\n",
+        "other.py": "def read(): return 0",
+        "test_read.py": "from other import read\nassert read() == 1\n",
+    }
+    old = {**files, "other.py": "# unrelated old text",
+           "library.py": "class Inventory:\n    def __init__(self):\n        self.stock = []\n        self.total = 0"}
+    if other_caller_changed:
+        old["test_total.py"] = "# superseded test"
+    receipt = _failure(tests_run=3, issues=[
+        {"test_id": f"{path}::Suite.test_case", "path": path, "line": line}
+        for path, line in (("tests/test_list.py", 3), ("test_total.py", 2), ("test_read.py", 2))
+    ])
+    state = ReleaseRepair("repair", 8, receipt, independent=independent)
+    return RepairPlan({"revision": 8, "files": files}, state,
+                      pre_edit={"revision": 4, "files": old} if historical else None)
+
+
+@pytest.mark.parametrize("options", [{"historical": False}, {"independent": True}, {"other_caller_changed": True}])
+def test_no_regression_group_without_shared_unchanged_callers(options):
+    plan = _regression_plan(**options)
+    decisions = list(plan.decisions(after_investigation=False, reads=[]))
+    assert [d.strategy for d in decisions] == ["grouped", "lines", "lines", "lines"]
+    assert all("pre_edit" not in d.focus for d in decisions)
+
+
+async def test_regression_edits_share_current_coordinates_and_one_changed_dependency():
+    plan = _regression_plan()
+    decision, *others = plan.decisions(after_investigation=False, reads=[])
+    assert decision.strategy == "regression" and others[0].strategy == "grouped"
+    assert decision.target_ids(plan.receipt) == [
+        "test_total.py::Suite.test_case", "tests/test_list.py::Suite.test_case",
+    ]
+    request = decision.request({"objective": "Repair."}, [], plan.snapshot)
+    assert "unrelated old text" not in str(request) and "test_read.py" not in str(request)
+    assert not decision.request({"objective": "keep all constraints " * 20_000}, [], plan.snapshot)
+    changes = [
+        {"start_line": 5, "end_line": 5, "new_text": "        self.total = 0"},
+        {"start_line": 3, "end_line": 3, "new_text": "        # initial\n        self.stock = []\n"},
+    ]
+    response = {"done": True, "done_reason": "stop", "message": {"content": json.dumps({"edits": changes})}}
+    edit = await decision.validate(response, plan.snapshot)
+    assert edit["path"] == "library.py" and edit["expected_revision"] == 8
+    assert edit["new_text"] == (
+        "        # initial\r\n        self.stock = []\r\n        self.enabled = True\r\n        self.total = 0"
+    )
+    assert not await decision.validate(response, {**plan.snapshot, "revision": 9})
+    assert not await decision.validate({**response, "done_reason": "length"}, plan.snapshot)
+    for values in ([], changes * 2, [changes[0], {**changes[1], "end_line": 5}],
+                   [changes[0], {**changes[1], "new_text": "    def broken("}],
+                   [changes[0], {**changes[1], "path": "test_total.py"}],
+                   [changes[0], {**changes[1], "end_line": 99}]):
+        response["message"]["content"] = json.dumps({"edits": values})
+        assert not await decision.validate(response, plan.snapshot)
+
+
 async def test_restarted_repair_follows_only_local_imports_and_anchors_on_calls():
     files = {
         "test_acceptance.py": (

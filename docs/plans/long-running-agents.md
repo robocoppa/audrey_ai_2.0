@@ -440,6 +440,11 @@ Each milestone ends with an observable result.
     checks. Offline fixtures caught a missing entry point, failed startup,
     ignored input and a preview that changed state. Repairs and restarts
     reused the same checks.
+  - [x] Compare related failures with the implementation from before the
+    assignment's edits. The December 29 Dungeon run paused at revision 20
+    with three errors in the original 22 tests. All three pointed to the
+    rewritten game interface. Offline checks covered a paused Review and
+    a combined repair on Resume. The live repair is still pending.
   - [ ] Verify the documented terminal launch and locked-door gameplay
     from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 - [x] **8. Test focused repairs before saving.** Protect the Project while
@@ -485,9 +490,12 @@ Each milestone ends with an observable result.
   - [x] For a verified Python ZIP, test a nonempty workspace before the first
     Work decision. Recover pending actions first. Reuse the saved result
     across restarts and stop if the Project changes during the check.
-  - [x] Give each focused repair one failure location, the affected test
-    context and the matching setup code. Start with the most frequent
-    location. A partial fix must resolve a test at the selected location.
+  - [x] Give each focused repair the failing location, affected test context
+    and matching setup code. When multiple locations in unchanged tests
+    point to one edited module, first try related changes to that module
+    together. Compare the current source with the retained pre-edit copy.
+    A partial fix must resolve a targeted test. Individual repairs remain
+    available when the comparison is unavailable or inconclusive.
   - [x] Check recovery with missing tests, an unavailable worker, an
     interrupted acknowledgement and a competing edit in isolated tests.
   - [x] On December 28, a new Agent extended Counter with `count_matching`.

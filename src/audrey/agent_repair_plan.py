@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from audrey.agent_code_repair import (
+    regression_targets,
     release_line_request,
     release_repair_request,
     release_repair_targets,
@@ -30,7 +31,7 @@ def _key(strategy: str, evidence: dict) -> str:
 
 @dataclass(frozen=True, slots=True)
 class RepairDecision:
-    strategy: Literal["grouped", "inspected", "lines"]
+    strategy: Literal["grouped", "inspected", "lines", "regression"]
     focus: dict
 
     @property
@@ -42,7 +43,7 @@ class RepairDecision:
         return _key(self.strategy, {**self.focus, "failures": sites})
 
     def request(self, context: dict, inputs: list[dict], snapshot: dict) -> dict | None:
-        if self.strategy == "lines":
+        if self.strategy in {"lines", "regression"}:
             return release_line_request(context, self.focus, inputs, snapshot)
         return release_repair_request(context, self.focus, inputs)
 
@@ -53,17 +54,18 @@ class RepairDecision:
                        if (issue["path"], issue["line"]) in sites})
 
     async def validate(self, response: dict, snapshot: dict) -> dict | None:
-        validate = validated_line_edit if self.strategy == "lines" else validated_release_edit
+        validate = validated_line_edit if self.strategy in {"lines", "regression"} else validated_release_edit
         return await validate(response, snapshot, self.focus)
 
 
 class RepairPlan:
     """Reconstruct untried options from the current receipt after each handoff."""
 
-    def __init__(self, snapshot: dict, state: ReleaseRepair):
+    def __init__(self, snapshot: dict, state: ReleaseRepair, *, pre_edit: dict | None = None):
         if not state.receipt or snapshot["revision"] != state.revision or not state.receipt.get("current"):
             raise ValueError("A repair requires a current failure.")
         self.snapshot = snapshot
+        self.pre_edit = None if state.independent else pre_edit
         self.state = state
         self.receipt = state.receipt
         self.repeats = state.repeats
@@ -97,12 +99,17 @@ class RepairPlan:
         first = next(targets, None)
         if not first:
             return
+        # A rewrite can break several callers at once. Try a single tested
+        # candidate for their common dependency before isolating each site.
+        ordered = [first, *targets]
+        if not after_investigation and self.pre_edit and len(ordered) > 1:
+            for focus in regression_targets(self.snapshot, self.pre_edit, ordered):
+                yield RepairDecision("regression", focus)
         if not after_investigation and not self.repeats:
             yield RepairDecision("grouped", first)
 
         # One difficult failure must not hide the next independent one. With
         # only one site let the model inspect dependencies before narrowing.
-        ordered = [first, *targets]
         if not after_investigation and len(ordered) == 1:
             return
         # When an edit left the same failures, start with a different cause.
