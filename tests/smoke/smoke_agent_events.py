@@ -3,7 +3,7 @@
 Real SQLite events, Agent API routes, executor dispatch and file downloads
 run against temporary fixtures. Local replies are mocked; no live
 accounts, network, original upload, search index or model is used.
-The optional repair restart check uses the installed Python test worker.
+The optional repair checks use the installed Python test worker.
 """
 
 from __future__ import annotations
@@ -226,12 +226,14 @@ def scripted_runtime(s, replies, *, waiting=None):
         if waiting is not None and len(requests) == len(replies):
             waiting.set()
             await asyncio.Future()  # Interrupted by the isolated runtime's shutdown.
-        require(len(requests) < len(replies), "Unexpected model operation.")
         payload = json.loads(request.content)
         require(payload["model"] == "qwen4:latest", "Execution history changed local model selection.")
         index = len(requests)
         requests.append(payload)
+        require(index < len(replies), "Unexpected model operation.")
         reply = replies[index]
+        if callable(reply):
+            reply = await reply()
         message = {"content": "", "thinking": "REASONING_MUST_NOT_BE_COPIED_TO_EVENTS"}
         if isinstance(reply, dict):
             message["tool_calls"] = [{"function": reply}]
@@ -410,7 +412,7 @@ async def bounded_history_retention(s):
     await s.store.agents.checkpoint(**active, step_id="plan", result="Completed despite old history pruning.")
 
 
-async def interrupt_saved_repair(s):
+async def basket_repair(s):
     from audrey.app_state.transactions import write_transaction
 
     with s.store._lock, write_transaction(s.store._conn):
@@ -438,6 +440,11 @@ class Basket(unittest.TestCase):
         "action": "replace", "expected_revision": 1, "path": "test_basket.py",
         "old_text": "[2, 3]", "new_text": "[2, 3, 5]",
     }}
+    return task, edit
+
+
+async def interrupt_saved_repair(s):
+    task, edit = await basket_repair(s)
     waiting = asyncio.Event()
     runtime, _, _ = scripted_runtime(s, ["Basket repair", "Correct the setup.", edit], waiting=waiting)
     await runtime.start()
@@ -462,16 +469,58 @@ async def resume_saved_repair(s):
     saved = await s.saved(task)
     require(saved["status"] == "completed" and saved["attempts"] == 2 and len(requests) == 4,
             "The same Agent did not finish Work and Review on its next attempt.")
-    context = json.loads(requests[0]["messages"][-1]["content"])
+    await check_retest(s, task, requests[0], stage="research", attempt=2)
+
+
+async def check_retest(s, task, first_request, *, stage, attempt):
+    context = json.loads(first_request["messages"][-1]["content"])
     result = context["current_workspace"].get("test_result", {})
     require(result.get("revision") == 2 and result["current"] and result["status"] == "passed"
             and result["tests_run"] == 3 and result["skipped"] == 0,
-            "Work resumed before it had the passing result for the repaired revision.")
+            "The Agent resumed before it had the passing result for the repaired revision.")
+    receipts = [(r["kind"], r["revision"]) for r in context.get("recent_action_receipts", [])]
+    require(receipts == [("workspace_test", 1), ("workspace_edit", 2), ("workspace_test", 2)],
+            "The resumed model did not receive the saved repair and both tests in order.")
     history = reversed((await page(s, task))["items"])
-    actions = [(e["attempt"], w["action"], w["revision"], w["outcome"]) for e in history
+    actions = [(e["attempt"], e["stage"], w["action"], w["revision"], w["outcome"]) for e in history
                if (w := e.get("workspace"))]
-    require(actions == [(1, "test", 1, "failed"), (1, "edit", 2, "saved"), (2, "test", 2, "passed")],
-            "A check or edit was missing, repeated or attached to the wrong attempt.")
+    require(actions == [(1, "research", "test", 1, "failed"), (1, stage, "edit", 2, "saved"),
+                        (attempt, stage, "test", 2, "passed")],
+            "A check or edit was missing, repeated or attached to the wrong stage or attempt.")
+
+
+async def repair_handoff(s):
+    task, edit = await basket_repair(s)
+    second = None
+
+    async def queue_then_edit():
+        nonlocal second
+        second = await s.create(project_id=None, objective="Draft a greeting.")
+        require(await s.store.agents.claim() is None, "Two Agents could run concurrently on the same account.")
+        return edit
+
+    ready = json.dumps({"status": "ready"})
+    test = {"name": "coding_workspace", "arguments": {"action": "test", "revision": 1}}
+    replies = ["Basket repair", "Check the setup.", test, "Two tests failed.", ready, queue_then_edit]
+    runtime, requests, clients = scripted_runtime(s, replies)
+    require(await runtime.run_once(), "The first Agent did not run.")
+    pending = await s.saved(task)
+    baseline = pending.get("test_result") or {}
+    require(second and len(requests) == len(replies) and pending["status"] == "queued" and pending["attempts"] == 1
+            and [step["status"] for step in pending["steps"]] == ["completed", "completed", "pending"]
+            and baseline.get("revision") == 1 and not baseline["current"] and baseline["failures"] == 2,
+            "Review did not yield to the waiting Agent immediately after saving the repair.")
+    replies.extend(["Greeting", "Write a greeting.", "Welcome!", "Welcome!"])
+    require(await runtime.run_once() and len(requests) == len(replies) and (await s.saved(second))["status"] == "completed"
+            and await s.saved(task) == pending, "The waiting Agent did not finish before Review resumed.")
+    resumed = len(requests)
+    replies.extend(["Repair verified.", ready])
+    require(await runtime.run_once(), "Review was not reclaimed after the waiting Agent finished.")
+    saved = await s.saved(task)
+    require(saved["status"] == "completed" and saved["attempts"] == 1 and saved["steps"][:2] == pending["steps"][:2]
+            and len(requests) == len(replies) and all(c._client.is_closed for c in clients),
+            "Review did not finish the original attempt without repeating earlier work.")
+    await check_retest(s, task, requests[resumed], stage="review", attempt=1)
 
 
 CASES = (
@@ -535,7 +584,7 @@ def _stop_case(process):
         raise RuntimeError("The isolated case could not be stopped.")
 
 
-def run_processes(runtime, timeout_seconds, *, repair_restart=False):
+def run_processes(runtime, timeout_seconds, *, repair_restart=False, handoff=False):
     """Watch Linux forked cases from a parent that owns no fixture resources.
 
     asyncio deadlines cannot interrupt synchronous lock waits and can hang
@@ -547,8 +596,12 @@ def run_processes(runtime, timeout_seconds, *, repair_restart=False):
     except ValueError:
         raise SmokeSetupError("Agent event smoke requires Linux fork support.") from None
     checks = []
-    cases = (("interrupted_after_saved_repair", interrupt_saved_repair),
-             ("resumed_after_retest_3_passed", resume_saved_repair)) if repair_restart else CASES
+    cases = CASES
+    if repair_restart:
+        cases = (("interrupted_after_saved_repair", interrupt_saved_repair),
+                 ("resumed_after_retest_3_passed", resume_saved_repair))
+    elif handoff:
+        cases = (("waiting_agent_between_repair_and_review", repair_handoff),)
     with tempfile.TemporaryDirectory(prefix="audrey-agent-events-smoke-") as directory:
         for name, case in cases:
             # Only the two repair processes share a disposable database.
@@ -593,8 +646,11 @@ def run_processes(runtime, timeout_seconds, *, repair_restart=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--repair-restart", action="store_true",
+    repair = parser.add_mutually_exclusive_group()
+    repair.add_argument("--repair-restart", action="store_true",
                         help="Restart an isolated Agent after a repair using the installed Python test worker.")
+    repair.add_argument("--repair-handoff", action="store_true",
+                        help="Verify another Agent gets a turn after Review saves a repair on the same account.")
     parser.add_argument("--timeout-seconds", type=float, default=10.0)
     args = parser.parse_args(argv)
     code, checks = 0, []
@@ -603,13 +659,14 @@ def main(argv=None):
         if not 0 < args.timeout_seconds <= 10:
             raise SmokeSetupError("Per-case timeout must be positive and at most ten seconds.")
         runtime = load_runtime()
-        if args.repair_restart:
+        if args.repair_restart or args.repair_handoff:
             from audrey.agent_test_worker import SOCKET
 
             if not Path(SOCKET).is_socket():
                 raise SmokeSetupError("The Python test worker socket is unavailable. Check audrey-code-worker.")
-            message = "Isolated Agent restart passed with the Python test worker and scripted model replies."
-        checks = run_processes(runtime, args.timeout_seconds, repair_restart=args.repair_restart)
+            mode = "restart" if args.repair_restart else "repair handoff"
+            message = f"Isolated Agent {mode} passed with the Python test worker and scripted model replies."
+        checks = run_processes(runtime, args.timeout_seconds, repair_restart=args.repair_restart, handoff=args.repair_handoff)
     except SmokeSetupError as error:
         code, message = 2, str(error)
     except SmokeFailureError as error:

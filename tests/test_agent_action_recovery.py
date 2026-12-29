@@ -22,10 +22,14 @@ from test_agent_executor import (
 )
 from test_agent_executor import file_state as file_state
 from test_agent_executor import state as state
+from test_agent_runtime import _get
 from test_agent_store import _create
 from test_agent_test_receipts import _failed, _issue, _receipt
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
+from test_watch_store import _complete as _complete_watch
+from test_watch_store import _create as _create_watch
+from test_watch_store import _key as _watch_key
 
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
@@ -217,6 +221,120 @@ async def test_work_rechecks_its_saved_repair_before_resuming_inference(file_sta
                 assert "failure_locations" not in context
         finally:
             s.store.close()
+
+
+@pytest.mark.parametrize("stage", ["Work", "Review"])
+@pytest.mark.parametrize("case", ["edit", "edit-and-retest", "watch"])
+async def test_waiting_job_runs_after_a_saved_repair_without_replaying_actions(
+    file_state, tmp_path, monkeypatch, stage, case,
+):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Shared turns")
+    owner = dict(user_id=s.owner.user_id, project_id=project.project_id)
+    _edit(s.store, **owner, expected_revision=0, changes={"lib.py": "count = 1", "tests.py": "import unittest"})
+    first = await _create(s, project_id=project.project_id, coding_workspace=True,
+                          coding_permissions=["edit", "test"], objective="Fix the count and check the tests.")
+    edit = _coding_call(action="replace", path="lib.py", expected_revision=1, old_text="1", new_text="2")
+    tested = case == "edit-and-retest"
+    if tested:
+        test = _coding_call(action="test", revision=2)
+        edit["message"]["tool_calls"].extend(test["message"]["tool_calls"])
+    s.responses.append(_answer("Plan once."))
+    if stage == "Review":
+        s.responses.extend([_answer("Inspect the count."), _coding_status()])
+    s.responses.append(edit)
+    waiting = None
+    wake = asyncio.Event()
+
+    async def answer(request):
+        nonlocal waiting
+        if request["revision"] == 1:
+            if case == "watch":
+                waiting = await _create_watch(s)
+                await s.store.watches.run_now(**_watch_key(s, waiting))
+                assert await s.store.watches.claim() is None
+            else:
+                waiting = await _create(s, request_id="waiting", objective="Write a greeting.")
+            assert await s.store.agents.claim() is None
+            return _receipt(**_failed(skipped=0))
+        return _receipt(revision=request["revision"], skipped=0)
+
+    runtime = AgentRuntime(s.store.agents, s.executor, max_attempts=1, wake_watches=wake.set if case == "watch" else None)
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await runtime.run_once()
+        pending = await _get(s, first)
+        assert pending["status"] == "queued" and pending["attempts"] == 1, pending["error"]
+        assert [step["status"] for step in pending["steps"]] == [
+            "completed", "completed" if stage == "Review" else "pending", "pending",
+        ]
+        assert [job["revision"] for job in jobs] == ([1, 2] if tested else [1])
+        assert _snapshot(s.store, **owner)["revision"] == 2
+        assert not s.responses
+        if case == "watch":
+            assert wake.is_set()
+            run = await s.store.watches.claim()
+            assert run["watch_id"] == waiting["id"] and not await runtime.run_once()
+            await _complete_watch(s, run)
+        else:
+            s.responses.extend([_answer("Greet."), _answer("Hi."), _answer("Hello.")])
+            assert await runtime.run_once()
+            assert (await _get(s, waiting))["status"] == "completed"
+        assert await _get(s, first) == pending
+        resumed = len(_content_requests(s))
+        if stage == "Work":
+            s.responses.extend([_answer("Saved the repair."), _coding_status()])
+        s.responses.extend([_answer("Verified."), _coding_status()])
+        assert await runtime.run_once()
+        done = await _get(s, first)
+        assert done["status"] == "completed" and done["attempts"] == 1 and not s.responses, done["error"]
+        assert [job["revision"] for job in jobs] == [1, 2]
+        context = _task_context(_content_requests(s)[resumed])
+        assert context["current_stage"] == stage
+        result = context["current_workspace"]["test_result"]
+        assert result["current"] and result["revision"] == 2 and result["status"] == "passed"
+        assert [(r["kind"], r["revision"]) for r in context["recent_action_receipts"]] == [
+            ("workspace_test", 1), ("workspace_edit", 2), ("workspace_test", 2),
+        ]
+
+
+@pytest.mark.parametrize("case", ["alone", "read", "rejected", "no-suite"])
+async def test_saved_edit_keeps_the_turn_when_a_handoff_would_lose_feedback_or_is_unneeded(
+    file_state, tmp_path, monkeypatch, case,
+):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Preserve results")
+    source = {"lib.py": "count = 1"}
+    if case != "no-suite":
+        source["tests.py"] = "import unittest"
+    _edit(s.store, user_id=s.owner.user_id, project_id=project.project_id, expected_revision=0, changes=source)
+    task = await _create(s, project_id=project.project_id, coding_workspace=True,
+                         coding_permissions=["edit", "test"], objective="Fix the count.")
+    if case != "alone":
+        await _create(s, request_id="waiting", objective="Write a greeting.")
+    edit = _coding_call(action="replace", path="lib.py", expected_revision=1, old_text="1", new_text="2")
+    if case in {"read", "rejected"}:
+        extra = (_coding_call(action="read", revision=2, path="lib.py") if case == "read"
+                 else _coding_call(action="append", path="lib.py", expected_revision=1, new_text="3"))
+        edit["message"]["tool_calls"].extend(extra["message"]["tool_calls"])
+    s.responses.extend([_answer("Plan."), edit, _answer("Changed the count."), _answer("Checked."), _coding_status()])
+
+    async def answer(request):
+        if request["revision"] == 1:
+            return _receipt(**_failed(skipped=0))
+        return _receipt(revision=2, skipped=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        saved = await _get(s, task)
+        assert saved["status"] == "completed" and not s.responses, saved["error"]
+        assert [job["revision"] for job in jobs] == ([] if case == "no-suite" else [1, 2])
+        feedback = json.loads(_content_requests(s)[2]["messages"][-1]["content"])
+        if case == "read":
+            assert feedback["text"] == "count = 2"
+        elif case == "rejected":
+            assert feedback["error"] == "workspace_changed"
+        else:
+            assert feedback["changed"] and feedback["revision"] == 2
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["same-revision", "changed-revision"])

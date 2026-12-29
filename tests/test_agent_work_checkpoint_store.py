@@ -396,7 +396,9 @@ async def test_fresh_source_renews_coding_operations_in_place_and_across_reopen(
         after = await reopened.agents.heartbeat(**lease)
         assert after["operations"] == 5 * window
         assert after["attempts"] == 1
-        assert after["steps"][1] == task["steps"][1]
+        # The first edit records the empty starting tree on Work, even
+        # when only Review made changes after the Work report was saved.
+        assert after["steps"][1] == {**task["steps"][1], "pre_edit_revision": 0}
         assert "operation_base" not in after["limits"]
     finally:
         reopened.close()

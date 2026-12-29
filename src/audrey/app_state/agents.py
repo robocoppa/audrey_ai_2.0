@@ -44,7 +44,7 @@ from audrey.agent_python_release import (
     suite_digest,
     verified_digest,
 )
-from audrey.agent_repair_quality import suite_shortfall
+from audrey.agent_repair_quality import has_run_tests, suite_shortfall
 from audrey.agent_workspace_activity import public_workspace
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
@@ -416,7 +416,8 @@ class AgentsRepository:
                     record["require_release_approval"] = True
             if receipt := work.get("test_result"):
                 record["test_result"] = {
-                    **receipt, "current": self._test_current(record["user_id"], record["project_context"], receipt),
+                    **receipt,
+                    "current": self._revision_current(record["user_id"], record["project_context"], receipt["revision"]),
                 }
                 # Both isolated jobs are committed together against one archive.
                 acceptance = work.get("release_check", {}).get("acceptance")
@@ -859,7 +860,7 @@ class AgentsRepository:
 
         return await asyncio.to_thread(self._transaction, work)
 
-    def _test_current(self, user_id: str, project: dict | None, receipt: dict) -> bool:
+    def _revision_current(self, user_id: str, project: dict | None, revision: int) -> bool:
         """Another Agent can advance the Project without modifying this task."""
         if not project or not project["available"]:
             return False
@@ -867,7 +868,7 @@ class AgentsRepository:
             "SELECT MAX(revision) FROM app_coding_workspace_revisions WHERE user_id=? AND project_id=?",
             (user_id, project["project_id"]),
         ).fetchone()[0]
-        return latest == receipt["revision"]
+        return latest == revision
 
     def record_workspace_test(
         self, record: dict, receipt: dict, *, archive_sha256: str | None = None, acceptance: dict | None = None,
@@ -883,7 +884,7 @@ class AgentsRepository:
         self._account(live)
         self._budget(live)
         saved = validate_test_receipt(receipt)
-        if not self._test_current(live["user_id"], live["project_context"], saved):
+        if not self._revision_current(live["user_id"], live["project_context"], saved["revision"]):
             raise AgentTaskConflictError("The coding workspace changed before the test result was saved.")
         if saved["status"] == "passed" and (problem := suite_shortfall(live["steps"][1], saved)):
             # The process exited successfully, but this is not a pass for the
@@ -1556,7 +1557,9 @@ class AgentsRepository:
                     self._file_inputs_public(payload["id"], user_id) != payload.get("file_inputs")
                 ) or (
                     (receipt := payload.get("test_result")) is not None
-                    and receipt["current"] != self._test_current(user_id, payload.get("project_context"), receipt)
+                    and receipt["current"] != self._revision_current(
+                        user_id, payload.get("project_context"), receipt["revision"],
+                    )
                 ):
                     raise AgentTaskConflictError("Agent task changed. Refresh before trying again.")
 
@@ -1647,11 +1650,11 @@ class AgentsRepository:
             (_stamp(self._clock()), *owner),
         )
 
-    async def yield_after_rejection(
+    async def yield_after_repair(
         self, *, task_id: str, lease_token: str, fence: int, operation_id: str, stage: str,
-        revision: int, key: str, watches_enabled: bool,
+        revision: int, watches_enabled: bool, rejected_key: str | None = None,
     ) -> bool:
-        """Let a waiting job run between durable decisions without crediting a failed fix."""
+        """Share a turn after a saved edit or a recorded ZIP repair rejection."""
         def work() -> bool:
             record = self._lease(task_id, lease_token, fence)
             self._context(record)
@@ -1660,9 +1663,19 @@ class AgentsRepository:
             step = next((s for s in record["steps"] if s["status"] == "running"), None)
             if not step or step["id"] != stage or stage not in {"research", "review"}:
                 raise AgentTaskConflictError("Agent stage changed before the repair handoff.")
-            repair = release_repair(record, revision, stage)
-            if not repair or key not in repair.tried_repairs:
-                raise AgentTaskConflictError("The repair decision changed before the handoff.")
+            if rejected_key is not None:
+                repair = release_repair(record, revision, stage)
+                if not repair or rejected_key not in repair.tried_repairs:
+                    raise AgentTaskConflictError("The repair decision changed before the handoff.")
+            else:
+                # Only leave when the next claim can recover the test result
+                # or run the missing test against this exact saved edit.
+                if (record.get("python_release") or not has_run_tests(record)
+                        or not {"edit", "test"}.issubset(record.get("coding_permissions", CODING_PERMISSIONS))):
+                    return False
+                if (step.get("coding_edit_revision") != revision
+                        or not self._revision_current(record["user_id"], record["project_context"], revision)):
+                    raise AgentTaskConflictError("The saved edit changed before the repair handoff.")
             self.actions.require_drained_locked(task_id)
             self._yield_at_checkpoint(record, step, watches_enabled=watches_enabled)
             if record["status"] != "queued":

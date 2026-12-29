@@ -22,6 +22,7 @@ English user input only; closed checks do not need another run.
 | Installed Agent file-input smoke, isolated sources/mocked model | Tower → `tests/smoke/smoke-agent-file-inputs-onbox.sh` |
 | Installed Agent event smoke, isolated execution/scripted model | Tower → `tests/smoke/smoke-agent-events-onbox.sh` |
 | Saved repair across two isolated Agent workers, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-restart` |
+| Two isolated Agents sharing a turn during Review, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-handoff` |
 | Installed Agent file-read smoke, isolated paging/scripted model | Tower → `tests/smoke/smoke-agent-file-reads-onbox.sh` |
 | Installed Agent file-backed Knowledge smoke, isolated sources/scripted model | Tower → `tests/smoke/smoke-agent-knowledge-files-onbox.sh` |
 

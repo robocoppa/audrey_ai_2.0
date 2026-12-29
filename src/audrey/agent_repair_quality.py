@@ -7,6 +7,20 @@ from collections import Counter
 from audrey.agent_python_release import passed
 
 
+def has_run_tests(task: dict) -> bool:
+    """A pre-edit baseline or a test of our new source survives a handoff.
+
+    Run again can retain an older test result for display. That result alone
+    cannot trigger a handoff or a retest on the new assignment.
+    """
+    work = task["steps"][1]
+    receipt = task.get("test_result")
+    return receipt is not None and (
+        "baseline_revision" in work
+        or ("pre_edit_revision" in work and receipt["revision"] > work["pre_edit_revision"])
+    )
+
+
 def suite_shortfall(work: dict, suite: dict) -> str | None:
     """An empty discovery or truncated run must not erase an earlier execution count."""
     minimum = work.get("minimum_tests", 0)

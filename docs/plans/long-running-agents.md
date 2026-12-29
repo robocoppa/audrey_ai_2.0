@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 29, 2026 · Steps 1–3, 8, 10 and 11 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 12 in progress**
+**December 29, 2026 · Steps 1–3, 8 and 10–12 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -468,8 +468,13 @@ Each milestone ends with an observable result.
   - [x] Check the earlier failure and save entries in Recent activity.
     Fixture Test showed a failed suite and a saved repair. Suite Guard
     showed the failed baseline, saved source edit and passing retest.
-  - [ ] During overlapping work, check that a waiting job can take a turn
-    and Review resumes without repeating a saved edit.
+  - [x] Let another Agent or a ready Watch take a turn after **Edit and test**
+    saves a repair in Work or Review. Offline checks confirmed the original
+    Agent resumes the same stage and attempt. It runs the missing test or
+    reuses the result saved with the edit before asking the model to continue.
+  - [ ] On Tower, run the isolated repair handoff check. A second Agent on
+    the same account should finish between the saved Review edit and its
+    passing retest. Verify one edit, one retest and cleanup.
 - [x] **10. Start from the existing Project's tests.**
   - [x] For a verified Python ZIP, test a nonempty workspace before the first
     Work decision. Recover pending actions first. Reuse the saved result
@@ -531,7 +536,7 @@ Each milestone ends with an observable result.
     offline. All passed. A separate invalid input, `"007\n"`, returned
     `7` because the parser accepts a final newline. This is a defect in
     the delivered example. The recovery and publication flow passed.
-- [ ] **12. Preserve existing tests during repairs and resume after a restart.**
+- [x] **12. Preserve existing tests during repairs and resume after a restart.**
   - [x] Extend the setup option for new assignments to cover one literal
     in the initial construction of an object used by a failing test. Check
     the exact method, assertion line and Project imports. Keep test actions,
@@ -578,15 +583,15 @@ Each milestone ends with an observable result.
   - [x] Correct a shared setup input in the fresh Suite Guard Project on
     Tower. On December 29, activity showed three tests with two failures
     at revision 3, a single saved edit and three passes with no skips at
-    revision 4. Work and Review completed in the same attempt. This
-    confirms the repair sequence. Restart recovery remains a separate check.
+    revision 4. Work and Review completed in the same attempt.
   - [x] Recheck a saved repair before the next Work decision after
     interruption. Verify offline that queued checks finish, saved results
     are reused and another Agent's newer revision is left alone.
-  - [ ] Run the isolated repair restart check on Tower. A fresh backend
-    worker must finish the same Agent after one edit and one retest.
-    This uses scripted replies and the installed Python test worker.
-    Leave the original Time loop Project alone.
+  - [x] Verify restart recovery on Tower with scripted model replies and
+    the installed Python test worker. The first isolated Agent worker
+    stopped after saving one repair. A second worker resumed the same
+    Agent, ran all three tests once with no skips and finished without
+    repeating the edit. All tests passed and cleanup succeeded (exit 0).
 
 ## First implementation and framework decision
 

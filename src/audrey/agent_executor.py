@@ -2042,9 +2042,9 @@ class ResearchAgentExecutor:
                 plan.tried.add(key)
                 # During an investigation the newly read pages are transient.
                 # Finish that decision before handing back the workspace.
-                if not after_investigation and await repository.yield_after_rejection(
+                if not after_investigation and await repository.yield_after_repair(
                     **lease, operation_id=task["operation_id"], stage=step_id,
-                    revision=starting_revision, key=key, watches_enabled=task.get("_watches_enabled", False),
+                    revision=starting_revision, rejected_key=key, watches_enabled=task.get("_watches_enabled", False),
                 ):
                     return AgentTurnYielded()
             return None
@@ -2135,8 +2135,7 @@ class ResearchAgentExecutor:
 
         handoff = None
 
-        def yield_after_tools(calls: list[dict]) -> bool:
-            nonlocal handoff
+        def durable_batch(calls: list[dict], *, allow_zip: bool = False) -> bool:
             # Reads and other transient results exist only in the current
             # conversation. Let the model inspect them before leaving it.
             for call in calls:
@@ -2146,8 +2145,14 @@ class ResearchAgentExecutor:
                     return False
                 if fn.get("name") == "coding_workspace" and args.get("action") in ("apply", "replace", "append", "test"):
                     continue
-                if fn.get("name") == "create_file" and args.get("format") == "zip":
+                if allow_zip and fn.get("name") == "create_file" and args.get("format") == "zip":
                     continue
+                return False
+            return bool(calls)
+
+        def yield_after_tools(calls: list[dict]) -> bool:
+            nonlocal handoff
+            if not durable_batch(calls, allow_zip=True):
                 return False
             handoff = saved_handoff()
             return handoff is not None
@@ -2178,9 +2183,20 @@ class ResearchAgentExecutor:
         refocused = False
 
         async def after_workspace_tools(convo, offered, calls, results):
-            """Interrupt a read cycle without crediting another read as progress."""
+            """Share saved repairs with the queue and interrupt repeated reads."""
             nonlocal handoff, refocused
             renewed = await rounds.after_tools(convo, offered, calls, results)
+            revision = workspace.edited_revision
+            # Only a scheduled stage owns an operation it can close here.
+            if (edit_and_test and task.get("operation_id") and rounds.saved_edit
+                    and revision is not None and revision > starting_revision
+                    and durable_batch(calls) and not any(r.is_error for r in results)):
+                if await repository.yield_after_repair(
+                    **lease, operation_id=task["operation_id"], stage=step_id,
+                    revision=revision, watches_enabled=task.get("_watches_enabled", False),
+                ):
+                    handoff = AgentTurnYielded()
+                    return None
             if rounds.repeated_reads != 2:
                 return renewed
             if workspace.edited_revision is not None and workspace.edited_revision > starting_revision:
@@ -2385,6 +2401,10 @@ class ResearchAgentExecutor:
                             return checkpoint
                         raise
                     if report.yielded_at_limit:
+                        if isinstance(handoff, AgentTurnYielded):
+                            # The transaction has already closed this operation
+                            # and released the lease for the next claimant.
+                            return handoff
                         await authorize()
                         if rounds.cycling:
                             if recovered := await recover_release_turn(

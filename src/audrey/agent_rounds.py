@@ -65,6 +65,7 @@ class AgentRounds:
         self.stage = stage
         self.interval = interval
         self.rounds = 0
+        self.saved_edit = False
         self.repeated = 0
         self.repeated_reads = 0
         self.last_results: tuple[str, ...] = ()
@@ -103,8 +104,8 @@ class AgentRounds:
         self.rounds += 1
         outcomes = [_outcome(result) for result in results]
         digests = tuple(dict.fromkeys(digest for digest, _ in outcomes if digest))[-RECENT_WORK_RESULTS:]
-        changed = any(edit for _, edit in outcomes)
-        fresh = changed
+        self.saved_edit = any(edit for _, edit in outcomes)
+        fresh = self.saved_edit
         if digests:
             fresh |= await self.record(**self.lease, stage=self.stage, digests=digests)
             # Preserve the last recorded observations for the checkpoint.
@@ -113,7 +114,7 @@ class AgentRounds:
         # Omit call IDs. Different ordering, generated timestamps and new
         # provider IDs must not defeat detection of an A/B/A/B cycle.
         batch = _digest(sorted(_digest(call.get("function")) for call in calls))
-        if changed:
+        if self.saved_edit:
             self.recent.clear()
         # During a repair the coordinator can take over even if the model
         # keeps varying malformed arguments. Distinct errors aren't progress.

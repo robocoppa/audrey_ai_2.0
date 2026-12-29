@@ -14,6 +14,7 @@ from audrey.agent_dispatch import (
     checkpoint_text,
 )
 from audrey.agent_python_release import passed, repair_advice
+from audrey.agent_repair_quality import has_run_tests
 from audrey.app_state.agent_projects import token_count
 
 # Prompt and reply have to fit in the same Ollama context. Reserve 16K for
@@ -57,9 +58,7 @@ def needs_edit_retest(task: dict, stage: str, revision: int) -> bool:
     work, review = task["steps"][1:]
     active = work if stage == "research" else review
     if active.get("coding_edit_revision") == revision:
-        # Even an initially empty Project can have a tested suite by the
-        # time this stage resumes. Ignore receipts left by a previous run.
-        return "baseline_revision" in work or receipt["revision"] > work.get("pre_edit_revision", revision)
+        return has_run_tests(task)
     # On the first transition into Review, check Work's final changes to
     # an existing suite. A later Project revision belongs to another task.
     return (stage == "review" and "coding_edit_revision" not in review
