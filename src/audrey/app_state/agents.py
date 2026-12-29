@@ -931,6 +931,7 @@ class AgentsRepository:
 
     def record_independent_check(
         self, record: dict, revision: int, archive_sha256: str, source: str, receipt: dict | None = None,
+        *, require_launch: bool = False,
     ) -> None:
         """Pin the independent module before dispatch and bind its result to that exact tested archive."""
         if not self._conn.in_transaction:
@@ -958,6 +959,8 @@ class AgentsRepository:
             if "source" in check:
                 return
             check["source"] = source
+            if require_launch:
+                check["minimum_tests"] = 3  # Two reviewer scenarios plus the documented command.
         else:
             self._set_independent_result(live, revision, archive_sha256, receipt)
         self._save(live)
@@ -968,6 +971,8 @@ class AgentsRepository:
         saved = validate_test_receipt(receipt, acceptance=True)
         if "source" not in check or saved["revision"] != revision:
             raise AgentTaskConflictError("The independent tests were not pinned for this result.")
+        if passed(saved) and saved["tests_run"] < check.get("minimum_tests", 2):
+            saved.update(status="error", output="The independent run did not execute enough checks.", truncated=False)
         saved["tested_at"] = _stamp(self._clock())
         record_independent_failure(check, saved)
         check.update(sha256=digest, source_sha256=hashlib.sha256(check["source"].encode()).hexdigest(), receipt=saved)

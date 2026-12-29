@@ -149,3 +149,11 @@ def test_only_pinned_independent_checks_must_rerun_after_both_packaged_runs_pass
     assert repair_rejection(base, green, replay, _check(_C, replay=True))
     assert repair_rejection(base, green, replay, _check(_A, replay=True)) is None
     assert repair_rejection(base, green, replay, replay) is None
+
+
+def test_focused_repair_must_replay_the_documented_command_and_behavioral_checks():
+    green, replay = _check(), _check(replay=True)
+    base = _baseline(green, replay, _check(_A, replay=True, tests_run=3), pinned=True)
+    base["steps"][0]["independent_check"]["minimum_tests"] = 3
+    assert repair_rejection(base, green, replay, _check(replay=True, tests_run=2))
+    assert repair_rejection(base, green, replay, _check(replay=True, tests_run=3)) is None

@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 29, 2026 · Steps 1–3, 8 and 10–12 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower**
+**December 29, 2026 · Steps 1–3 and 8–12 complete · Steps 4–6 passed their main Tower checks · Step 7 partially verified on Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -436,6 +436,10 @@ Each milestone ends with an observable result.
     stale results and approval with scripted replies and an isolated store.
   - [x] Confirm independent checks on Tower. The Counter reviewer exercised
     an empty list, a generator, a singleton and a three-item list at revision 2.
+  - [x] Run a recognized README command separately from the two behavior
+    checks. Offline fixtures caught a missing entry point, failed startup,
+    ignored input and a preview that changed state. Repairs and restarts
+    reused the same checks.
   - [ ] Verify the documented terminal launch and locked-door gameplay
     from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 - [x] **8. Test focused repairs before saving.** Protect the Project while
@@ -453,7 +457,7 @@ Each milestone ends with an observable result.
     suite tests, the same three in a separate replay and four independent
     checks with no skips. Audrey published `counter.zip` at revision 2.
     The result alone does not identify which edit path produced the fix.
-- [ ] **9. Share repair work and show outcomes.**
+- [x] **9. Share repair work and show outcomes.**
   - [x] Checkpoint between coding Review passes and after rejecting a focused
     fix. Give a waiting agent or a ready Watch on the same account a turn.
     Continue immediately when nothing else is waiting.
@@ -472,9 +476,11 @@ Each milestone ends with an observable result.
     saves a repair in Work or Review. Offline checks confirmed the original
     Agent resumes the same stage and attempt. It runs the missing test or
     reuses the result saved with the edit before asking the model to continue.
-  - [ ] On Tower, run the isolated repair handoff check. A second Agent on
-    the same account should finish between the saved Review edit and its
-    passing retest. Verify one edit, one retest and cleanup.
+  - [x] On December 29, the isolated Tower check passed with scripted
+    replies and the installed Python test worker. Review saved one edit
+    at revision 2 and yielded to a second Agent on the same account.
+    After that Agent finished, Review resumed on attempt 1. All three
+    tests passed in one retest with no skips. Cleanup succeeded (exit 0).
 - [x] **10. Start from the existing Project's tests.**
   - [x] For a verified Python ZIP, test a nonempty workspace before the first
     Work decision. Recover pending actions first. Reuse the saved result
@@ -642,7 +648,14 @@ a usable module after feedback, Audrey provides the class and method
 definitions. The reviewer still supplies the inputs, calls and assertions.
 Only a fixed rejection category goes into logs alongside the task ID and
 draft number. A failed execution never triggers a fresh set of checks.
-For recognized README launch examples it must include a scripted launch.
+When a README shows a recognized Python module or script command, the
+reviewer selects one target and supplies arguments and scripted input.
+Audrey adds a third test that runs the target as `__main__` with `runpy`.
+It checks for a successful exit and consumption of scripted input when
+provided. The reviewer checks behavior separately, including replay from
+fresh state when planning can change the input. The saved tests include
+the command and its inputs. Publication requires at least three passing
+checks for these assignments.
 The isolated worker runs the reviewer module in place of the root
 `test_acceptance.py` in a disposable copy. The Project and ZIP retain
 the builder's original file. Audrey records the revision, archive digest,

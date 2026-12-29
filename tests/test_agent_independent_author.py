@@ -10,6 +10,7 @@ import pytest
 from audrey.agent_independent_author import (
     AUTHOR_FORMAT,
     ChallengeRejectedError,
+    author_format,
     author_messages,
     parse_challenge,
 )
@@ -197,6 +198,7 @@ def test_parser_failure_is_private_and_cannot_pass(monkeypatch, capfd):
 
 @pytest.mark.parametrize(("usage", "project", "function", "target"), [
     ("$ python3 -m ledger 42", "ledger/__init__.py", "run_module", "ledger"),
+    ("Run `python -m ledger` from the root.", "ledger/__main__.py", "run_module", "ledger"),
     ("\x60python ./ledger.py\x60", "ledger.py", "run_path", "/workspace/ledger.py"),
 ])
 def test_documented_command_requires_a_launch_even_when_the_entry_point_is_broken(usage, project, function, target):
@@ -209,15 +211,41 @@ def test_documented_command_requires_a_launch_even_when_the_entry_point_is_broke
     assert json.loads(contract[1]["content"])["launch_examples"] == {function: [target]}
     with pytest.raises(ValueError):
         parse_challenge(json.dumps({"source": _VALID}), files=files)
-    launcher = f"runpy.{function}({target!r}, run_name='__main__')"
-    complete = f"import runpy\n{_VALID}\n    def test_command(self):\n        self.assertIn('balance', {launcher})\n"
-    assert parse_challenge(json.dumps({"source": complete}), files=files) == complete
-    alias = complete.replace("import runpy", f"from runpy import {function} as launch").replace(f"runpy.{function}", "launch")
-    assert parse_challenge(json.dumps({"source": alias}), files=files) == alias
-    for broken in (complete.replace(launcher, launcher.replace(target, "other")), complete.replace("__main__", "unused"),
-                   complete.replace("import runpy", "from unittest.mock import Mock\nrunpy = Mock()")):
-        with pytest.raises(ValueError):
-            parse_challenge(json.dumps({"source": broken}), files=files)
+    for cases in (False, True):
+        schema = author_format(files, cases=cases)
+        assert "launch" in schema["required"]
+        assert schema["properties"]["launch"]["properties"]["target"]["enum"] == [target]
+    # An unreachable call in a helper used to satisfy launch detection.
+    unused = f"import runpy\n{_VALID}\ndef unused(): runpy.{function}({target!r}, run_name='__main__')"
+    with pytest.raises(ChallengeRejectedError, match="launch"):
+        parse_challenge(json.dumps({"source": unused}), files=files)
+    launch = {"target": target, "argv": ["42"], "stdin": "q\n"}
+    complete = parse_challenge(json.dumps({"source": _VALID, "launch": launch}), files=files)
+    assert complete.startswith(_VALID) and f"runpy.{function}({target!r}," in complete
+    assert "class AudreyCommand(" in complete and "test_documented_launch" in complete
+    assert author_format({"ledger.py": "pass"}, cases=False) == AUTHOR_FORMAT
+
+
+@pytest.mark.parametrize("change", [
+    {"target": "os"}, {"target": "/workspace/test_acceptance.py"}, {"target": "../ledger"},
+    {"argv": "42"}, {"argv": [42]}, {"argv": ["x"] * 33}, {"argv": ["\x00"]},
+    {"stdin": None}, {"stdin": "x" * 2049}, {"shell": True},
+])
+def test_launch_rejects_unrecognized_and_unbounded_inputs(change):
+    launch = {"target": "ledger", "argv": [], "stdin": "", **change}
+    files = {"README.md": "python -m ledger", "ledger.py": "pass"}
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps({"source": _VALID, "launch": launch}), files=files)
+    assert exc.value.reason == "launch"
+
+
+def test_launch_never_substitutes_for_the_second_behavioral_test_or_exceeds_the_pin():
+    files = {"README.md": "python -m ledger", "ledger.py": "pass"}
+    launch = {"target": "ledger", "argv": [], "stdin": ""}
+    for code, reason in ((_VALID.split("    def test_rejects")[0], "methods"), (_VALID + "#" * 11500, "size")):
+        with pytest.raises(ChallengeRejectedError) as exc:
+            parse_challenge(json.dumps({"source": code, "launch": launch}), files=files)
+        assert exc.value.reason == reason
 
 
 def test_real_module_must_be_used_when_project_paths_are_available():
@@ -267,8 +295,9 @@ def test_assembled_cases_keep_nested_blocks_and_still_require_a_documented_launc
     with pytest.raises(ChallengeRejectedError) as exc:
         parse_challenge(json.dumps(_CASES), files=files, cases=True)
     assert exc.value.reason == "launch"
-    cli = {**_CASES, "scenario": ["import runpy", "self.assertIn('balance', runpy.run_module('ledger', run_name='__main__'))"]}
-    assert "runpy.run_module" in parse_challenge(json.dumps(cli), files=files, cases=True)
+    cli = {**_CASES, "launch": {"target": "ledger", "argv": [], "stdin": ""}}
+    checked = parse_challenge(json.dumps(cli), files=files, cases=True)
+    assert "runpy.run_module" in checked and "class IndependentChecks(" in checked
 
 
 @pytest.mark.parametrize("change", [

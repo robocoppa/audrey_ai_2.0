@@ -207,7 +207,8 @@ def verified_digest(record: dict, revision: int) -> str | None:
     source = check.get("source")
     if (not source or check.get("sha256") != digest or not passed(result)
             or result["revision"] != revision or result["preset"] != "python-acceptance"
-            or result["tests_run"] < 2 or check.get("source_sha256") != hashlib.sha256(source.encode()).hexdigest()):
+            or result["tests_run"] < check.get("minimum_tests", 2)
+            or check.get("source_sha256") != hashlib.sha256(source.encode()).hexdigest()):
         return None
     return digest
 
@@ -302,6 +303,8 @@ def verification_report(record: dict, revision: int, report: str) -> str:
     independent = next(step for step in record["steps"] if step["id"] == "research").get("independent_check")
     if independent and verified_digest(record, revision):
         counts += f" · {independent['receipt']['tests_run']} independent checks passed"
+        if independent.get("minimum_tests") == 3:
+            counts += " including the documented launch"
     counts += " · No skips"
     if setup := check.get("last_setup_repair"):
         counts += f"\n\nAudrey corrected a test setup input at revision {setup}. The repair left all assertions unchanged."

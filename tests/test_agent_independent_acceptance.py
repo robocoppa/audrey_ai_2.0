@@ -93,26 +93,10 @@ async def test_missing_documented_entry_point_returns_to_editing_and_creates_new
         "counter/__init__.py": "def count(items): return len(items)\n",
         "test_acceptance.py": _BUILDER, "README.md": "Run the command\npython -m counter a b\n",
     }, objective="Supply a command line tool and a library for counting items.")
-    launch = """import unittest, sys, runpy, io, contextlib
-from counter import count
-
-class IndependentUse(unittest.TestCase):
-    def test_repetition(self):
-        self.assertEqual(count(['a', 'a']), 2)
-    def test_command(self):
-        out = io.StringIO()
-        original = sys.argv
-        try:
-            sys.argv = ['counter', 'a', 'b']
-            with contextlib.redirect_stdout(out):
-                runpy.run_module('counter', run_name='__main__')
-        finally:
-            sys.argv = original
-        self.assertEqual(out.getvalue().strip(), '2')
-"""
+    launch = {"target": "counter", "argv": ["a", "b"], "stdin": ""}
     s.responses.extend([
         _CHALLENGE,  # This would pass, but it ignored the launch example.
-        _answer(json.dumps({"source": launch})),
+        _answer(json.dumps({"source": _REVIEWER, "launch": launch})),
         _proposal(action="skip", old_text="", new_text="", path=""),
         _coding_call(action="apply", expected_revision=1, changes=[{
             "path": "counter/__main__.py", "content": "import sys\nfrom counter import count\nprint(count(sys.argv[1:]))\n",
@@ -124,25 +108,63 @@ class IndependentUse(unittest.TestCase):
         if job["files"]["test_acceptance.py"] == _BUILDER:
             return _result(job)
         if "counter/__main__.py" in job["files"]:
-            return _independent(job)
-        return _independent(job, status="failed", errors=1, exit_code=1, omitted_issues=0, issues=[_issue(
-            kind="error", exception="ImportError", test_id="test_acceptance.py::IndependentUse.test_command",
-            path="test_acceptance.py", line=13, message="No module named counter.__main__",
+            return _independent(job, tests_run=3)
+        lines = job["files"]["test_acceptance.py"].splitlines()
+        line = next(i for i, text in enumerate(lines, 1) if "runpy.run_module(" in text)
+        return _independent(job, tests_run=3, status="failed", errors=1, exit_code=1, omitted_issues=0, issues=[_issue(
+            kind="error", exception="ImportError", test_id="test_acceptance.py::AudreyCommand.test_documented_launch",
+            path="test_acceptance.py", line=line, message="No module named counter.__main__",
         )])
 
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
     saved = await s.store.agents.get(**owner)
     assert saved["status"] == "completed", (saved["error"], s.responses)
-    assert len(jobs) == 6 and jobs[2]["files"]["test_acceptance.py"] == jobs[5]["files"]["test_acceptance.py"] == launch
+    assert len(jobs) == 6 and jobs[2]["files"]["test_acceptance.py"] == jobs[5]["files"]["test_acceptance.py"]
+    assert jobs[2]["files"]["test_acceptance.py"].startswith(_REVIEWER)
+    assert saved["independent_result"]["tests_run"] == 3
+    assert "3 independent checks passed including the documented launch" in saved["result"]
+    with zipfile.ZipFile(_output(s, saved["outputs"][0]["file_id"])) as archive:
+        assert archive.read("test_acceptance.py").decode() == _BUILDER
     assert "counter/__main__.py" not in jobs[0]["files"] and "counter/__main__.py" in jobs[5]["files"]
-    assert len(_authors(s)) == 2 and not s.responses
+    authors = [p for p in _content_requests(s) if "launch" in p.get("format", {}).get("required", [])]
+    assert len(authors) == 2 and not s.responses
+    assert authors[0]["format"]["properties"]["launch"]["properties"]["target"]["enum"] == ["counter"]
     investigation, = [json.loads(msg["content"])["independent_checks"]
                       for req in _content_requests(s) for msg in req["messages"]
                       if msg["role"] == "user" and '"failed_excerpt"' in msg["content"]]
     assert "runpy.run_module" in investigation["failed_excerpt"]["text"]
     assert not investigation["failure_locations"]
     assert "outside the Project" in investigation["test_origin"]
+
+
+async def test_launch_and_two_behavioral_checks_are_required_across_restart(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s, approval=True, files={
+        "README.md": "Run `python -m counter`.", "counter.py": "def count(items): return len(items)",
+        "test_acceptance.py": _BUILDER,
+    })
+    launch = {"target": "counter", "argv": [], "stdin": ""}
+    s.responses.append(_answer(json.dumps({"source": _REVIEWER, "launch": launch})))
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        return _independent(job, tests_run=2 if len(jobs) == 3 else 3)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        stopped = await s.store.agents.get(**owner)
+        assert stopped["status"] == "paused" and "At least 3 checks" in stopped["error"]
+        assert stopped["independent_result"]["status"] == "error" and "release_approval" not in stopped
+        _unpublished(s, stopped)
+        with _restart(s) as runtime:
+            await s.store.agents.control(**owner, expected_revision=stopped["revision"], action="resume")
+            s.responses.extend([_answer("Reviewed."), _coding_status()])
+            assert await runtime.run_once()
+            saved = await s.store.agents.get(**owner)
+            assert saved["approval_pending"] and saved["independent_result"]["tests_run"] == 3
+            assert len(jobs) == 4 and jobs[2] == jobs[3] and not s.responses
 
 
 @pytest.mark.parametrize("private", [False, True])

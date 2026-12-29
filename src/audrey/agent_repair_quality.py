@@ -72,15 +72,14 @@ def repair_rejection(
         if problem := suite_shortfall(step, suite):
             return problem
     revision = previous["revision"]
-    pinned = bool(baseline.get("independent_result")) or any(
-        step.get("independent_check", {}).get("source") for step in baseline.get("steps", ())
-    )
+    check = next((step["independent_check"] for step in baseline.get("steps", ()) if "independent_check" in step), {})
+    pinned = bool(baseline.get("independent_result") or check.get("source"))
     if passed(suite) != (acceptance is not None):
         return "The Python suite and acceptance replay do not match."
     if (pinned and passed(acceptance)) != (independent is not None):
         return "The independent checks do not match the saved test plan."
-    if independent and independent["tests_run"] < 2:
-        return "The repair needs at least two independent checks."
+    if independent and independent["tests_run"] < check.get("minimum_tests", 2):
+        return "The repair did not run enough independent checks."
 
     improved = False
     for key, preset, after in (

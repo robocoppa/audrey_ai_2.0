@@ -31,7 +31,7 @@ _DIAGNOSTICS = {
     "methods": "Two distinct test_* methods on a top-level unittest.TestCase are required.",
     "product": "The checks must import and exercise a listed product module.",
     "missing_modules": "The workspace has no Python product module to check.",
-    "launch": "The checks must exercise a documented command using the listed runpy target and run_name='__main__'.",
+    "launch": "Include launch with one exact listed target, argv as a list of strings and stdin as a string.",
     "forbidden": "The draft used a skip, expected failure or custom test loader.",
     "imports": "The draft imported a test module or a prohibited system facility.",
 }
@@ -43,7 +43,7 @@ class ChallengeRejectedError(ValueError):
         super().__init__(_DIAGNOSTICS[reason])
 
 
-_MODULE_INSTRUCTIONS = """Return JSON with only "source", a complete standalone Python unittest module under 12000 UTF-8 bytes.
+_MODULE_INSTRUCTIONS = """Return JSON with "source", a complete standalone Python unittest module under 12000 UTF-8 bytes.
 Import unittest and write at least two distinct, deterministic test_* methods on a module-level unittest.TestCase."""
 _CASE_INSTRUCTIONS = """Audrey supplies import unittest, the TestCase class and two method definitions.
 Return a JSON object with "scenario" and "edge_case". Each value is an array of Python source lines
@@ -63,13 +63,15 @@ Use meaningful self.assert* checks on actual product behavior in every method. S
 Exercise realistic end-to-end behavior using the public input types specified by the owner or documentation.
 Do not invent input types, validation rules or exceptions. If negative behavior is unspecified, use a
 second positive example or an invariant that would catch a plausible defect.
-Check observable state and side effects. Derive expected results independently. Avoid undocumented
+Check observable state and side effects. For stateful workflows, start the replay on a fresh instance.
+Plan on a separate copy if planning can change state. Exercise a blocked action before satisfying
+its prerequisite and show the allowed outcome afterward when the contract requires it. Assert the
+observed state before and after, including any required lack of side effects.
+Derive expected results independently. Avoid undocumented
 assumptions, private details, exact wording unless required, and tests of the tests.
-Import the actual modules from their listed paths. When a terminal interface is required, exercise its
-documented launch with a short scripted interaction. The current working directory is not guaranteed.
-If launch_examples is nonempty, one test must call runpy.run_module or runpy.run_path with a listed
-literal target and run_name="__main__". Use the README to choose arguments. Do this even if an
-entry point appears to be missing. Preserve genuine import and startup failures.
+Import the actual modules from their listed paths. If Audrey supplies a separate launch test,
+use your two scenarios to check behavior. The current working directory is not guaranteed.
+Preserve genuine import and startup failures. For any command you exercise directly:
 Use runpy.run_module for python -m or runpy.run_path for a script, run_name="__main__", sys.argv,
 io.StringIO for sys.stdin, contextlib.redirect_stdout and a documented quit input. Restore state in
 finally and accept only successful exits. Assert useful output or effects. Do not fake the product.
@@ -77,6 +79,15 @@ The isolated interpreter has standard library and read-only /workspace on sys.pa
 /workspace paths for scripts. Use small in-memory examples. No processes, network, threads,
 file writes, sleeps, skip or expectedFailure,
 existing test imports, load_tests, unittest.main, tools or Markdown. Audrey runs the tests for you."""
+
+_LAUNCH_INSTRUCTIONS = """
+Also return a "launch" object in the JSON alongside the behavioral checks. Audrey adds a separate
+startup test. Pick one literal target from launch_examples, even if its entry point looks missing.
+Use "argv" for documented arguments after the target (a list of strings, [] for none), and "stdin"
+for input as a string including newlines and a normal quit command if interactive ("" for none).
+Prefer a normal user session to help or version flags. The two behavioral tests must still check
+product behavior. Use the public API when available. Leave space for the launch test by keeping
+the behavioral checks under 9000 UTF-8 bytes."""
 
 
 def _inspect(mode: str, data):
@@ -112,15 +123,30 @@ def _surface(files: dict[str, str]) -> tuple[dict[str, str], str, dict[str, list
     # Only explicit commands targeting this project's modules or scripts.
     # Do not mistake setup or test commands for product entry points.
     names = {path[:-3].replace("/", ".").removesuffix(".__init__") for path in modules}
+    names.update(path.rsplit("/", 1)[0].replace("/", ".") for path in modules if path.endswith("/__main__.py"))
     targets: dict[str, list[str]] = {}
     for mode, target in re.findall(
-        r"(?m)^[ \t`$>]*python(?:3(?:\.\d+)?)?[ \t]+(?:(-m)[ \t]+)?([\w./-]+)(?=[ \t\r\n`]|$)", documentation,
+        r"(?m)(?:^[ \t`$>]*|`(?:\$ )?)python(?:3(?:\.\d+)?)?[ \t]+(?:(-m)[ \t]+)?([\w./-]+)(?=[ \t\r\n`]|$)",
+        documentation,
     ):
         if mode and target in names:
             targets.setdefault("run_module", []).append(target)
         elif not mode and (path := target.removeprefix("./")) in modules:
             targets.setdefault("run_path", []).append("/workspace/" + path)
     return modules, documentation, {fn: sorted(set(items)) for fn, items in targets.items()}
+
+
+def author_format(files: dict[str, str], *, cases: bool) -> dict:
+    from audrey.agent_independent_launch import launch_schema
+
+    base = CASE_FORMAT if cases else AUTHOR_FORMAT
+    _, _, targets = _surface(files)
+    if not targets:
+        return base
+    return {
+        **base, "properties": {**base["properties"], "launch": launch_schema(targets)},
+        "required": [*base["required"], "launch"],
+    }
 
 
 def author_messages(
@@ -135,6 +161,8 @@ def author_messages(
         raise ChallengeRejectedError("missing_modules")
     declarations = _inspect("interface", modules)
     system = _SYSTEM.format(output_instructions=_CASE_INSTRUCTIONS if cases else _MODULE_INSTRUCTIONS)
+    if targets:
+        system += _LAUNCH_INSTRUCTIONS
     if setup_argument:
         system += (
             "\nobserved_argument describes one successful public call. Position is one-based. "
@@ -185,12 +213,19 @@ def _unique_fields(pairs: list[tuple]) -> dict:
 def parse_challenge(text: str, *, files: dict[str, str] | None = None, cases: bool = False) -> str:
     """Validate discovery and basic assertion structure. The real check is an isolated test run."""
     from audrey.agent_code_snapshots import CodeSnapshotMember
+    from audrey.agent_independent_launch import launch_test
 
     if not text:
         raise ChallengeRejectedError("incomplete")
+    modules, _, targets = _surface(files or {})
+    if files is not None and not modules:
+        raise ChallengeRejectedError("missing_modules")
     try:
         obj = json.loads(text, object_pairs_hook=_unique_fields)
-        if not isinstance(obj, dict) or (not cases and set(obj) != {"source"}):
+        if not isinstance(obj, dict):
+            raise ValueError
+        spec = obj.pop("launch", None) if targets else None
+        if not cases and set(obj) != {"source"}:
             raise ValueError
         raw = _assemble_cases(obj) if cases else obj["source"]
         source = CodeSnapshotMember(path="test_acceptance.py", content=raw).content
@@ -201,14 +236,16 @@ def parse_challenge(text: str, *, files: dict[str, str] | None = None, cases: bo
             raise ValueError
     except (TypeError, ValueError, RecursionError):
         raise ChallengeRejectedError("envelope") from None
-    if len(source.encode()) > MAX_CHALLENGE_BYTES:
+    try:
+        extra = launch_test(spec, targets) if targets else ""
+    except ValueError:
+        raise ChallengeRejectedError("launch") from None
+    if len((source + extra).encode()) > MAX_CHALLENGE_BYTES:
         raise ChallengeRejectedError("size")
-    modules, _, targets = _surface(files or {})
-    if files is not None and not modules:
-        raise ChallengeRejectedError("missing_modules")
+    # The generated launch must never count as a reviewer-authored scenario.
     if reason := _inspect("challenge", [source, list(modules), targets, cases]):
         raise ChallengeRejectedError(reason)
-    return source
+    return source + extra
 
 
 def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -303,7 +340,6 @@ def _challenge_issue(source: str, modules: list[str], targets: dict[str, list[st
         elif isinstance(node, ast.ImportFrom) and node.module == "runpy":
             runners.update({alias.asname or alias.name: alias.name for alias in node.names if alias.name in targets})
     product_access = set()
-    launch = False
     forbidden = {"skip", "skipIf", "skipUnless", "skipTest", "expectedFailure", "load_tests"}
     for node in ast.walk(tree):
         if ((isinstance(node, ast.Name) and node.id in forbidden)
@@ -319,7 +355,6 @@ def _challenge_issue(source: str, modules: list[str], targets: dict[str, list[st
                     kw.arg == "run_name" and isinstance(kw.value, ast.Constant) and kw.value.value == "__main__"
                     for kw in node.keywords
                 ):
-                    launch = True
                     product_access.add(node)
                 if name == "run_path" and (not modules or target.removeprefix("/workspace/") in modules):
                     product_access.add(node)
@@ -362,8 +397,6 @@ def _challenge_issue(source: str, modules: list[str], targets: dict[str, list[st
                 tests.add((cls.name, method.name))
     if len(tests) < 2:
         return "methods"
-    if targets and not launch:
-        return "launch"
     if not product_access and not any(names & loads for names in bindings.values()):
         return "product"
     return ""

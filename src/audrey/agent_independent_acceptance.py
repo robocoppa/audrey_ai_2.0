@@ -17,9 +17,8 @@ from audrey.agent_dispatch import (
     authorize_agent_tool,
 )
 from audrey.agent_independent_author import (
-    AUTHOR_FORMAT,
-    CASE_FORMAT,
     ChallengeRejectedError,
+    author_format,
     author_messages,
     parse_challenge,
 )
@@ -74,12 +73,12 @@ def independent_context(record: dict, snapshot: dict) -> dict:
 async def _author(
     record: dict, files: dict, *, clarifications: list, instructions: str,
     generate: Callable[[list[dict], dict], Awaitable[str]],
-) -> str:
+) -> tuple[str, bool]:
     # Retry only drafts that have never been run. Once pinned, a failing check
     # must drive a product repair, never a replacement set of easier checks.
     rejection = None
-    for attempt, schema in enumerate((AUTHOR_FORMAT, AUTHOR_FORMAT, CASE_FORMAT), 1):
-        cases = schema is CASE_FORMAT
+    for attempt, cases in enumerate((False, False, True), 1):
+        schema = author_format(files, cases=cases)
         try:
             messages = await asyncio.to_thread(
                 author_messages, record["objective"], files, directions=record.get("directions", []),
@@ -96,7 +95,8 @@ async def _author(
             ) from None
         response = await generate(messages, schema)
         try:
-            return await asyncio.to_thread(parse_challenge, response, files=files, cases=cases)
+            source = await asyncio.to_thread(parse_challenge, response, files=files, cases=cases)
+            return source, "launch" in schema["required"]
         except ChallengeRejectedError as error:
             rejection = error
             logger.warning("Agent independent draft rejected task=%s draft=%d reason=%s",
@@ -147,11 +147,11 @@ async def ensure_independent_checks(
     source = pin.get("source")
     if not source:
         check_current()
-        source = await _author(
+        source, require_launch = await _author(
             live, tested["files"], clarifications=clarifications, instructions=instructions, generate=generate,
         )
         with store._lock, write_transaction(store._conn):
-            store.agents.record_independent_check(current(), revision, digest, source)
+            store.agents.record_independent_check(current(), revision, digest, source, require_launch=require_launch)
 
     await authorize_agent_tool("coding_workspace")
     async with agent_tool_execution("coding_workspace") as event:
@@ -165,6 +165,7 @@ async def ensure_independent_checks(
         with store._lock, write_transaction(store._conn):
             record = current()
             store.agents.record_independent_check(record, revision, digest, source, receipt)
+            receipt = record["independent_result"]
             store.agents.actions.annotate_workspace_locked(
                 record, action="test", revision=revision, outcome="passed", independent=receipt, event_seq=event.seq,
             )
@@ -172,9 +173,10 @@ async def ensure_independent_checks(
         if conflict := setup_review_conflict(live, revision):
             raise AgentStalledError(conflict)
         if not verified_digest(live, revision) and not release_repair(live, revision, "review"):
+            minimum = live["steps"][1]["independent_check"].get("minimum_tests", 2)
             raise AgentStalledError(
                 f"Independent checks could not verify revision {revision} ({receipt['status']}, "
-                f"{receipt['tests_run']} run, {receipt['skipped']} skipped). Two executed checks and no skips "
+                f"{receipt['tests_run']} run, {receipt['skipped']} skipped). At least {minimum} checks and no skips "
                 "are required. See Independent checks. Resume to retry the same checks or change direction "
                 "to clarify the requirements. No verified ZIP was published."
             )
