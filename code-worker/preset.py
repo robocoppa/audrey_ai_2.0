@@ -7,9 +7,12 @@ import sys
 import traceback
 import unittest
 from pathlib import Path
+from types import FunctionType
 from typing import override
 
 _HIDDEN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+_RUN = unittest.TestCase.run.__code__
+_CALL_SETUP = unittest.TestCase._callSetUp.__code__
 
 
 def _text(value, limit):
@@ -47,6 +50,28 @@ def _location(err):
     return path, line
 
 
+def _in_setup(test, test_id, modules, err):
+    """Recognize unittest's own setup call, even when a helper raises deeper down."""
+    cls = type(test)
+    path = modules.get(cls.__module__)
+    setup = vars(cls).get("setUp")
+    if (not path or not isinstance(setup, FunctionType) or isinstance(err[1], AssertionError)
+            or setup.__code__.co_filename != f"/workspace/{path}"
+            or setup.__code__.co_qualname != f"{cls.__qualname__}.setUp"
+            or test_id != f"{path}::{cls.__qualname__}.{test._testMethodName}"):
+        return False
+    # A test method could call setUp or even _callSetUp itself. Require the
+    # direct TestCase.run -> _callSetUp -> this class's setUp frame sequence.
+    tb = err[2]
+    while tb and tb.tb_frame.f_code is not _RUN:
+        tb = tb.tb_next
+    if not tb or tb.tb_frame.f_locals.get("self") is not test:
+        return False
+    call = tb.tb_next
+    return bool(call and call.tb_frame.f_code is _CALL_SETUP and call.tb_next
+                and call.tb_next.tb_frame.f_code is setup.__code__)
+
+
 class Diagnostics:
     """Record individual failures independently of unittest's console output."""
 
@@ -68,6 +93,8 @@ class Diagnostics:
                 "message": _text(str(err[1]), 240) if err else "A test marked expectedFailure passed.",
                 "path": path, "line": line,
             }
+            if kind == "error" and err and _in_setup(test, issue["test_id"], self.modules, err):
+                issue["in_setup"] = True
             size = len(json.dumps(issue, separators=(",", ":"), ensure_ascii=False).encode()) + bool(self.issues)
         except BaseException:  # noqa: BLE001 - custom IDs and exception formatters can themselves fail
             return  # Count the missing diagnostic without altering the test outcome.
@@ -146,4 +173,5 @@ def run():
     raise SystemExit(code)
 
 
-run()
+if __name__ == "__main__":
+    run()

@@ -108,6 +108,7 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         coding_permissions: task.coding_permissions ?? saved.coding_permissions,
         python_release: task.python_release ?? saved.python_release,
         require_release_approval: saved.require_release_approval,
+        allow_fixture_repairs: saved.allow_fixture_repairs,
         release_approval: sameRevision ? saved.release_approval : undefined,
         directions: saved.directions,
         file_inputs: task.file_inputs ?? saved.file_inputs,
@@ -765,6 +766,7 @@ function AgentTasksWorkspace({
             ...(coding.permissions.length < 3 ? { codingPermissions: coding.permissions } : {}),
             ...(coding.pythonRelease !== undefined ? { pythonRelease: coding.pythonRelease } : {}),
             ...(coding.requireReleaseApproval ? { requireReleaseApproval: true } : {}),
+            ...(coding.allowFixtureRepairs ? { allowFixtureRepairs: true } : {}),
           });
       } else if (requestedFileIds.length) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFileIds);
@@ -1026,7 +1028,8 @@ function AgentTasksWorkspace({
                     <div className="agents-detail-meta">
                       {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                       {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
-                      {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions} pythonRelease={selected.python_release} /> : null}
+                      {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions}
+                        pythonRelease={selected.python_release} allowFixtureRepairs={selected.allow_fixture_repairs} /> : null}
                       {taskNotice ? <span className="agents-task-notice" role="status">{taskNotice}</span>
                         : selected.status === "paused" && !selected.approval_pending ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
                     </div>
@@ -1221,7 +1224,7 @@ function AgentTestIssues({ issues }: { issues: AgentTestIssue[] }) {
   const groups = new Map<string, AgentTestIssue[]>();
   for (const issue of issues) {
     // Without a workspace frame, two tests with the same exception may be unrelated.
-    const key = JSON.stringify([issue.path ?? issue.test_id, issue.line, issue.exception]);
+    const key = JSON.stringify([issue.path ?? issue.test_id, issue.line, issue.exception, issue.in_setup]);
     const group = groups.get(key) ?? [];
     group.push(issue);
     groups.set(key, group);
@@ -1233,6 +1236,7 @@ function AgentTestIssues({ issues }: { issues: AgentTestIssue[] }) {
       return <details key={key} className="agents-step-details">
         <summary>
           <code>{first.path ? `${first.path}:${first.line}` : first.test_id}</code>
+          {first.in_setup && <code>setUp</code>}
           <bdi>{first.exception}</bdi>
           <span className="agents-step-save-action">{testCounts(failures, group.length - failures)}</span>
         </summary>

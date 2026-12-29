@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from audrey.agent_code_repair import _implementation
 from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
 from audrey.agent_coding_context import (
     AGENT_TOOL_RESULT_CHARS,
@@ -18,6 +19,7 @@ from audrey.agent_coding_context import (
     test_result_context,
 )
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
+from audrey.agent_fixture_repair import protected_tests, validate_trial
 from audrey.agent_independent_acceptance import independent_snapshot
 from audrey.agent_python_release import (
     archive_snapshot,
@@ -245,10 +247,17 @@ async def _test_revision(
         live, snapshot = current()
     if not snapshot["files"]:
         return {"error": "workspace_empty", "detail": "Save Python tests before running the test preset."}
+    fixture = None
     if trial is not None:
         if proposal is None or proposal.action != "replace":
             raise AgentDispatchStoppedError("The queued Python repair is invalid.")
         updated = _edit_text(snapshot, proposal)
+        if not _implementation(proposal.path):
+            state = release_repair(live, revision, binding.task["current_step"])
+            fixture = await asyncio.to_thread(validate_trial, snapshot, state, trial, updated)
+            if fixture is None:
+                return {"error": "repair_rejected", "detail": "The edit is outside the permitted test setup inputs."}
+            check_current()
         snapshot = {"revision": revision + 1, "files": {**snapshot["files"], proposal.path: updated}}
     # No SQLite lock, transaction or GPU permit is held while the guest runs.
     digest = acceptance = independent = None
@@ -272,11 +281,14 @@ async def _test_revision(
         record, _ = current()
         if trial is not None:
             reason = repair_rejection(record, receipt, acceptance, independent, target_ids=tuple(trial["target_ids"]))
+            if fixture and not reason:
+                reason = fixture.rejection(receipt, acceptance)
             if reason:
                 actions.annotate_workspace_locked(record, action="repair", revision=revision, outcome="discarded")
                 return {"error": "repair_rejected", "detail": f"{reason} The proposed edit was discarded."}
             store.agents.commit_workspace_repair_locked(
                 record, snapshot, suite=receipt, digest=digest, acceptance=acceptance, independent=independent,
+                fixture=fixture,
             )
         else:
             saved = store.agents.record_workspace_test(record, receipt, archive_sha256=digest, acceptance=acceptance)
@@ -347,9 +359,18 @@ def coding_workspace_handler(*, user_id: str | None):
                             raise CodingWorkspaceConflictError(head["revision"])
                         if request.action == "apply":
                             changes = {entry.path: entry.content for entry in request.changes}
+                            if live.get("python_release"):
+                                head = store.coding_workspaces.snapshot_locked(**owner)
                         else:
                             head = store.coding_workspaces.snapshot_locked(**owner)
                             changes = {request.path: _edit_text(head, request)}
+                        if live.get("python_release"):
+                            protected = protected_tests(live, head["files"])
+                            if any(head["files"].get(path) != changes[path] for path in protected.intersection(changes)):
+                                return {"error": "test_protected", "detail": (
+                                    "This test module is protected. No changes were saved. Add coverage in a new "
+                                    "module. Setup corrections require owner permission and a separate tested proposal."
+                                )}
                         snapshot = store.coding_workspaces.apply_locked(
                             **owner, expected_revision=request.expected_revision, changes=changes,
                         )

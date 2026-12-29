@@ -17,7 +17,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -55,6 +55,9 @@ from audrey.app_state.agent_projects import (
 from audrey.app_state.notifications import _agent_notice_title, insert_agent_notice
 from audrey.app_state.titles import fallback_conversation_title, normalize_agent_title
 from audrey.app_state.transactions import write_transaction
+
+if TYPE_CHECKING:
+    from audrey.agent_fixture_repair import FixtureTrial
 
 DEFAULT_LIMITS = {
     "max_operations": 96,
@@ -147,9 +150,14 @@ class WorkspaceTestIssue(BaseModel):
     message: str = Field(max_length=240)
     path: str | None = Field(min_length=1, max_length=200)
     line: int | None = Field(ge=1, le=65536)
+    in_setup: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_issue(self):
+        if "in_setup" in self.model_fields_set and (
+            not self.in_setup or self.kind != "error" or self.exception == "AssertionError"
+        ):
+            raise ValueError("Expected a test setup error.")
         if not self.test_id.strip() or not self.exception.strip() or any(
             _TEST_ISSUE_CONTROLS.search(text) for text in (self.test_id, self.exception, self.message)
         ):
@@ -399,6 +407,8 @@ class AgentsRepository:
                 record["python_release"] = work["python_release"]
                 if "independent_check" in work:
                     record["independent_acceptance"] = True
+                    if work.get("allow_fixture_repairs") is True:
+                        record["allow_fixture_repairs"] = True
                 if work.get("require_release_approval"):
                     record["require_release_approval"] = True
             if receipt := work.get("test_result"):
@@ -486,7 +496,8 @@ class AgentsRepository:
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
                                       "python_release", "release_check", "independent_check", "release_download", "directions",
-                                      "require_release_approval", "release_approval", "approval_report", "approval_direction",
+                                      "allow_fixture_repairs", "require_release_approval", "release_approval",
+                                      "approval_report", "approval_direction",
                                       "delivery_ready", "prior_work", "approval_notice", "review_continuation",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
                                       "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
@@ -500,6 +511,7 @@ class AgentsRepository:
             **({"coding_permissions": list(record["coding_permissions"])} if "coding_permissions" in record else {}),
             **({"python_release": record["python_release"]} if "python_release" in record else {}),
             **({"independent_acceptance": True} if record.get("independent_acceptance") else {}),
+            **({"allow_fixture_repairs": True} if record.get("allow_fixture_repairs") else {}),
             **({"directions": record["directions"]} if record.get("directions") else {}),
             **({"require_release_approval": True} if record.get("require_release_approval") else {}),
             **({"release_approval": approval} if approval else {}),
@@ -955,7 +967,10 @@ class AgentsRepository:
             return False
         if key not in state.tried_repairs:
             check = record["steps"][1]["independent_check" if state.independent else "release_check"]
-            check["tried_repairs"] = [*state.tried_repairs, key][-RECENT_WORK_RESULTS:]
+            # Keep room for one extra decision per diagnosed setup class.
+            # Otherwise a busy queue could evict the first rejected input and retry it forever.
+            history = RECENT_WORK_RESULTS + (len(state.receipt.get("issues", ())) if state.allow_fixture_repairs else 0)
+            check["tried_repairs"] = [*state.tried_repairs, key][-history:]
             self._save(record, revision=False)
         return True
 
@@ -1076,7 +1091,7 @@ class AgentsRepository:
 
     def commit_workspace_repair_locked(
         self, task: dict, snapshot: dict, *, suite: dict, digest: str,
-        acceptance: dict | None, independent: dict | None,
+        acceptance: dict | None, independent: dict | None, fixture: FixtureTrial | None = None,
     ) -> dict:
         """Advance one failed release to its tested replacement in a single write."""
         from audrey.agent_code_repair import _implementation
@@ -1111,11 +1126,16 @@ class AgentsRepository:
         path, old, new = edit["path"], edit["old_text"], edit["new_text"]
         text = head["files"].get(path, "")
         start = text.find(old)
-        if (head["revision"] != base or edit["action"] != "replace" or not _implementation(path)
+        if (head["revision"] != base or edit["action"] != "replace"
                 or not old.strip() or not new.strip() or old.rstrip() == new.rstrip()
                 or start < 0 or text.find(old, start + 1) >= 0):
             raise AgentTaskConflictError("The pending source replacement no longer matches.")
         changes = {path: text.replace(old, new, 1)}
+        if not _implementation(path) and (
+            not fixture or not fixture.matches(repair, command, text, changes[path])
+            or fixture.rejection(suite, acceptance)
+        ):
+            raise AgentTaskConflictError("The pending source replacement no longer matches a permitted setup repair.")
         revision = base + 1
         if snapshot != {"revision": revision, "files": {**head["files"], **changes}}:
             raise AgentTaskConflictError("The tested source differs from the pending repair.")
@@ -1128,6 +1148,8 @@ class AgentsRepository:
             raise AgentTaskConflictError("The repair test result belongs to another revision.")
         self._set_workspace_test(live, saved, digest, acceptance)
         work = live["steps"][1]
+        if fixture is not None:
+            work["release_check"]["last_setup_repair"] = revision
         pinned = work.get("independent_check", {}).get("source")
         if (bool(pinned) and passed(work["release_check"]["acceptance"])) != (independent is not None):
             raise AgentTaskConflictError("The independent checks changed during the repair.")
@@ -1227,7 +1249,7 @@ class AgentsRepository:
         file_inputs=None, knowledge_file_sources=None, coding_workspace: bool = False,
         coding_permissions: list[CodingPermission] | None = None,
         python_release: str | None = None, require_release_approval: bool = False,
-        independent_acceptance: bool = False,
+        independent_acceptance: bool = False, allow_fixture_repairs: bool = False,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -1249,6 +1271,8 @@ class AgentsRepository:
             raise AgentTaskError("Publication approval requires a verified Python ZIP.")
         if type(independent_acceptance) is not bool or (independent_acceptance and python_release is None):
             raise AgentTaskError("Independent acceptance requires a verified Python ZIP.")
+        if type(allow_fixture_repairs) is not bool or (allow_fixture_repairs and not independent_acceptance):
+            raise AgentTaskError("Fixture repairs require a verified Python ZIP with independent checks.")
         if python_release is not None:
             validate_python_release(python_release, coding_workspace=coding_workspace, coding_permissions=permissions)
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
@@ -1288,6 +1312,7 @@ class AgentsRepository:
                 if (record["coding_workspace"] != coding_workspace
                         or record.get("python_release") != python_release
                         or record.get("require_release_approval", False) != require_release_approval
+                        or record.get("allow_fixture_repairs", False) != allow_fixture_repairs
                         or list(record.get("coding_permissions", CODING_PERMISSIONS)) != permissions):
                     raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
@@ -1327,6 +1352,8 @@ class AgentsRepository:
                     work_step["python_release"] = python_release
                     if independent_acceptance:
                         work_step["independent_check"] = {}
+                    if allow_fixture_repairs:
+                        work_step["allow_fixture_repairs"] = True
                     if require_release_approval:
                         work_step["require_release_approval"] = True
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"

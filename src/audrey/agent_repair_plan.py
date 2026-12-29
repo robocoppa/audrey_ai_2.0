@@ -19,6 +19,7 @@ from audrey.agent_code_repair import (
     validated_line_edit,
     validated_release_edit,
 )
+from audrey.agent_fixture_repair import FixtureDecision, fixture_decisions
 from audrey.agent_python_release import ReleaseRepair
 
 
@@ -63,6 +64,7 @@ class RepairPlan:
         if not state.receipt or snapshot["revision"] != state.revision or not state.receipt.get("current"):
             raise ValueError("A repair requires a current failure.")
         self.snapshot = snapshot
+        self.state = state
         self.receipt = state.receipt
         self.repeats = state.repeats
         self.tried = set(state.tried_repairs)
@@ -80,7 +82,10 @@ class RepairPlan:
             return False
         return self.repeats > sum(1 for _ in release_repair_targets(self.snapshot, self.receipt, []))
 
-    def decisions(self, *, after_investigation: bool, reads: list) -> Iterator[RepairDecision]:
+    def decisions(self, *, after_investigation: bool, reads: list) -> Iterator[RepairDecision | FixtureDecision]:
+        # Check malformed inputs before proposing changes to a possibly correct guard.
+        if not after_investigation and self.state.allow_fixture_repairs:
+            yield from fixture_decisions(self.snapshot, self.state)
         # Bind the proposed edit and the progress check to the same site.
         # An improvement in an unrelated group cannot validate this repair.
         if after_investigation and reads:

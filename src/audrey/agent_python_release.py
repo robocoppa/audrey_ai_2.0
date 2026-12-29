@@ -66,6 +66,8 @@ def _failure_signature(result: dict) -> str:
 def record_release_failure(work: dict, check: dict, suite: dict) -> None:
     """Commit progress with the worker results, independent of reports and checkpoint retention."""
     prior = work.get("release_check", {})
+    if prior.get("last_setup_repair"):
+        check["last_setup_repair"] = prior["last_setup_repair"]
     result = _failure(suite, check["acceptance"])
     if not result:
         previous = prior.get("failure")
@@ -103,6 +105,7 @@ class ReleaseRepair:
     repeats: int = 0
     tried_repairs: tuple[str, ...] = ()
     independent: bool = False
+    allow_fixture_repairs: bool = False
 
 
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
@@ -123,7 +126,10 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
     if check:
         repeats = check.get("repeats", 0)
         action = "investigate" if repeats or not receipt.get("issues") else "repair"
-        return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())), independent)
+        allow_setup = (not independent and record.get("independent_acceptance") is True
+                       and record.get("allow_fixture_repairs") is True)
+        return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())),
+                             independent, allow_setup)
     # An interrupted edit may predate the paired edit + test queue. Never
     # apply an old diagnosis to, or automatically test, another agent's edit.
     active = next(step for step in record["steps"] if step["id"] == stage)
@@ -266,6 +272,8 @@ def verification_report(record: dict, revision: int, report: str) -> str:
     if independent and verified_digest(record, revision):
         counts += f" · {independent['receipt']['tests_run']} independent checks passed"
     counts += " · No skips"
+    if setup := check.get("last_setup_repair"):
+        counts += f"\n\nAudrey corrected a test setup input at revision {setup}. The repair left all assertions unchanged."
     if failed := check.get("failure"):
         errors = failed["errors"]
         counts += (f"\n\nChecks failed at revision {failed['revision']} "

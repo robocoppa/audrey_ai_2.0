@@ -4,7 +4,10 @@ export interface AgentCodingDraft {
   permissions: CodingPermission[];
   pythonRelease?: string;
   requireReleaseApproval?: true;
+  allowFixtureRepairs?: true;
 }
+
+const repairHelp = "Existing test modules are protected. Only a literal input in a failing class’s setUp can be corrected after testing. Assertions stay locked.";
 
 const modes: { label: string; permissions: CodingPermission[]; help: string }[] = [
   { label: "Edit and test", permissions: ["edit", "test", "export"], help: "The agent can change the Project’s code and run Python unit tests in isolation." },
@@ -18,12 +21,15 @@ function modeFor(permissions: CodingPermission[]) {
     && mode.permissions.includes("test") === permissions.includes("test"))!;
 }
 
-export function AgentCodingBadge({ permissions, pythonRelease }: { permissions?: CodingPermission[]; pythonRelease?: string }) {
+export function AgentCodingBadge({ permissions, pythonRelease, allowFixtureRepairs }: Partial<AgentCodingDraft>) {
   const restricted = permissions && permissions.length < 3;
-  return <span className="agents-status agents-coding-badge">
-    Coding workspace{restricted ? ` · ${modeFor(permissions).label} · Exports ${permissions.includes("export") ? "on" : "off"}` : ""}
-    {pythonRelease && <span className="agents-release-request" title={pythonRelease}>· Verify {pythonRelease}</span>}
-  </span>;
+  return <>
+    <span className="agents-status agents-coding-badge">
+      Coding workspace{restricted ? ` · ${modeFor(permissions).label} · Exports ${permissions.includes("export") ? "on" : "off"}` : ""}
+      {pythonRelease && <span className="agents-release-request" title={pythonRelease}>· Verify {pythonRelease}</span>}
+    </span>
+    {pythonRelease && allowFixtureRepairs && <span className="agents-status" title={repairHelp}>Test setup repairs allowed</span>}
+  </>;
 }
 
 export function AgentCodingOptions({ value, disabled, onChange }: {
@@ -66,15 +72,20 @@ export function AgentCodingOptions({ value, disabled, onChange }: {
         </label>
         <label>
           <input type="checkbox" disabled={disabled} checked={Boolean(value.requireReleaseApproval)} aria-describedby="agent-coding-workspace-help"
-            onChange={(event) => onChange({ permissions: value.permissions, pythonRelease: release,
-              ...(event.target.checked ? { requireReleaseApproval: true } : {}) })} />
+            onChange={(event) => onChange({ ...value, requireReleaseApproval: event.target.checked || undefined })} />
           Ask before publishing
+        </label>
+        <label title={repairHelp}>
+          <input type="checkbox" disabled={disabled} checked={Boolean(value.allowFixtureRepairs)} aria-describedby="agent-test-setup-help"
+            onChange={(event) => onChange({ ...value, allowFixtureRepairs: event.target.checked || undefined })} />
+          Allow test setup repairs
         </label>
       </div>}
     </div> : null}
     {invalid && <p id="agent-release-error" role="alert">Use a filename ending in .zip, up to 180 characters, without folders or reserved names.</p>}
     <p id="agent-coding-workspace-help">{release !== undefined
-      ? <>Audrey runs the ZIP’s full suite and replays <code>test_acceptance.py</code> from the project root. A local reviewer writes independent checks against your request. All three runs must finish with no failures or skips. {value?.requireReleaseApproval && "Only the approved ZIP can be saved to My Files."}</>
+      ? <>Audrey runs the suite, replays <code>test_acceptance.py</code> from the project root and runs a local reviewer’s independent checks. All three must finish with no failures or skips. {value?.requireReleaseApproval && "Only the approved ZIP can be saved to My Files."}</>
       : mode?.help ?? "Choose how the agent uses your Project’s code. It can run Python unit tests in an isolated environment without internet access or extra packages."}</p>
+    {release !== undefined && <p id="agent-test-setup-help" hidden={!value?.allowFixtureRepairs}>{repairHelp}</p>}
   </div>;
 }

@@ -22,9 +22,10 @@ A person picks a **model choice**: Auto, Fast, Deep, Research, Private, or a
 specific model by name. Most of those aren't models at all. They are routing
 choices that Audrey's pipeline turns into a **concrete model**, a name Ollama
 knows: a model installed on this server, or a cloud model, whose name ends in
-`:cloud`. Which concrete model it becomes depends on the task, on which models
-are healthy right now, and on the configuration. The models themselves change
-often, which is why the lessons describe roles and rules rather than names.
+a `cloud` tag (`:cloud`, or a longer tag ending in `-cloud`). Which concrete
+model it becomes depends on the task, on which models are healthy right now,
+and on the configuration. The models themselves change often, which is why the
+lessons describe roles and rules rather than names.
 Only a **direct model** skips all that: It names one concrete model, which
 answers with no pipeline around it.
 
@@ -74,7 +75,7 @@ These are the files this lesson reads:
 Each entry in the model picker is a
 [`ServedModel`](../../src/audrey/model_catalog.py#L32): the id the browser
 sends, a label, and the target that runs it. Audrey's own workflows come
-first, from [`_WORKFLOWS`](../../src/audrey/model_catalog.py#L62), and each
+first, from [`_WORKFLOWS`](../../src/audrey/model_catalog.py#L66-L158), and each
 names a `protocol_model`, the routing choice the pipeline understands:
 
 ```python
@@ -92,25 +93,26 @@ _WORKFLOWS: tuple[ServedModel, ...] = (
 )
 ```
 
-[`configured_models`](../../src/audrey/model_catalog.py#L157) adds two more
+[`configured_models`](../../src/audrey/model_catalog.py#L161) adds two more
 kinds of entry. Private appears as one more workflow when
 `private_processing` is enabled in config; the next lesson explains what it
 changes. Direct models come from Ollama itself: For the browser app,
-[`discover_models`](../../src/audrey/model_catalog.py#L193) asks Ollama which
+[`discover_models`](../../src/audrey/model_catalog.py#L200) asks Ollama which
 models are installed and offers each one as a direct entry, with defaults
-from [`native_models`](../../config.yaml#L1538) (by default, only admins see
-them). If Ollama can't be reached, the configured list stands in, so Audrey's
-own workflows stay usable. The application caches the inventory and the
-admin's model settings for a short while, so a message doesn't have to ask
-Ollama for its model list and reread every setting. An admin's change to a
-model clears that cache at once, and the account's own status and groups are
-still checked on every request.
+from [`native_models`](../../config.yaml#L1452) (by default, only admins see
+them). The same settings name tags to leave out, such as embedding models,
+which can't answer a message. If Ollama can't be reached, the configured list
+stands in, so Audrey's own workflows stay usable. The application caches the
+inventory and the admin's model settings for a short while, so a message
+doesn't have to ask Ollama for its model list and reread every setting. An
+admin's change to a model clears that cache at once, and the account's own
+status and groups are still checked on every request.
 
 Then access.
-[`catalog_for_principal`](../../src/audrey/model_catalog.py#L238) applies the
+[`catalog_for_principal`](../../src/audrey/model_catalog.py#L252) applies the
 admin's settings for each entry (enabled or not, and which groups may use it)
 and keeps only what this account may use, through
-[`_model_allows`](../../src/audrey/model_catalog.py#L446):
+[`_model_allows`](../../src/audrey/model_catalog.py#L482):
 
 ```python
 def _model_allows(model: ServedModel, principal: Principal) -> bool:
@@ -131,7 +133,7 @@ of its groups.
 > **Concept spotlight — hiding is not enforcement.** The picker shows only
 > what an account may use, but the browser can send any id. So every run
 > checks again:
-> [`resolve_model`](../../src/audrey/model_catalog.py#L329) filters the
+> [`resolve_model`](../../src/audrey/model_catalog.py#L344) filters the
 > catalog for this account again and looks the requested id up in it, and a
 > model the account may not use gets 404, exactly as if it didn't exist
 > (Lesson 4 §2.5). Showing and allowing are separate steps, and only the
@@ -140,22 +142,35 @@ of its groups.
 ### 2.2 Startup builds the shared model objects
 
 Start in `lifespan`, at
-[`main.py:126`](../../src/audrey/main.py#L126). Lesson 5 read this function
+[`main.py:143`](../../src/audrey/main.py#L143). Lesson 5 read this function
 as startup code; this time, look only at the model layer:
 
 ```python
 default_timeout = float(cfg.timeouts.get("medium", 180))
-ollama = OllamaClient(cfg.env.ollama_host, default_timeout_s=default_timeout)
+gpu = cfg.raw.get("gpu", {})
+residency = GpuResidency.model_validate(gpu["residency"]) if "residency" in gpu else None
+ollama = OllamaClient(cfg.env.ollama_host, default_timeout_s=default_timeout, residency=residency)
 registry = ModelRegistry(cfg)
 health = HealthTracker()
-gpu_concurrency = int(cfg.raw.get("gpu", {}).get("concurrency", 1))
-gate = FairLocalGate(concurrency=gpu_concurrency)
+gpu_concurrency = int(gpu.get("concurrency", 1))
+...
+gate = FairLocalGate(
+    concurrency=gpu_concurrency,
+    ...
+)
 ```
 
+Two settings come from the `gpu` section of config. `concurrency` is how many
+local generations may use the GPU at once. `residency` is how long a local
+model stays loaded after its last call: The main local writer and the small
+model that classifies each request stay loaded longer, so the next turn
+usually finds them ready, and other local models are unloaded sooner. The
+gate's other settings are fair-scheduling rules a later lesson covers.
+
 `lifespan` then hands those objects to the graph at
-[`main.py:170`](../../src/audrey/main.py#L170) and stores them on
-`app.state` for the routes. Every request uses the same client, the same
-registry, the same health tracker and the same gate.
+[`main.py:196`](../../src/audrey/main.py#L196 'graph = build_graph(') and
+stores them on `app.state` for the routes. Every request uses the same client,
+the same registry, the same health tracker and the same gate.
 
 That matters most for health. If a model times out on one request, the next
 request should know to avoid it for a little while, and that works only
@@ -168,7 +183,7 @@ startup creates the model-layer objects once
 
 ### 2.3 `config.yaml` is the source of model pools
 
-Open [`model_registry`](../../config.yaml#L80). It is grouped by **task
+Open [`model_registry`](../../config.yaml#L152). It is grouped by **task
 type**: `code`, `reasoning`, `general` and `vl` (vision). Those come from the
 classification step a later lesson walks; nobody picks them directly.
 Audrey classifies the prompt, then asks the model layer for a model that fits
@@ -198,10 +213,10 @@ Location decides whether local GPU fairness applies.
 ```
 
 Further down, `config.yaml` defines the deep-panel pools:
-[`deep_panel`](../../config.yaml#L288),
+[`deep_panel`](../../config.yaml#L321),
 [`deep_panel_cloud`](../../config.yaml#L354),
-[`deep_panel_local`](../../config.yaml#L387) and
-[`deep_panel_research`](../../config.yaml#L521). A pool is a recipe rather
+[`deep_panel_local`](../../config.yaml#L388) and
+[`deep_panel_research`](../../config.yaml#L438). A pool is a recipe rather
 than a ranked menu: "for this choice and task type, run these workers, then
 this synthesizer." So there are three ways a model gets chosen:
 
@@ -216,7 +231,7 @@ share.
 
 ### 2.4 `ModelSpec`: one entry as Python data
 
-Open [`registry.py:15`](../../src/audrey/models/registry.py#L15):
+Open [`registry.py:15-16`](../../src/audrey/models/registry.py#L15-L16):
 
 ```python
 TaskType = Literal["code", "reasoning", "general", "vl"]
@@ -402,12 +417,13 @@ risking two models on a GPU that fits one.
 **5. A new model is installed in Ollama. Does it appear in the browser's model
 picker?**
 
-As a direct model, yes, for admins. For the browser app, `discover_models`
-asks Ollama which models are installed and offers each one as a direct
-entry, and `native_models` sets the defaults (by default only admins see
-them). An admin can then open it to other groups. Making it a candidate for
-Audrey's own workflows is a different change: It needs an entry in
-`model_registry` or a pool, with a priority and a location.
+As a direct model, yes, for admins, unless `native_models` lists its tag to
+leave out. For the browser app, `discover_models` asks Ollama which models
+are installed and offers each one as a direct entry, and `native_models` sets
+the defaults (by default only admins see them). An admin can then open it to
+other groups. Making it a candidate for Audrey's own workflows is a different
+change: It needs an entry in `model_registry` or a pool, with a priority and a
+location.
 
 
 ## When you're ready for the next lesson

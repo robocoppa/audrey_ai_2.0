@@ -241,6 +241,25 @@ describe("Project agent requests", () => {
     }
   });
 
+  it("opts into test setup repairs only for ZIPs with independent checks and keeps the permission in details", async () => {
+    const saved = { coding_workspace: true, python_release: "lib.zip", independent_acceptance: true, allow_fixture_repairs: true };
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(saved));
+    vi.stubGlobal("fetch", fetchMock);
+    const send = (options: Parameters<typeof createAgentTask>[5]) => createAgentTask("Ship", "id", "project", undefined, undefined, options);
+    await expect(send({ codingWorkspace: true, allowFixtureRepairs: true })).rejects.toThrow("Verify Python ZIP");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(send({ codingWorkspace: true, pythonRelease: "lib.zip", allowFixtureRepairs: true })).resolves.toEqual(saved);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      objective: "Ship", request_id: "id", project_id: "project", coding_workspace: true, python_release: "lib.zip", allow_fixture_repairs: true,
+    });
+    for (const invalid of [{ independent_acceptance: undefined }, { allow_fixture_repairs: false }, { allow_fixture_repairs: "true" }]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ ...saved, ...invalid }));
+      await expect(getAgentTask("owned")).rejects.toThrow("test setup permission");
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ summary: true, coding_workspace: true, allow_fixture_repairs: true }] }));
+    await expect(listAgentTasks()).rejects.toThrow("test setup permission");
+  });
+
   it("binds new directions and publication decisions to the saved task revision", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
     vi.stubGlobal("fetch", fetchMock);
@@ -795,6 +814,8 @@ describe("saved agent task requests", () => {
       return getAgentTask("owned");
     };
     expect((await read({})).test_result).toEqual(test);
+    const setup = { ...issue, kind: "error", exception: "ValueError", in_setup: true };
+    expect((await read({ issues: [issue, setup] })).test_result?.issues).toEqual([issue, setup]);
     expect((await read({ issues: [], omitted_issues: 3 })).test_result?.omitted_issues).toBe(3);
     for (const invalid of [
       { status: "error" }, { exit_code: 0 }, { failures: 0, errors: 0, issues: [], omitted_issues: 0 },
@@ -806,6 +827,8 @@ describe("saved agent task requests", () => {
     for (const invalid of [
       { path: "/pkg/parser.py" }, { path: "pkg/../parser.py" }, { path: "data.csv" },
       { path: null }, { line: null }, { line: 0 }, { line: 65537 }, { line: 2.5 },
+      { ...setup, kind: "failure" }, { ...setup, in_setup: false }, { ...setup, in_setup: "true" },
+      { ...setup, extra: true }, { ...setup, exception: "AssertionError" },
       { kind: "unknown" }, { test_id: "" }, { test_id: "x".repeat(301) }, { exception: "X".repeat(97) },
       { message: "\u202ereversed" }, { message: "line\nbreak" }, { message: "🌧".repeat(241) },
     ]) await expect(read({ issues: [{ ...issue, ...invalid }], omitted_issues: 2 })).rejects.toThrow("The saved test result could not be read.");

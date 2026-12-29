@@ -863,7 +863,23 @@ test.describe("workspace URLs", () => {
     const mode = page.getByRole("combobox", { name: "Workspace mode" });
     const exports = page.getByRole("checkbox", { name: "Allow file exports" });
     await expect(exports).toBeChecked();
+    await page.getByRole("checkbox", { name: "Verify Python ZIP" }).check();
+    const repairs = page.getByRole("checkbox", { name: "Allow test setup repairs" });
+    await expect(repairs).not.toBeChecked();
+    await page.getByRole("checkbox", { name: "Ask before publishing" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(repairs).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(repairs).toBeChecked();
+    await expect(page.getByText(/Existing test modules are protected/)).toBeVisible();
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 720 });
+      await repairs.scrollIntoViewIfNeeded();
+      await expect(repairs).toBeInViewport({ ratio: 1 });
+      expect(await page.locator(".agents-draft-scroll").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
     await mode.selectOption({ label: "Test only" });
+    await expect(repairs).toHaveCount(0);
     await expect(exports).not.toBeChecked();
     await mode.focus();
     await page.keyboard.press("Tab");

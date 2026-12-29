@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 27, 2026 · Steps 1–3 and 8 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 10 ready for Tower**
+**December 28, 2026 · Steps 1–3, 8 and 10 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 11 ready for Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -468,7 +468,7 @@ Each milestone ends with an observable result.
   - [ ] Check the earlier failure and save entries in Recent activity.
   - [ ] During overlapping work, check that a waiting job can take a turn
     and Review resumes without repeating a saved edit.
-- [ ] **10. Start from the existing Project's tests.**
+- [x] **10. Start from the existing Project's tests.**
   - [x] For a verified Python ZIP, test a nonempty workspace before the first
     Work decision. Recover pending actions first. Reuse the saved result
     across restarts and stop if the Project changes during the check.
@@ -477,8 +477,35 @@ Each milestone ends with an observable result.
     location. A partial fix must resolve a test at the selected location.
   - [x] Check recovery with missing tests, an unavailable worker, an
     interrupted acknowledgement and a competing edit in isolated tests.
-  - [ ] Confirm on Tower that a new Agent tests the existing revision before
-    editing and publishes the updated ZIP after all three checks pass.
+  - [x] On December 28, a new Agent extended Counter with `count_matching`.
+    Revision 5 passed the original three cases and five new ones, replayed
+    all eight successfully and passed four independent checks with no skips.
+    Audrey published `counter-v2.zip` from revision 5 on the first attempt.
+  - [x] Tower activity recorded a passing three-test replay at revision 2
+    at 10:09:14 AM, before the first Work model call at 10:09:16 AM and
+    the first saved edit at revision 3 at 10:09:22 AM.
+- [ ] **11. Correct faulty test setup without weakening the checks.**
+  - [x] Add **Allow test setup repairs** to independently verified Python
+    ZIP assignments. The option starts off. When enabled, ordinary edits
+    cannot change existing nonempty test modules. New coverage can go in
+    separate modules.
+  - [x] Identify errors during the test class's own `setUp` call, including
+    failures raised inside the implementation. Offer only literal input
+    values from a simple setup that calls a Project function or constructor.
+    Keep assertions and the independent reviewer's tests unchanged.
+  - [x] Recheck the proposed input on recovery. Test a disposable copy and
+    discard changes that leave a targeted test failing, alter the test count,
+    skip tests or regress previously passing checks. Record the saved repair
+    revision in the verified ZIP report. Offline checks covered interruption
+    before commit and fallback to an implementation fix after a rejected trial.
+  - [x] Inspect the saved Anansi Station revision 24 archive as text. Using
+    simulated setup markers for the five reported errors, the scanner found
+    the three layout rows at lines 37–39 of `anansi_station/tests.py`.
+    This checked the sibling import and the repair prompt without running
+    or editing the game.
+  - [ ] On Tower, verify that a shared setup error leads to one saved input
+    correction and a ZIP from the revision that passed the full suite,
+    acceptance replay and independent checks. Inspect the downloaded source.
 
 ## First implementation and framework decision
 

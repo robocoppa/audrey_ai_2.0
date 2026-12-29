@@ -80,11 +80,14 @@ def _check_issues(result: dict, files: dict[str, str]) -> None:
             or len(json.dumps(issues, ensure_ascii=False, separators=(",", ":")).encode()) > 16384):
         raise ValueError
     remaining = {"failure": result["failures"], "error": result["errors"]}
+    fields = {"test_id", "kind", "exception", "message", "path", "line"}
     for issue in issues:
-        if not isinstance(issue, dict) or issue.keys() != {"test_id", "kind", "exception", "message", "path", "line"}:
+        if not isinstance(issue, dict) or issue.keys() not in (fields, fields | {"in_setup"}):
             raise ValueError
         kind = issue["kind"]
         if kind not in ("failure", "error") or not remaining[kind]:
+            raise ValueError
+        if "in_setup" in issue and (issue["in_setup"] is not True or kind != "error" or issue["exception"] == "AssertionError"):
             raise ValueError
         remaining[kind] -= 1
         for field, limit in (("test_id", 300), ("exception", 96), ("message", 240)):

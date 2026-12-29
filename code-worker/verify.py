@@ -89,6 +89,7 @@ class Later(unittest.TestCase):
     assert (noisy["errors"], noisy["failures"], noisy["omitted_issues"]) == (2, 1, 0)
     assert [row["line"] for row in noisy["issues"]] == [4, 4, 10]
     assert noisy["issues"][0]["message"] == "bad shared data"
+    assert [row.get("in_setup") for row in noisy["issues"]] == [True, True, None]
     other = await run_job({
         "a_test.py": "import missing_dependency",
         "loader_test.py": "def load_tests(*args): raise ValueError('discovery failed')",
@@ -118,6 +119,28 @@ class Methods(unittest.TestCase):
         ("pkg/test_more.py::Methods.test_table (row=1)", "pkg/test_more.py"),
         ("pkg/test_more.py::Methods.test_table (row=2)", "pkg/helper.py"),
     ], other
+    assert all("in_setup" not in issue for issue in other["issues"])
+    fixtures = await run_job({
+        "lib.py": "def build(): raise ValueError('invalid data')",
+        "tests.py": """import unittest
+from lib import build
+class Fixture(unittest.TestCase):
+    def setUp(self): self.obj = build()
+    def test_value(self): pass
+class Direct(unittest.TestCase):
+    def setUp(self):
+        if hasattr(self, 'ready'): build()
+        self.ready = True
+    def test_repeat(self): self.setUp()
+class Assertion(unittest.TestCase):
+    def setUp(self): self.fail("unexpected")
+    def test_fail(self): pass
+""",
+    })
+    assert (fixtures["errors"], fixtures["failures"], fixtures["omitted_issues"]) == (2, 1, 0), fixtures
+    assert [issue["test_id"] for issue in fixtures["issues"] if issue.get("in_setup")] == [
+        "tests.py::Fixture.test_value",
+    ], fixtures
     many = await run_job({"test_many.py": """import unittest
 class Many(unittest.TestCase):
     def test_table(self):

@@ -644,6 +644,7 @@ export interface AgentWorkCheckpoint {
 export interface AgentTestIssue {
   test_id: string;
   kind: "failure" | "error";
+  in_setup?: true;
   exception: string;
   message: string;
   path: string | null;
@@ -698,6 +699,7 @@ export interface AgentTask {
   coding_permissions?: CodingPermission[];
   python_release?: string;
   require_release_approval?: true;
+  allow_fixture_repairs?: true;
   approval_pending?: true;
   release_approval?: AgentReleaseApproval;
   directions?: Array<{ instruction: string; created_at: string }>;
@@ -877,7 +879,8 @@ function validTestIssues(test: AgentTestResult | AgentAcceptanceResult): boolean
     || issues.length + omitted !== test.failures + test.errors) return false;
   let failures = 0;
   for (const issue of issues) {
-    if (!issue || typeof issue !== "object" || Object.keys(issue).length !== 6
+    if (!issue || typeof issue !== "object" || Object.keys(issue).length !== (issue.in_setup === true ? 7 : 6)
+      || (issue.in_setup !== undefined && (issue.in_setup !== true || issue.kind !== "error" || issue.exception === "AssertionError"))
       || (issue.kind !== "failure" && issue.kind !== "error")
       || !issueText(issue.test_id, 300) || !issue.test_id.trim()
       || !issueText(issue.exception, 96) || !issue.exception.trim()
@@ -940,6 +943,9 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   }
   if (task?.independent_acceptance !== undefined && (task.independent_acceptance !== true || !task.python_release || task.summary)) {
     throw new ApiError(502, "The independent check requirement could not be read. Refresh this agent.");
+  }
+  if (task?.allow_fixture_repairs !== undefined && (task.allow_fixture_repairs !== true || !task.independent_acceptance)) {
+    throw new ApiError(502, "The saved test setup permission could not be read. Refresh this agent.");
   }
   if (!validReleaseApproval(task)) {
     throw new ApiError(502, "The saved ZIP approval could not be read. Refresh this agent.");
@@ -1060,7 +1066,13 @@ export function getAgentTask(taskId: string, signal?: AbortSignal): Promise<Agen
 
 export function createAgentTask(
   objective: string, requestId: string, projectId?: string | null, origin?: { id: string; revision: number },
-  fileIds?: string[], options?: { codingWorkspace?: boolean; codingPermissions?: CodingPermission[]; pythonRelease?: string; requireReleaseApproval?: boolean },
+  fileIds?: string[], options?: {
+    codingWorkspace?: boolean;
+    codingPermissions?: CodingPermission[];
+    pythonRelease?: string;
+    requireReleaseApproval?: boolean;
+    allowFixtureRepairs?: boolean;
+  },
 ): Promise<AgentTask> {
   if (options?.codingWorkspace && !projectId) {
     return Promise.reject(new ApiError(422, "Choose a Project for the coding workspace."));
@@ -1075,6 +1087,9 @@ export function createAgentTask(
   if (options?.requireReleaseApproval && !options.pythonRelease) {
     return Promise.reject(new ApiError(422, "Enable Verify Python ZIP before requiring approval."));
   }
+  if (options?.allowFixtureRepairs && !options.pythonRelease) {
+    return Promise.reject(new ApiError(422, "Enable Verify Python ZIP before allowing test setup repairs."));
+  }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
     return Promise.reject(new ApiError(422, "Choose up to three files from the selected Project."));
@@ -1088,6 +1103,7 @@ export function createAgentTask(
       ...(options?.codingWorkspace ? { coding_workspace: true } : {}),
       ...(options?.pythonRelease !== undefined ? { python_release: options.pythonRelease } : {}),
       ...(options?.requireReleaseApproval ? { require_release_approval: true } : {}),
+      ...(options?.allowFixtureRepairs ? { allow_fixture_repairs: true } : {}),
       ...(permissions && permissions.length < CODING_PERMISSIONS.length ? { coding_permissions: permissions } : {}) }),
   }).then(readAgentTaskFiles);
 }

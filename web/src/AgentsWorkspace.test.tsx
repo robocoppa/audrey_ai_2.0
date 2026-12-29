@@ -630,9 +630,10 @@ describe("AgentsWorkspace", () => {
     const issue: api.AgentTestIssue = { test_id: "Suite.test_one", kind: "error", exception: "ValueError",
       path: "pkg/setup.py", line: 17, message: "<img src='https://example.com/image'>" };
     const saved = task({ coding_workspace: true, test_result: {
-      ...pythonTests, status: "failed", current: false, tests_run: 5, failures: 1, errors: 4, skipped: 0,
+      ...pythonTests, status: "failed", current: false, tests_run: 6, failures: 1, errors: 5, skipped: 0,
       exit_code: 1, output: "Tail only", truncated: true, omitted_issues: 1, issues: [
         issue, { ...issue, test_id: "Suite.test_two", message: "[open](https://example.com)" },
+        { ...issue, test_id: "SetupSuite.test_one", in_setup: true },
         { ...issue, test_id: "Suite.test_three", kind: "failure", exception: "AssertionError" },
         { ...issue, test_id: "TestImport", message: "", path: null, line: null },
       ],
@@ -642,15 +643,17 @@ describe("AgentsWorkspace", () => {
     render(<AgentsWorkspace />);
     const card = await screen.findByRole("group", { name: "Python tests" });
     expect(card).toHaveTextContent("Out of date");
-    expect(card).toHaveTextContent("Revision 7 · Failed · 5 tests · 1 failure · 4 errors");
+    expect(card).toHaveTextContent("Revision 7 · Failed · 6 tests · 1 failure · 5 errors");
     fireEvent.click(within(card).getByText("Details"));
     const issues = within(card).getByRole("region", { name: "Test failures and errors" });
-    expect(within(issues).getAllByRole("group")).toHaveLength(3);
+    expect(within(issues).getAllByRole("group")).toHaveLength(4);
+    expect(within(issues).getByText("setUp")).toBeVisible();
     expect(within(card).getByText("1 issue omitted from the list.")).toBeVisible();
     expect(within(issues).getByText("Suite.test_one")).not.toBeVisible();
     fireEvent.click(within(issues).getByText("2 errors"));
     expect(within(issues).getByText("Suite.test_one")).toBeVisible();
     expect(within(issues).getByText("Suite.test_two")).toBeVisible();
+    expect(within(issues).getByText("SetupSuite.test_one")).not.toBeVisible();
     expect(within(issues).getByText("Suite.test_three")).not.toBeVisible();
     expect(issues).toHaveTextContent(issue.message);
     expect(card.querySelector("img, a")).toBeNull();
@@ -1013,6 +1016,7 @@ describe("AgentsWorkspace", () => {
     const workspace = () => screen.getByRole("checkbox", { name: "Coding workspace" });
     const verify = () => screen.getByRole("checkbox", { name: "Verify Python ZIP" });
     const ask = () => screen.getByRole("checkbox", { name: "Ask before publishing" });
+    const repair = () => screen.getByRole("checkbox", { name: "Allow test setup repairs" });
     const mode = () => screen.getByRole("combobox", { name: "Workspace mode" });
     const exports = () => screen.getByRole("checkbox", { name: "Allow file exports" });
     fireEvent.click(await screen.findByRole("checkbox", { name: "Coding workspace" }));
@@ -1020,13 +1024,21 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(verify());
     expect(verify()).toHaveAccessibleDescription(/test_acceptance.py.*project root.*local reviewer.*independent checks.*no failures or skips/);
     expect(ask()).not.toBeChecked();
+    expect(repair()).not.toBeChecked();
+    expect(repair()).toHaveAccessibleDescription(/test modules are protected.*literal input.*setUp.*Assertions/);
+    fireEvent.click(repair());
+    expect(screen.getByText(/literal input.*setUp/)).toBeVisible();
     fireEvent.click(ask());
+    expect(repair()).toBeChecked();
     expect(ask()).toHaveAccessibleDescription(/Only the approved ZIP can be saved to My Files/);
     fireEvent.click(verify());
     expect(screen.queryByRole("checkbox", { name: "Ask before publishing" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Allow test setup repairs" })).toBeNull();
     fireEvent.click(verify());
     expect(ask()).not.toBeChecked();
+    expect(repair()).not.toBeChecked();
     fireEvent.click(ask());
+    fireEvent.click(repair());
     expect(screen.getByRole("textbox", { name: "ZIP filename" })).toHaveValue("release.zip");
     fireEvent.click(exports());
     expect(screen.queryByRole("checkbox", { name: "Verify Python ZIP" })).toBeNull();
@@ -1035,6 +1047,7 @@ describe("AgentsWorkspace", () => {
     expect(verify()).not.toBeChecked();
     fireEvent.click(verify());
     expect(ask()).not.toBeChecked();
+    expect(repair()).not.toBeChecked();
     fireEvent.change(mode(), { target: { value: "Edit only" } });
     expect(screen.queryByRole("checkbox", { name: "Verify Python ZIP" })).toBeNull();
     fireEvent.change(mode(), { target: { value: "Edit and test" } });
@@ -1052,15 +1065,17 @@ describe("AgentsWorkspace", () => {
     expect(verify()).not.toBeChecked();
   });
 
-  it("binds verification, approval and the filename to retry identity and shows the saved request through list refresh", async () => {
+  it("binds verification, approval, setup repairs and the filename to retry identity across list refreshes", async () => {
     const objective = "Build a small library.";
-    const saved = task({ objective, project_context: projectContext, coding_workspace: true, python_release: "demo.zip", require_release_approval: true });
+    const saved = task({ objective, project_context: projectContext, coding_workspace: true, python_release: "demo.zip",
+      require_release_approval: true, allow_fixture_repairs: true, independent_acceptance: true });
     vi.spyOn(api, "getProject").mockResolvedValue(project);
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     const create = vi.spyOn(api, "createAgentTask")
       .mockRejectedValueOnce(new TypeError("Default response lost."))
       .mockRejectedValueOnce(new TypeError("Custom response lost."))
       .mockRejectedValueOnce(new TypeError("Approval response lost."))
+      .mockRejectedValueOnce(new TypeError("Repair response lost."))
       .mockImplementationOnce(async () => { vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] }); return saved; });
     render(<AgentsWorkspace composerProjectRequest={{ project, serial: 1 }} />);
     fireEvent.click(await screen.findByRole("checkbox", { name: "Coding workspace" }));
@@ -1086,14 +1101,21 @@ describe("AgentsWorkspace", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Approval response lost.");
     expect(create.mock.calls[2][1]).not.toEqual(create.mock.calls[1][1]);
     expect(create.mock.calls[2][5]).toEqual({ codingWorkspace: true, pythonRelease: "demo.zip", requireReleaseApproval: true });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Allow test setup repairs" }));
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Repair response lost.");
+    expect(create.mock.calls[3][1]).not.toEqual(create.mock.calls[2][1]);
+    expect(create.mock.calls[3][5]).toEqual({ ...create.mock.calls[2][5], allowFixtureRepairs: true });
     fireEvent.click(submit);
     expect(await screen.findByText("· Verify demo.zip")).toBeVisible();
-    expect(create.mock.calls[3]).toEqual(create.mock.calls[2]);
+    expect(create.mock.calls[4]).toEqual(create.mock.calls[3]);
+    expect(screen.getByText("Test setup repairs allowed")).toBeVisible();
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task({ summary: true, coding_workspace: true, revision: 3 })] });
     vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh agents" })).toBeEnabled());
     expect(screen.getByText("· Verify demo.zip")).toBeVisible();
+    expect(screen.getByText("Test setup repairs allowed")).toBeVisible();
     expect(screen.getByText(/Publishing the verified ZIP requires your approval/)).toBeVisible();
     agentSection("New");
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));

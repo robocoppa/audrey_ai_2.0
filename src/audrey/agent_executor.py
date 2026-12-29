@@ -1563,6 +1563,12 @@ class ResearchAgentExecutor:
                 "Audrey handles the ZIP automatically after Review. Do not call create_file for the ZIP "
                 "or claim it was published. Summarize the implemented behavior and any limitations."
             )})
+            if live_task.get("allow_fixture_repairs"):
+                messages.insert(-1, {"role": "system", "content": (
+                    "Existing test modules are protected. Write any new test module in full in one edit. "
+                    "Use separate new modules for added coverage. Audrey tests eligible setup input "
+                    "corrections separately after a recorded setUp error. Never bypass the test protections."
+                )})
             if live_task.get("independent_acceptance"):
                 messages.insert(-1, {"role": "system", "content": (
                     "After the packaged suite and replay, Audrey checks real usage independently in Review. "
@@ -1893,7 +1899,7 @@ class ResearchAgentExecutor:
                     return independent_problem(live)
             return None
 
-        async def repair_handoff(revision: int, *, already_tested: bool, edited: bool):
+        async def repair_handoff(revision: int, *, already_tested: bool, edited: bool, fixture=False):
             """Return control at a tested revision without waiting for a narrative."""
             blocked = await check_release(revision, already_tested=already_tested)
             if blocked:
@@ -1910,6 +1916,9 @@ class ResearchAgentExecutor:
                 label = "Python repair verified"
                 summary = f"Revision {revision}. The Python suite and separate acceptance run passed."
                 next_step = "Check the remaining requirements against this revision and finish the report."
+            if fixture:
+                label = "Test setup repaired"
+                summary = f"One setup input changed. Assertions were preserved. {summary}"
             if step_id == "review":
                 return AgentReviewRepair(next_step, edited_revision=revision if edited else None, reviewed_revision=revision)
             return AgentWorkCheckpoint(label=label, summary=summary, next_step=next_step)
@@ -1952,14 +1961,16 @@ class ResearchAgentExecutor:
                     await authorize()
                     edit = await decision.validate(response, snapshot)
                     if not edit and not repair_fallback:
-                        repair_fallback = "The local model proposed no valid implementation edit."
+                        repair_fallback = "The local model proposed no valid edit."
                 if edit:
                     reply = await workflow.repair_and_test(
                         edit, dispatch_native, key=key, target_ids=decision.target_ids(plan.receipt),
                     )
                     revision = binding.edited_revision
                     if not reply.is_error and revision is not None:
-                        return await repair_handoff(revision, already_tested=True, edited=True)
+                        return await repair_handoff(
+                            revision, already_tested=True, edited=True, fixture=decision.strategy == "fixture",
+                        )
                     rejection = json.loads(reply.content)
                     repair_fallback = (rejection["detail"] if rejection.get("error") == "repair_rejected"
                                        else "The workspace rejected the proposed repair.")
