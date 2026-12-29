@@ -6,6 +6,7 @@ Only the isolated worker sees the disposable overlay as executable input.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 
 from audrey.agent_coding_context import release_repair_source, test_result_context
@@ -15,7 +16,13 @@ from audrey.agent_dispatch import (
     agent_tool_execution,
     authorize_agent_tool,
 )
-from audrey.agent_independent_author import author_messages, parse_challenge
+from audrey.agent_independent_author import (
+    AUTHOR_FORMAT,
+    CASE_FORMAT,
+    ChallengeRejectedError,
+    author_messages,
+    parse_challenge,
+)
 from audrey.agent_python_release import (
     archive_snapshot,
     release_repair,
@@ -27,6 +34,7 @@ from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import CODING_PERMISSIONS
 from audrey.app_state.transactions import write_transaction
 
+logger = logging.getLogger(__name__)
 _ROOT_TEST = "test_acceptance.py"
 _CHANGED = "The Project changed during independent checks. Review the latest source before exporting."
 _REPAIR = (
@@ -64,39 +72,46 @@ def independent_context(record: dict, snapshot: dict) -> dict:
 
 async def _author(
     record: dict, files: dict, *, clarifications: list, instructions: str,
-    generate: Callable[[list[dict]], Awaitable[str]],
+    generate: Callable[[list[dict], dict], Awaitable[str]],
 ) -> str:
-    try:
-        messages = await asyncio.to_thread(
-            author_messages, record["objective"], files, directions=record.get("directions", []),
-            clarifications=clarifications, instructions=instructions,
-        )
-    except ValueError:
-        raise AgentStalledError(
-            "The independent reviewer could not prepare a bounded view of the public interfaces. "
-            "The saved source is retained. No verified ZIP was published."
-        ) from None
-    for attempt in range(2):
-        response = await generate(messages)
+    # Retry only drafts that have never been run. Once pinned, a failing check
+    # must drive a product repair, never a replacement set of easier checks.
+    rejection = None
+    for attempt, schema in enumerate((AUTHOR_FORMAT, AUTHOR_FORMAT, CASE_FORMAT), 1):
+        cases = schema is CASE_FORMAT
         try:
-            return await asyncio.to_thread(parse_challenge, response, files=files)
+            messages = await asyncio.to_thread(
+                author_messages, record["objective"], files, directions=record.get("directions", []),
+                clarifications=clarifications, instructions=instructions,
+                correction=rejection.reason if rejection else "", cases=cases,
+            )
+        except ChallengeRejectedError as error:
+            raise AgentStalledError(f"Independent review paused. {error} The saved source is retained.") from None
         except ValueError:
-            if not attempt:
-                messages = [{"role": "system", "content": (
-                    "The previous check was unusable. Return a short, complete JSON object with source only. "
-                    "Write two distinct test methods on unittest.TestCase. Each must exercise the product "
-                    "and assert an observed result. Use real imports. If launch_examples are listed, call "
-                    "the listed runpy function with a literal target and run_name='__main__'. No skips or markdown."
-                )}, *messages]
+            raise AgentStalledError(
+                "The independent reviewer could not prepare a bounded view of the public interfaces. "
+                "The saved source is retained. No verified ZIP was published."
+            ) from None
+        response = await generate(messages, schema)
+        try:
+            return await asyncio.to_thread(parse_challenge, response, files=files, cases=cases)
+        except ChallengeRejectedError as error:
+            rejection = error
+            logger.warning("Agent independent draft rejected task=%s draft=%d reason=%s",
+                           record["task_id"], attempt, error.reason)
+        except ValueError:
+            raise AgentStalledError(
+                "Independent review could not inspect the draft. Saved work is retained. Resume to retry."
+            ) from None
     raise AgentStalledError(
-        "The independent reviewer could not produce runnable checks. Saved work is retained. "
-        "Resume to retry before publishing."
+        f"Independent review paused before execution. {rejection} "
+        "Saved work is retained. Resume to retry before publishing."
     )
 
 
 async def ensure_independent_checks(
     *, app, principal, task: dict, snapshot: dict, digest: str, clarifications: list, instructions: str,
-    generate: Callable[[list[dict]], Awaitable[str]],
+    generate: Callable[[list[dict], dict], Awaitable[str]],
 ) -> dict:
     """Recover from the saved pin or receipt. Never regenerate after a behavioral failure."""
     store = app.state.application_store

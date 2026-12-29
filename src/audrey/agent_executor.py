@@ -67,7 +67,6 @@ from audrey.agent_independent_acceptance import (
     independent_problem,
     independent_snapshot,
 )
-from audrey.agent_independent_author import AUTHOR_FORMAT
 from audrey.agent_python_release import (
     publishable_digest,
     release_check,
@@ -1841,11 +1840,11 @@ class ResearchAgentExecutor:
             )
 
         async def check_independent(tested: dict, digest: str) -> dict:
-            async def generate(prompt):
+            async def generate(prompt, schema):
                 try:
                     async with generation_gate.acquire(local.model, location="local", user_id=principal.storage_namespace):
                         response = await local.chat(
-                            model=local.model, messages=prompt, format=AUTHOR_FORMAT, think=False,
+                            model=local.model, messages=prompt, format=schema, think=False,
                             options={"temperature": 0, "num_predict": 6144}, timeout_s=settings.step_timeout_seconds,
                         )
                 except _IncompleteAgentOutputError:

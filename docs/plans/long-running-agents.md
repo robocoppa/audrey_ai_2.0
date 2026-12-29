@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 28, 2026 · Steps 1–3, 8 and 10 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 11 ready for Tower**
+**December 29, 2026 · Steps 1–3, 8 and 10 complete · Steps 4–6 passed their main Tower checks · Steps 7, 9 and 11 partially verified on Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -503,9 +503,16 @@ Each milestone ends with an observable result.
     the three layout rows at lines 37–39 of `anansi_station/tests.py`.
     This checked the sibling import and the repair prompt without running
     or editing the game.
-  - [ ] On Tower, verify that a shared setup error leads to one saved input
-    correction and a ZIP from the revision that passed the full suite,
-    acceptance replay and independent checks. Inspect the downloaded source.
+  - [x] On December 29, Fixture Test on Tower saved one setup correction at
+    revision 2. Both tests passed in the full suite and again in the separate
+    replay. Review paused before executing independent checks. The two
+    completed Qwen 4 replies left no record of why validation rejected them.
+  - [x] Give the reviewer a specific reason to correct an unusable draft.
+    If both module drafts fail validation, assemble two reviewer-written
+    method bodies into a test class. Offline checks covered recovery from
+    this pause and an interruption after the checks were saved.
+  - [ ] Resume the existing Fixture Test agent on Tower. Verify independent
+    checks and `limits.zip` at revision 2. Inspect the downloaded source.
 
 ## First implementation and framework decision
 
@@ -547,6 +554,11 @@ New **Verify Python ZIP** assignments add **Independent checks** in Review
 after the packaged suite and the root acceptance replay pass. Older
 assignments keep their original checks. A separate call to the configured
 local model writes at least two scenarios. The reviewer has no tool access.
+Audrey validates each draft before saving it. If the reviewer cannot produce
+a usable module after feedback, Audrey provides the class and method
+definitions. The reviewer still supplies the inputs, calls and assertions.
+Only a fixed rejection category goes into logs alongside the task ID and
+draft number. A failed execution never triggers a fresh set of checks.
 For recognized README launch examples it must include a scripted launch.
 The isolated worker runs the reviewer module in place of the root
 `test_acceptance.py` in a disposable copy. The Project and ZIP retain

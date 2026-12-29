@@ -15,7 +15,7 @@ from test_agent_test_receipts import _issue, _receipt
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
-from audrey.agent_independent_author import AUTHOR_FORMAT
+from audrey.agent_independent_author import AUTHOR_FORMAT, CASE_FORMAT
 from audrey.agent_runtime import AgentRuntime
 
 # The builder's passing test misses the zero-only implementation.
@@ -210,12 +210,53 @@ async def test_fresh_role_catches_uncovered_behavior_repairs_then_replays_same_c
     assert tree == jobs[3]["files"] == {**_FILES, "counter.py": "def count(items): return len(items)\n"}
 
 
+async def test_reviewer_gets_specific_feedback_then_recovers_with_separate_cases(file_state, tmp_path, monkeypatch, caplog):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "counter.py": "def count(items): return len(items)\n"})
+    cases = {
+        "scenario": ["from counter import count", "self.assertEqual(count([4, 4, 7]), 3)"],
+        "edge_case": ["from counter import count", "self.assertEqual(count([]), 0)"],
+    }
+    s.responses.extend([
+        _answer(json.dumps({"source": "broken(  # discarded private content"})),
+        _answer(json.dumps({"source": _REVIEWER.replace("self.assertEqual(items, [3, 4])", "pass")})),
+        _answer(json.dumps(cases)), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        return _result(job) if job["files"]["test_acceptance.py"] == _BUILDER else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert [job["revision"] for job in jobs] == [1, 1, 1]
+    original, retry = _authors(s)
+    fallback, = [r for r in _content_requests(s) if r.get("format") == CASE_FORMAT]
+    assert "invalid Python syntax" in retry["messages"][0]["content"]
+    assert "direct self.assert" in fallback["messages"][0]["content"]
+    assert original["messages"][-1] == retry["messages"][-1] == fallback["messages"][-1]
+    assert "reason=syntax" in caplog.text and "reason=assertions" in caplog.text
+    assert "discarded private content" not in str([retry, fallback, caplog.text])
+    assert "BuilderOnly" not in str(fallback) and "IndependentUse" not in str(fallback)
+    assert not fallback.get("tools") and fallback["model"] == original["model"]
+    source = jobs[-1]["files"]["test_acceptance.py"]
+    assert "class IndependentChecks(unittest.TestCase)" in source
+    assert all(line in source for lines in cases.values() for line in lines)
+    assert saved["independent_result"]["tests_run"] == 2
+    with zipfile.ZipFile(_output(s, saved["outputs"][0]["file_id"])) as archive:
+        assert archive.read("test_acceptance.py").decode() == _BUILDER
+
+
 @pytest.mark.parametrize("outcome", ["skipped", "one", "timeout", "mismatched", "malformed"])
 async def test_unverified_challenge_never_reaches_approval_or_publication(file_state, tmp_path, monkeypatch, outcome):
     s = file_state
     owner = await _create(s, approval=True)
     if outcome == "malformed":
-        s.responses.extend([_answer("partial", done_reason="length"), _answer('{"source":"pass"}')])
+        s.responses.extend([
+            _answer("partial", done_reason="length"), _answer('{"source":"pass"}'),
+            _answer('{"scenario":["pass"], "edge_case":["pass"]}'),
+        ])
     else:
         s.responses.append(_CHALLENGE)
 
@@ -234,6 +275,9 @@ async def test_unverified_challenge_never_reaches_approval_or_publication(file_s
     assert stopped["status"] == "paused" and "independent" in stopped["error"].lower(), stopped["error"]
     assert len(jobs) == (2 if outcome == "malformed" else 3)
     assert len(_authors(s)) == (2 if outcome == "malformed" else 1)
+    assert sum(r.get("format") == CASE_FORMAT for r in _content_requests(s)) == int(outcome == "malformed")
+    if outcome == "malformed":
+        assert "direct self.assert" in stopped["error"]
     assert "release_approval" not in stopped
     _unpublished(s, stopped)
 

@@ -7,7 +7,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from audrey.agent_independent_author import AUTHOR_FORMAT, author_messages, parse_challenge
+from audrey.agent_independent_author import (
+    AUTHOR_FORMAT,
+    ChallengeRejectedError,
+    author_messages,
+    parse_challenge,
+)
 
 _VALID = """import unittest
 from ledger import balance
@@ -174,3 +179,68 @@ def test_real_module_must_be_used_when_project_paths_are_available():
         with pytest.raises(ValueError):
             parse_challenge(json.dumps({"source": bad}), files=files)
     assert parse_challenge(json.dumps({"source": _VALID}), files=files) == _VALID
+
+
+def test_complete_fenced_source_and_unittest_alias_are_validated_without_changing_test_code():
+    aliased = _VALID.replace("import unittest", "from unittest import TestCase as Case").replace("unittest.TestCase", "Case")
+    wrapped = "```python\n" + aliased + "```"
+    assert parse_challenge(json.dumps({"source": wrapped})) == aliased
+    for invalid in ("notes\n" + wrapped, wrapped + "\nnotes", wrapped.replace("balance([2, 3])", "5")):
+        with pytest.raises(ChallengeRejectedError):
+            parse_challenge(json.dumps({"source": invalid}))
+
+
+@pytest.mark.parametrize(("source", "reason"), [
+    ("if", "syntax"),
+    (_VALID.replace("test_total", "unused"), "methods"),
+    (_VALID.replace("self.assertEqual(5, balance([2, 3]))", "pass"), "assertions"),
+    (_VALID.replace("from ledger import balance", ""), "product"),
+    (_VALID + "import test_acceptance", "imports"),
+    (_VALID + "unittest.skip", "forbidden"),
+    (_VALID + "# " * 6100, "size"),
+])
+def test_rejection_reason_contains_no_draft_source(source, reason):
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps({"source": source + "\n# PRIVATE_MARKER"}))
+    assert exc.value.reason == reason and "PRIVATE_MARKER" not in str(exc.value)
+
+
+_CASES = {
+    "scenario": ["from ledger import balance", "self.assertEqual(balance([3, 4]), 7)"],
+    "edge_case": ["from ledger import balance", "with self.assertRaises(ValueError):", "    balance(['bad'])"],
+}
+
+
+def test_assembled_cases_keep_nested_blocks_and_still_require_a_documented_launch():
+    files = {"ledger.py": "def balance(amounts): pass"}
+    checked = parse_challenge(json.dumps(_CASES), files=files, cases=True)
+    assert "with self.assertRaises(ValueError):\n            balance(['bad'])" in checked
+    files["README.md"] = "python -m ledger"
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps(_CASES), files=files, cases=True)
+    assert exc.value.reason == "launch"
+    cli = {**_CASES, "scenario": ["import runpy", "self.assertIn('balance', runpy.run_module('ledger', run_name='__main__'))"]}
+    assert "runpy.run_module" in parse_challenge(json.dumps(cli), files=files, cases=True)
+
+
+@pytest.mark.parametrize("change", [
+    {"edge_case": []}, {"scenario": "pass"}, {"extra": ["pass"]}, {"edge_case": [None]},
+    {"edge_case": ["from ledger import balance\npass"]}, {"edge_case": _CASES["scenario"]},
+    {"edge_case": ["from ledger import balance", "self.skipTest('ignore')", "self.assertEqual(balance([]), 0)"]},
+    {"edge_case": ["from test_acceptance import balance", "self.assertEqual(balance([]), 0)"]},
+    {"edge_case": ["self.assertEqual(balance([]), 0)"]},
+    {"edge_case": ["from ledger import balance", "self.assertTrue(True)"]},
+    {"edge_case": ["from ledger import balance", "self.assertEqual(balance(["]},
+])
+def test_assembled_checks_reject_ambiguous_or_ineffective_bodies(change):
+    with pytest.raises(ChallengeRejectedError):
+        parse_challenge(json.dumps({**_CASES, **change}), files={"ledger.py": "pass"}, cases=True)
+
+
+def test_duplicate_json_keys_and_unrecognized_parser_output_fail_closed(monkeypatch):
+    with pytest.raises(ChallengeRejectedError, match="JSON"):
+        parse_challenge('{"source":"pass","source":' + json.dumps(_VALID) + "}")
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, b'"SECRET"')))
+    with pytest.raises(ValueError, match="Could not inspect") as exc:
+        parse_challenge(json.dumps({"source": _VALID}))
+    assert "SECRET" not in str(exc.value)
