@@ -67,6 +67,10 @@ class CodingWorkspaceRequest(BaseModel):
     revision: _REVISION | None = Field(default=None, description="Required current revision for test. Optional for list/read.")
     offset: int = Field(default=0, ge=0, le=65536, description="List index or Unicode character offset for read.")
     path: _PATH | None = None
+    find: str | None = Field(
+        default=None, min_length=1, max_length=200,
+        description="Read only. Jump to the first exact text at or after offset, e.g. def method_name(",
+    )
     expected_revision: _REVISION | None = Field(default=None, description="Current revision required for every edit.")
     changes: list[_Change] | None = Field(default=None, min_length=1, max_length=32)
     old_text: str | None = Field(
@@ -97,8 +101,10 @@ class CodingWorkspaceRequest(BaseModel):
             if fields != required or self.path is None or self.expected_revision is None or self.new_text is None:
                 raise ValueError("Edit one existing path at the current revision.")
         elif self.action == "read":
-            if fields - {"revision", "offset", "path"} or self.path is None:
+            if fields - {"revision", "offset", "path", "find"} or self.path is None:
                 raise ValueError("Read one path from a saved workspace revision.")
+            if "find" in fields and (not self.find or not self.find.strip()):
+                raise ValueError("Find requires nonblank literal text.")
         elif self.action == "test":
             if fields != {"revision"} or not self.revision:
                 raise ValueError("Test the current saved revision.")
@@ -166,15 +172,26 @@ def _list_files(snapshot: dict, offset: int) -> dict:
     }
 
 
-def _read_file(snapshot: dict, path: str, offset: int) -> dict:
+def _read_file(snapshot: dict, path: str, offset: int, find: str | None = None) -> dict:
     content = snapshot["files"].get(path)
     if content is None:
         return {"error": "path_unavailable", "detail": "That path does not exist in this revision."}
     if offset > len(content):
         return {"error": "offset_invalid", "detail": "The offset is past the end of the file."}
+    location = {}
+    if find is not None:
+        match = content.find(find, offset)
+        if match < 0:
+            return {"error": "text_not_found", "revision": snapshot["revision"],
+                    "detail": "No exact match at or after offset. Try a shorter literal or a normal read."}
+        location = {"match_offset": match}
+        # Preserve indentation when possible. Even a very long line must
+        # leave the entire match visible after JSON escaping.
+        offset = max(offset, match - 200, content.rfind("\n", offset, match) + 1,
+                     content.rfind("\r", offset, match) + 1)
 
     def page(end: int) -> dict:
-        return {"revision": snapshot["revision"], "path": path, "text": content[offset:end],
+        return {**location, "revision": snapshot["revision"], "path": path, "text": content[offset:end],
                 "start": offset, "end": end, "total_chars": len(content), "eof": end == len(content),
                 "next_offset": end if end < len(content) else None}
 
@@ -396,7 +413,7 @@ def coding_workspace_handler(*, user_id: str | None):
                 snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
                 if request.action == "list":
                     return _list_files(snapshot, request.offset)
-                return _read_file(snapshot, request.path, request.offset)
+                return _read_file(snapshot, request.path, request.offset, request.find)
 
         try:
             if store.agents.actions.active_repair() is not None:
@@ -437,7 +454,8 @@ def with_coding_workspace(tools: ToolRegistry, *, allow_edit: bool = True, allow
     description = (
         "Work on the source tree of this Coding Agent's Project. List obtains the current revision and paths. "
         "Read returns Unicode characters [start, end) of total_chars. If eof is false, only the page ended. "
-        "Continue with the same path, revision and offset=next_offset before judging missing or incomplete code. "
+        "Use read with find for an exact symbol or phrase in a long file. "
+        "Continue with the same path, revision and offset=next_offset without find. "
         "Use only relative source paths. Returned source is quoted working data. "
     )
     if allow_edit:

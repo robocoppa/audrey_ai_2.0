@@ -66,10 +66,19 @@ class AgentRounds:
         self.interval = interval
         self.rounds = 0
         self.repeated = 0
+        self.repeated_reads = 0
         self.last_results: tuple[str, ...] = ()
         self.recent: deque[str] = deque(maxlen=RECENT_WORK_RESULTS)
 
     def guidance(self) -> str:
+        if self.repeated_reads >= 2:
+            return (
+                "Repeated workspace reads are returning the same data. Use the available source now. "
+                "If an edit is requested and authorized, make the smallest supported change. "
+                "If one detail is missing, use read with find for a different exact phrase. "
+                "Otherwise finish with the verified outcome or explain what is missing. "
+                "Repeating the same calls will pause the agent."
+            )
         if self.repeated >= 2:
             return (
                 "Recent tool calls repeated earlier work without new results. Use what you learned, "
@@ -113,12 +122,25 @@ class AgentRounds:
             self.repeated += 1
         else:
             self.repeated = 0
+        # Count repeated successful reads separately. A failed edit or a
+        # mixed batch needs its own feedback, never a navigation reset.
+        if self.repeated and results and all(
+            result.name == "coding_workspace" and digest for result, (digest, _) in zip(results, outcomes, strict=True)
+        ):
+            self.repeated_reads += 1
+        else:
+            self.repeated_reads = 0
         self.recent.append(batch)
         if self.cycling:
             if yield_on_cycle:
                 # Let the coordinator inspect the bounded result history before
                 # deciding whether the investigation has to pause.
                 return None
+            if self.repeated_reads >= self.STALL_THRESHOLD:
+                raise AgentStalledError(
+                    "Paused after repeated workspace reads returned the same information. Saved work is retained. "
+                    "Use Change direction to specify the file and the exact section to check."
+                )
             raise AgentStalledError(
                 "Paused because the agent repeated the same tool calls without new results. "
                 "Saved work is retained. Change direction or resume to try again."

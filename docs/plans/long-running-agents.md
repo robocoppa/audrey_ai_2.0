@@ -540,8 +540,18 @@ Each milestone ends with an observable result.
     publication until all three checks pass on the same revision.
   - [x] Inspect the saved revision 24 source with simulated failure records.
     The shared setup and three method inputs cover eight of nine reports.
-    The rewind scenario checks a door before the echo has replayed any
-    actions. Changing that sequence needs a separate explicit edit.
+    The loop boundary replays the recording. The third move down hits a
+    wall, so the echo finishes at (2, 3), one cell short of the plate.
+    Changing that sequence needs a separate explicit edit.
+  - [x] Compare the paused Edit only run's revision 29 with revision 24.
+    Only the requested rewind method changed. The new layout puts the door
+    at (5, 1) while the assertion checks (4, 1). A wall isolates the plate.
+  - [x] Support exact text search and direct reads of named Python methods.
+    On repeated reads, give the agent the relevant source or checkpoint its
+    saved edit and continue with fresh offsets. Align the finish instructions
+    with the assignment's permissions. Verified offline.
+  - [ ] Resume the Edit only assignment on Tower and inspect the saved
+    rewind scenario. Keep the engine and other tests unchanged.
   - [ ] Have a new Agent on the existing Project repair the simulation
     on Tower. Interrupt the backend after a saved repair and confirm the
     same task resumes. Check the exported source and replay the

@@ -259,7 +259,7 @@ def _short_call(call: dict) -> dict:
             return call
     if not isinstance(args, dict):
         return call
-    keys = ("action", "path", "expected_revision", "revision", "offset", "format", "filename", "workspace_revision")
+    keys = ("action", "path", "expected_revision", "revision", "offset", "find", "format", "filename", "workspace_revision")
     short = {key: args[key] for key in keys if key in args}
     if isinstance(args.get("changes"), list):
         short["changes"] = [
@@ -320,6 +320,42 @@ def _short_work(message: dict) -> dict:
         report[:3000] + "\n[Work report shortened for space.]\n" + report[-3000:]
     )
     return {**message, "content": json.dumps(task, ensure_ascii=False)}
+
+
+def refocus_workspace(messages: list[dict], page: str) -> list[dict]:
+    """Remove redundant navigation batches before attaching the requested page."""
+    seen = {(page,)}
+    kept = []
+    i = 0
+    while i < len(messages):
+        start = i
+        item = messages[i]
+        i += 1
+        calls = item.get("tool_calls")
+        if item.get("role") == "assistant" and calls:
+            while i < len(messages) and messages[i].get("role") == "tool":
+                i += 1
+            if len(calls) == i - start - 1 and all(_workspace_navigation(call) for call in calls):
+                # Preserve distinct supporting evidence, even from the same
+                # path, and never split a call from its response.
+                bodies = tuple(message["content"] for message in messages[start + 1:i])
+                if bodies in seen:
+                    continue
+                seen.add(bodies)
+        kept.extend(messages[start:i])
+    return kept
+
+
+def _workspace_navigation(call: dict) -> bool:
+    fn = call.get("function") or {}
+    args = fn.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, RecursionError):
+            return False
+    return (fn.get("name") == "coding_workspace" and isinstance(args, dict)
+            and args.get("action") in ("list", "read"))
 
 
 def _older_results(messages: list[dict], costs: list[int], *, keep_latest: bool) -> dict[int, dict]:

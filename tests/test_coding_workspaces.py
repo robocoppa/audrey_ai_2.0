@@ -12,6 +12,7 @@ from test_agent_store import _control, _create, _lease, _owner, _step
 from test_agent_store import state as state
 
 from audrey.agent_code_snapshots import MAX_CODE_SNAPSHOT_FILE_BYTES
+from audrey.agent_coding_context import _short_call
 from audrey.agent_dispatch import AgentDispatchStoppedError
 from audrey.app_state import ApplicationStore
 from audrey.app_state import store as store_module
@@ -45,12 +46,12 @@ def _edit(store, *, user_id, project_id, expected_revision, changes):
         )
 
 
-async def _coding_task(state, content, *, stage="research"):
+async def _coding_task(state, content, *, stage="research", coding_permissions=None):
     app = SimpleNamespace(state=SimpleNamespace(application_store=state.store, cfg=SimpleNamespace(raw={})))
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Source")
     owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
     _edit(state.store, **owner, expected_revision=0, changes={"pkg/data.py": content})
-    await _create(state, **owner, coding_workspace=True)
+    await _create(state, **owner, coding_workspace=True, coding_permissions=coding_permissions)
     task = await _step(state, await state.store.agents.claim(), "plan")
     if stage == "review":
         task = await _step(state, task, "research")
@@ -72,7 +73,7 @@ def test_incremental_edit_schema_and_action_specific_fields():
                 CodingWorkspaceRequest.model_validate({k: v for k, v in valid.items() if k != key})
             with pytest.raises(ValueError):
                 CodingWorkspaceRequest.model_validate({**valid, key: None})
-        for extra in ({"changes": []}, {"offset": 0}, {"revision": 1}, {"expected_revision": True},
+        for extra in ({"changes": []}, {"offset": 0}, {"revision": 1}, {"find": "x"}, {"expected_revision": True},
                       {"expected_revision": "1"}, {"new_text": 0}, {"project_id": "other"}):
             with pytest.raises(ValueError):
                 CodingWorkspaceRequest.model_validate({**valid, **extra})
@@ -173,6 +174,67 @@ def test_workspace_read_returns_typical_source_in_one_call():
         "revision": 3, "path": path, "text": text, "start": 0, "end": len(text),
         "total_chars": len(text), "eof": True, "next_offset": None,
     }
+
+
+def test_workspace_find_is_a_bounded_read_only_argument_and_survives_context_compaction():
+    spec = with_coding_workspace(ToolRegistry(), allow_edit=False, allow_test=False).get("coding_workspace")
+    assert "find" in spec.parameters["properties"]
+    read = {"action": "read", "revision": 3, "offset": 8, "path": "data.py", "find": " " + "x" * 199}
+    assert CodingWorkspaceRequest.model_validate(read).find == read["find"]
+    call = {"function": {"name": "coding_workspace", "arguments": json.dumps(read)}}
+    assert _short_call(call)["function"]["arguments"] == read
+    for invalid in (None, "", " \t", True, 1, "x" * 201):
+        with pytest.raises(ValueError):
+            CodingWorkspaceRequest.model_validate({**read, "find": invalid})
+    for args in ({"action": "read"}, {"action": "list"}, {"action": "test", "revision": 3},
+                 {"action": "apply", "expected_revision": 3, "changes": [{"path": "data.py", "content": "x"}]}):
+        with pytest.raises(ValueError):
+            CodingWorkspaceRequest.model_validate({**args, "find": "x"})
+
+
+async def test_read_only_find_uses_requested_revision_and_literal_unicode_offsets(state):
+    prefix = "# café 🧭\r\nclass Example:\r\n"
+    line = "    def locate(self): pass\r\n"
+    text = prefix + line * 2
+    app, task, owner = await _coding_task(state, text, coding_permissions=[])
+    _edit(state.store, **owner, expected_revision=1, changes={"pkg/data.py": "different head"})
+    read = {"action": "read", "path": "pkg/data.py", "revision": 1, "find": "def locate("}
+    with coding_workspace_scope(app=app, principal=state.owner, task=task) as workspace:
+        tool = coding_workspace_handler(user_id=state.owner.storage_namespace)
+        first = await tool(read)
+        assert first["start"] == len(prefix) and first["match_offset"] == len(prefix) + 4
+        assert first["text"] == line * 2 and first["eof"]
+        second = await tool({**read, "offset": first["match_offset"] + 1})
+        assert second["match_offset"] == first["match_offset"] + len(line) and second["text"] == line
+        for change in ({"offset": second["match_offset"] + 1}, {"find": "def .*"}, {"revision": 2}):
+            miss = await tool({**read, **change})
+            assert miss["error"] == "text_not_found" and "text" not in miss
+        assert (await tool({**read, "offset": len(text) + 1}))["error"] == "offset_invalid"
+        assert workspace.edited_revision is None
+        assert _snapshot(state.store, **owner)["revision"] == 2
+    with pytest.raises(AgentDispatchStoppedError):
+        await tool(read)
+
+
+def test_find_pages_keep_entire_match_in_escaped_long_line_and_continue_without_find():
+    path = "src/" + "nested/" * 27 + "data.py"
+    needle = '🧭"\\' * 66 + "🔍x"
+    text = "a" * 10000 + needle + '"\\' * 12000
+    snapshot = {"revision": 2**63 - 1, "files": {path: text}}
+    page = _read_file(snapshot, path, 0, needle)
+    assert page["match_offset"] == 10000 and needle in page["text"] and not page["eof"]
+    start = page["start"]
+    while True:
+        assert len(json.dumps(page, ensure_ascii=False)) <= AGENT_TOOL_RESULT_CHARS
+        assert page["start"] == start < page["end"]
+        assert page["text"] == text[start:page["end"]]
+        if page["eof"]:
+            assert page["end"] == len(text) and page["next_offset"] is None
+            break
+        start = page["next_offset"]
+        assert start == page["end"]
+        page = _read_file(snapshot, path, start)
+        assert "match_offset" not in page
 
 
 async def test_workspace_pages_distinguish_an_open_string_on_a_page_from_file_end(state):

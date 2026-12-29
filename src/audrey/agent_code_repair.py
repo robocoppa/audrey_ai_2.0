@@ -183,8 +183,8 @@ _BREAK = re.compile(r"\r\n?|\n")
 _TEST_WINDOW = 1600
 
 
-def _test_spans(source: str) -> dict[str, tuple[int, int]]:
-    """Index top-level functions and direct unittest methods without compiling Project code."""
+def _python_spans(source: str) -> dict[str, tuple[int, int]]:
+    """Index top-level functions and direct class methods without compiling Project code."""
     # The tokenizer sees logical newlines. Slice the original string so Unicode
     # characters, CRLF and indentation survive verbatim in the repair prompt.
     starts = [0, *(m.end() for m in _BREAK.finditer(source))]
@@ -223,6 +223,28 @@ def _test_spans(source: str) -> dict[str, tuple[int, int]]:
         # Malformed source still has a separately validated traceback excerpt.
         return {}
     return spans
+
+
+def named_source_locations(snapshot: dict, context: dict) -> list[dict]:
+    """Give a fresh turn offsets for qualified Python names the owner actually mentioned."""
+    text = "\n".join([context["objective"], *(item["instruction"] for item in context.get("directions", ()))])
+    names = {name for name in re.findall(r"\b\w+(?:\.\w+)+\b", text) if not name.endswith(".py")}
+    if not names:
+        return []
+    methods = {name.rsplit(".", 1)[-1] for name in names}
+    matches = []
+    for path, source in snapshot["files"].items():
+        if not path.endswith(".py") or not any(m.group(1) in methods for m in _DEFINITION.finditer(source)):
+            continue
+        modules = path[:-3].split("/")
+        prefixes = [".".join(modules[i:]) + "." for i in range(len(modules))]
+        for symbol, (start, _) in _python_spans(source).items():
+            if symbol not in names and not any(prefix + symbol in names for prefix in prefixes):
+                continue
+            matches.append({"path": path, "name": symbol, "read_offset": start})
+            if len(matches) == 4:
+                return matches
+    return matches
 
 
 def _test_dependencies(
@@ -301,7 +323,7 @@ def release_repair_context(
                 include(tests, test, source, 3)
                 continue
             if test not in test_spans:
-                test_spans[test] = _test_spans(source)
+                test_spans[test] = _python_spans(source)
             # Worker IDs can include subtest labels and values after a space.
             caller = name.partition(" ")[0]
             owner = caller.rpartition(".")[0]

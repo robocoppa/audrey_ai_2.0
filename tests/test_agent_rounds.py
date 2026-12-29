@@ -11,10 +11,15 @@ from test_agent_executor import (
     _revoke,
     _search,
     _step,
+    _task_context,
 )
 from test_agent_executor import state as state
+from test_agent_store import _create
+from test_coding_workspaces import _edit, _snapshot
 
-from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_code_repair import named_source_locations
+from audrey.agent_coding_context import refocus_workspace
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
 from audrey.agent_executor import AgentSettings
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state.transactions import write_transaction
@@ -24,6 +29,120 @@ def test_old_round_settings_are_reminder_intervals():
     settings = AgentSettings(max_tool_rounds=2, max_coding_tool_rounds=3)
     assert settings.checkpoint_interval_rounds == 2
     assert settings.coding_checkpoint_interval_rounds == 3
+
+
+def test_named_definitions_use_owner_text_and_unicode_offsets():
+    prefix = '# 🟢 def total()\r\nclass Library:\r\n'
+    source = prefix + '    def total(self): return 1\r\n    def count(self): return 2\r\n'
+    context = {"objective": "Inspect lib.py.", "saved_progress": {"note": "Library.count"},
+               "directions": [{"instruction": "Only check Library.total."}]}
+    files = {"lib.py": source, "notes.txt": source}
+    locations = named_source_locations({"files": files}, context)
+    assert locations == [{"path": "lib.py", "name": "Library.total", "read_offset": len(prefix)}]
+    assert not named_source_locations({"files": files}, {"objective": "Inspect lib.py and Wrong.total"})
+    files["other.py"] = source
+    assert len(named_source_locations({"files": files}, context)) == 2
+    files["pkg/lib.py"] = "async def fetch(): pass\n"
+    assert named_source_locations({"files": files}, {"objective": "lib.Library.total and pkg.lib.fetch()"}) == [
+        *locations, {"path": "pkg/lib.py", "name": "fetch", "read_offset": 0},
+    ]
+
+
+def test_reset_keeps_mixed_tool_batches_intact():
+    def call(action):
+        return {"function": {"name": "coding_workspace", "arguments": {"action": action}}}
+    user = {"role": "user", "content": "Fix this."}
+    mixed = [{"role": "assistant", "tool_calls": [call("list"), call("replace")]},
+             {"role": "tool", "content": "listing"}, {"role": "tool", "content": "failed"}]
+    read = [{"role": "assistant", "tool_calls": [call("read")]}, {"role": "tool", "content": "page"}]
+    listing = [{"role": "assistant", "tool_calls": [
+        {"function": {"name": "coding_workspace", "arguments": '{"action":"list"}'}},
+    ]}, {"role": "tool", "content": "files"}]
+    original = [user, *listing, *mixed, *read, *listing]
+    assert refocus_workspace(original, "page") == [user, *listing, *mixed]
+
+
+@pytest.mark.parametrize("edit", [False, True])
+async def test_cycle_refocuses_on_named_method_through_scoped_read_without_adding_access(state, edit):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    scope = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    prefix = "# Earlier material\n" * 1200 + "class Inventory:\n"
+    method = "    def total(self):\n        return 11\n"
+    _edit(state.store, **scope, expected_revision=0, changes={"lib.py": prefix + method})
+    task = await _create(state, **scope, coding_workspace=True, coding_permissions=["edit"] if edit else [],
+                         objective=("Fix" if edit else "Inspect") + " Inventory.total in lib.py.")
+    state.responses.append(_answer("Find the requested method."))
+    state.responses.extend(_coding_call(action="read", path="lib.py") for _ in range(3))
+    if edit:
+        state.responses.append(_coding_call(action="replace", path="lib.py", expected_revision=1,
+                                            old_text="return 11", new_text="return 12"))
+    state.responses.append(_answer("Finished the requested work."))
+    if not edit:
+        state.responses.append(_coding_status())
+    state.responses.extend([_answer("Review finished."), _coding_status()])
+    agents = state.store.agents
+    assert await AgentRuntime(agents, state.executor).run_once()
+    owner = {"user_id": state.owner.user_id, "task_id": task["id"]}
+    saved = await agents.get(**owner)
+    assert saved["status"] == "completed" and not state.responses, saved["error"]
+    focused = _content_requests(state)[4]
+    prompt = " ".join(item["content"] for item in focused["messages"] if item["role"] == "system")
+    assert "When asked to test Python" not in prompt and "Audrey attaches the current download" not in prompt
+    if edit:
+        assert "read back only the affected section once" in prompt
+    location, = _task_context(focused)["current_workspace"]["named_definitions"]
+    assert location["read_offset"] == len(prefix)
+    call, result = focused["messages"][-2:]
+    assert call["tool_calls"][0]["function"]["arguments"] == {
+        "action": "read", "revision": 1, "path": "lib.py", "offset": len(prefix),
+    }
+    assert result["role"] == "tool" and json.loads(result["content"])["text"] == method
+    assert sum("Earlier material" in m["content"] for m in focused["messages"]) == 1
+    tool, = [t["function"] for t in focused["tools"] if t["function"]["name"] == "coding_workspace"]
+    actions = tool["parameters"]["properties"]["action"]["enum"]
+    assert ("replace" in actions) is edit and "test" not in actions
+    assert _snapshot(state.store, **scope) == {
+        "revision": 2 if edit else 1, "files": {"lib.py": prefix + (method.replace("11", "12") if edit else method)},
+    }
+
+
+async def test_repeated_workspace_reads_still_pause_if_refocusing_does_not_help(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    scope = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    source = {"lib.py": "class Library:\n    def total(self): return 11\n"}
+    _edit(state.store, **scope, expected_revision=0, changes=source)
+    task = await _step(state, "research", project_id=project.project_id, coding_workspace=True,
+                       objective="Inspect Library.total in lib.py.")
+    state.responses.extend(_coding_call(action="read", path="lib.py") for _ in range(6))
+    with pytest.raises(AgentStalledError, match="repeated workspace reads"):
+        await state.executor(task, "research")
+    assert len(_content_requests(state)) == 5 and len(state.responses) == 1
+    assert _snapshot(state.store, **scope) == {"revision": 1, "files": source}
+
+
+async def test_cycle_after_committed_edit_yields_saved_revision_instead_of_pausing(state):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
+    scope = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **scope, expected_revision=0, changes={"lib.py": "def total(): return 1\n"})
+    task = await _create(state, **scope, coding_workspace=True, coding_permissions=["edit"],
+                         objective="Update lib.total to return 2.")
+    state.responses.extend([
+        _answer("Change only the requested function."),
+        _coding_call(action="replace", path="lib.py", expected_revision=1,
+                     old_text="def total(): return 1", new_text="# New\ndef total(): return 2"),
+        *[_coding_call(action="read", path="lib.py") for _ in range(3)],
+        _coding_call(action="read", path="lib.py", revision=2),
+        _answer("Revision 2 is correct."), _coding_status(), _answer("Review finished."), _coding_status(),
+    ])
+    agents = state.store.agents
+    assert await AgentRuntime(agents, state.executor, max_attempts=1).run_once()
+    saved = await agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and saved["attempts"] == 1 and not state.responses
+    checkpoint, = saved["steps"][1]["work_checkpoints"]
+    assert checkpoint["summary"] == "Saved workspace revision 2."
+    current = _task_context(_content_requests(state)[5])["current_workspace"]
+    assert current["revision"] == 2 and current["named_definitions"][0]["read_offset"] == len("# New\n")
+    assert _snapshot(state.store, **scope) == {"revision": 2, "files": {"lib.py": "# New\ndef total(): return 2\n"}}
 
 
 @pytest.mark.parametrize("stage", ["research", "review"])
