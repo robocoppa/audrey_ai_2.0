@@ -297,6 +297,62 @@ async def test_batched_first_edit_requires_one_recorded_baseline(state, tmp_path
         assert "prior_test_rejected" in str(_content_requests(state))
 
 
+async def test_rejected_suite_truncation_can_be_repaired_without_losing_the_baseline(state, tmp_path, monkeypatch):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Basket")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    path = "test_basket.py"
+    first_three = """import unittest
+
+class Basket(unittest.TestCase):
+    def setUp(self):
+        self.items = [2, 3]
+
+    def test_count(self):
+        self.assertEqual(len(self.items), 3)
+
+    def test_sum(self):
+        self.assertEqual(sum(self.items), 10)
+
+    def test_first(self):
+        self.assertEqual(self.items[0], 2)
+"""
+    other_tests = "".join(
+        f"    def test_absent_{n}(self):\n        self.assertNotIn({n}, self.items)\n" for n in range(10, 63)
+    )
+    original = first_three + other_tests
+    short = first_three.replace("[2, 3]", "[2, 3, 5]")
+    _edit(state.store, **owner, expected_revision=0, changes={path: original})
+    task = await state.store.agents.create(
+        **owner, coding_workspace=True, coding_permissions=["edit", "test"],
+        objective="Fix only the basket setup. Preserve every test.", request_id="basket",
+    )
+    state.responses.extend([
+        _answer("Correct the shared setup."),
+        _coding_call(action="apply", expected_revision=1, changes=[{"path": path, "content": short}]),
+        _coding_call(action="replace", expected_revision=1, path=path, old_text="[2, 3]", new_text="[2, 3, 5]"),
+        _answer("Corrected the setup."), _answer("Reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        source = job["files"][path]
+        broken = "self.items = [2, 3]" in source
+        return _receipt(
+            revision=job["revision"], tests_run=source.count("def test_"), skipped=0,
+            status="failed" if broken else "passed", exit_code=int(broken), failures=2 if broken else 0, output="",
+        )
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    rejection = json.loads(_content_requests(state)[2]["messages"][-1]["content"])
+    assert rejection["error"] == "test_protected" and rejection["revision"] == 1
+    fixed = {path: original.replace("[2, 3]", "[2, 3, 5]")}
+    assert [(job["revision"], job["files"]) for job in received] == [(1, {path: original}), (2, fixed)]
+    assert _snapshot(state.store, **owner) == {"revision": 2, "files": fixed}
+    saved = await state.store.agents.get(user_id=owner["user_id"], task_id=task["id"])
+    assert saved["status"] == "completed" and not state.responses, saved["error"]
+    assert saved["test_result"]["current"] and saved["test_result"]["tests_run"] == 56
+
+
 async def test_review_cannot_complete_on_a_smaller_green_run(state, tmp_path, monkeypatch):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Discovery")
     owner = {"user_id": state.owner.user_id, "project_id": project.project_id}

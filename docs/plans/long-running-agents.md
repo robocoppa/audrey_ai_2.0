@@ -529,7 +529,7 @@ Each milestone ends with an observable result.
     offline. All passed. A separate invalid input, `"007\n"`, returned
     `7` because the parser accepts a final newline. This is a defect in
     the delivered example. The recovery and publication flow passed.
-- [ ] **12. Repair Anansi Station and resume after a restart.**
+- [ ] **12. Preserve existing tests during repairs and resume after a restart.**
   - [x] Extend the setup option for new assignments to cover one literal
     in the initial construction of an object used by a failing test. Check
     the exact method, assertion line and Project imports. Keep test actions,
@@ -567,15 +567,17 @@ Each milestone ends with an observable result.
     snapshots and reject a pass with fewer executed tests on the same
     assignment. Edit and test now runs an existing suite before the first edit
     and checks later edits before Review finishes. Verified offline.
-  - [ ] Recover the original suite from revision 29, keeping only the
-    revised rewind method from 58. Confirm on Tower with Test only that
-    56 tests run, the player stays at the origin for two waits and the
-    echo opens the door after manual rewind. Check the remaining failures
-    before resuming repairs.
-  - [ ] Have a new Agent on the existing Project repair the simulation
-    on Tower. Interrupt the backend after a saved repair and confirm the
-    same task resumes. Check the exported source and replay the
-    [independent level](coding-agents-plan.md#pilot-acceptance).
+  - [x] Reproduce the loss of 53 tests in a disposable offline Project.
+    The coordinator rejected the proposed three-test replacement and
+    accepted a focused setup correction on the same revision. The worker
+    stub received both full suites. Python separately confirmed the
+    original two failures and the corrected 56 passes. The Time loop
+    recovery script stopped before writing and has been set aside.
+  - [ ] On Tower, use a fresh Project to correct one shared setup input.
+    Confirm the saved baseline ran three tests with two failures before
+    the first edit and the final revision passed all three without skips.
+  - [ ] Check that a repair resumes on Tower after a backend restart
+    using a disposable Project. Leave the original Time loop Project alone.
 
 ## First implementation and framework decision
 
