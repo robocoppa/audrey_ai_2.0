@@ -700,6 +700,7 @@ export interface AgentTask {
   python_release?: string;
   require_release_approval?: true;
   allow_fixture_repairs?: true;
+  allow_inline_fixture_repairs?: true;
   approval_pending?: true;
   release_approval?: AgentReleaseApproval;
   directions?: Array<{ instruction: string; created_at: string }>;
@@ -944,7 +945,8 @@ function readAgentTaskFiles(task: AgentTask): AgentTask {
   if (task?.independent_acceptance !== undefined && (task.independent_acceptance !== true || !task.python_release || task.summary)) {
     throw new ApiError(502, "The independent check requirement could not be read. Refresh this agent.");
   }
-  if (task?.allow_fixture_repairs !== undefined && (task.allow_fixture_repairs !== true || !task.independent_acceptance)) {
+  if ((task?.allow_fixture_repairs !== undefined && (task.allow_fixture_repairs !== true || !task.independent_acceptance))
+    || (task?.allow_inline_fixture_repairs !== undefined && (task.allow_inline_fixture_repairs !== true || !task.allow_fixture_repairs))) {
     throw new ApiError(502, "The saved test setup permission could not be read. Refresh this agent.");
   }
   if (!validReleaseApproval(task)) {
@@ -1072,6 +1074,7 @@ export function createAgentTask(
     pythonRelease?: string;
     requireReleaseApproval?: boolean;
     allowFixtureRepairs?: boolean;
+    allowInlineFixtureRepairs?: boolean;
   },
 ): Promise<AgentTask> {
   if (options?.codingWorkspace && !projectId) {
@@ -1090,6 +1093,9 @@ export function createAgentTask(
   if (options?.allowFixtureRepairs && !options.pythonRelease) {
     return Promise.reject(new ApiError(422, "Enable Verify Python ZIP before allowing test setup repairs."));
   }
+  if (options?.allowInlineFixtureRepairs && options.allowFixtureRepairs !== true) {
+    return Promise.reject(new ApiError(422, "Enable test setup repairs before allowing repairs in test methods."));
+  }
   if (fileIds?.length && (!projectId || fileIds.length > 3 || new Set(fileIds).size !== fileIds.length
     || fileIds.some((id) => !/^[a-zA-Z0-9_-]+$/u.test(id)))) {
     return Promise.reject(new ApiError(422, "Choose up to three files from the selected Project."));
@@ -1103,7 +1109,8 @@ export function createAgentTask(
       ...(options?.codingWorkspace ? { coding_workspace: true } : {}),
       ...(options?.pythonRelease !== undefined ? { python_release: options.pythonRelease } : {}),
       ...(options?.requireReleaseApproval ? { require_release_approval: true } : {}),
-      ...(options?.allowFixtureRepairs ? { allow_fixture_repairs: true } : {}),
+      ...(options?.allowFixtureRepairs === true ? { allow_fixture_repairs: true } : {}),
+      ...(options?.allowInlineFixtureRepairs === true ? { allow_inline_fixture_repairs: true } : {}),
       ...(permissions && permissions.length < CODING_PERMISSIONS.length ? { coding_permissions: permissions } : {}) }),
   }).then(readAgentTaskFiles);
 }

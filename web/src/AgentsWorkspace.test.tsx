@@ -1025,7 +1025,7 @@ describe("AgentsWorkspace", () => {
     expect(verify()).toHaveAccessibleDescription(/test_acceptance.py.*project root.*local reviewer.*independent checks.*no failures or skips/);
     expect(ask()).not.toBeChecked();
     expect(repair()).not.toBeChecked();
-    expect(repair()).toHaveAccessibleDescription(/test modules are protected.*literal input.*setUp.*Assertions/);
+    expect(repair()).toHaveAccessibleDescription(/test modules are protected.*literal input.*setUp.*start of a failing test method.*Assertions/);
     fireEvent.click(repair());
     expect(screen.getByText(/literal input.*setUp/)).toBeVisible();
     fireEvent.click(ask());
@@ -1068,7 +1068,7 @@ describe("AgentsWorkspace", () => {
   it("binds verification, approval, setup repairs and the filename to retry identity across list refreshes", async () => {
     const objective = "Build a small library.";
     const saved = task({ objective, project_context: projectContext, coding_workspace: true, python_release: "demo.zip",
-      require_release_approval: true, allow_fixture_repairs: true, independent_acceptance: true });
+      require_release_approval: true, allow_fixture_repairs: true, allow_inline_fixture_repairs: true, independent_acceptance: true });
     vi.spyOn(api, "getProject").mockResolvedValue(project);
     vi.mocked(api.getAgentTask).mockResolvedValue(saved);
     const create = vi.spyOn(api, "createAgentTask")
@@ -1105,21 +1105,31 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(submit);
     expect(await screen.findByRole("alert")).toHaveTextContent("Repair response lost.");
     expect(create.mock.calls[3][1]).not.toEqual(create.mock.calls[2][1]);
-    expect(create.mock.calls[3][5]).toEqual({ ...create.mock.calls[2][5], allowFixtureRepairs: true });
+    expect(create.mock.calls[3][5]).toEqual({ ...create.mock.calls[2][5], allowFixtureRepairs: true, allowInlineFixtureRepairs: true });
     fireEvent.click(submit);
     expect(await screen.findByText("· Verify demo.zip")).toBeVisible();
     expect(create.mock.calls[4]).toEqual(create.mock.calls[3]);
-    expect(screen.getByText("Test setup repairs allowed")).toBeVisible();
+    expect(screen.getByText("Test setup repairs allowed")).toHaveAttribute("title", expect.stringContaining("start of a failing test method"));
     vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [task({ summary: true, coding_workspace: true, revision: 3 })] });
     vi.mocked(api.getAgentTask).mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Refresh agents" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Refresh agents" })).toBeEnabled());
     expect(screen.getByText("· Verify demo.zip")).toBeVisible();
-    expect(screen.getByText("Test setup repairs allowed")).toBeVisible();
+    expect(screen.getByText("Test setup repairs allowed")).toHaveAttribute("title", expect.stringContaining("start of a failing test method"));
     expect(screen.getByText(/Publishing the verified ZIP requires your approval/)).toBeVisible();
     agentSection("New");
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding workspace" }));
     expect(screen.getByRole("checkbox", { name: "Verify Python ZIP" })).not.toBeChecked();
+  });
+
+  it("keeps older setup repair permissions limited to class setUp", async () => {
+    const saved = task({ coding_workspace: true, python_release: "demo.zip", independent_acceptance: true, allow_fixture_repairs: true });
+    vi.mocked(api.listAgentTasks).mockResolvedValue({ items: [saved] });
+    vi.mocked(api.getAgentTask).mockResolvedValue(saved);
+    render(<AgentsWorkspace />);
+    const badge = await screen.findByText("Test setup repairs allowed");
+    expect(badge.title).toContain("setUp");
+    expect(badge.title).not.toContain("test method");
   });
 
   it("keeps restricted coding permissions across summary polls", async () => {

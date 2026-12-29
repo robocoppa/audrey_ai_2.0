@@ -2,7 +2,7 @@
 
 **Results, strengths, and failure modes from practical tests**
 
-Updated December 27, 2026 · Measurements collected July–December 2026
+Updated December 29, 2026 · Measurements collected July–December 2026
 
 This report compares local and hosted language models for writing, coding,
 answering from supplied documents, selecting tools, and interpreting images.
@@ -720,6 +720,21 @@ expects that side effect. For generated games, check the actual launch
 command and replay on an untouched map. Verify that a locked door blocks
 a move before collecting its key. These checks address behavior the
 agent's own passing tests missed.
+
+### Qwen 4 test setup repair and independent review, December 29
+
+The local `qwen4:latest` Agent corrected a faulty setup input and kept
+both original assertions. Its independent reviewer later treated a
+single digit as a valid input to a parser that required exactly three.
+After the owner restated the contract, the same Agent delivered revision 5.
+Seven packaged tests, a two-test acceptance replay and two separate reviewer
+checks passed. The replay repeated two of the packaged tests.
+
+An offline check of the download confirmed all 1,000 valid inputs and
+found one missed boundary. The parser returned 7 for `"007\n"`. Python's
+`$` anchor allows a final newline. For exact input formats, test a valid
+value with an extra character at each end, including whitespace. A second
+review by the same model can still miss a shared assumption.
 
 ### Q4, Q8, and multi-token prediction
 

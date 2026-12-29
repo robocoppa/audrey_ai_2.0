@@ -247,16 +247,29 @@ describe("Project agent requests", () => {
     vi.stubGlobal("fetch", fetchMock);
     const send = (options: Parameters<typeof createAgentTask>[5]) => createAgentTask("Ship", "id", "project", undefined, undefined, options);
     await expect(send({ codingWorkspace: true, allowFixtureRepairs: true })).rejects.toThrow("Verify Python ZIP");
+    await expect(send({ codingWorkspace: true, pythonRelease: "lib.zip", allowInlineFixtureRepairs: true })).rejects.toThrow("test setup repairs");
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(send({ codingWorkspace: true, pythonRelease: "lib.zip", allowFixtureRepairs: true })).resolves.toEqual(saved);
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       objective: "Ship", request_id: "id", project_id: "project", coding_workspace: true, python_release: "lib.zip", allow_fixture_repairs: true,
     });
-    for (const invalid of [{ independent_acceptance: undefined }, { allow_fixture_repairs: false }, { allow_fixture_repairs: "true" }]) {
+    const expanded = { ...saved, allow_inline_fixture_repairs: true };
+    fetchMock.mockResolvedValueOnce(jsonResponse(expanded));
+    await expect(send({ codingWorkspace: true, pythonRelease: "lib.zip", allowFixtureRepairs: true, allowInlineFixtureRepairs: true })).resolves.toEqual(expanded);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      ...JSON.parse(fetchMock.mock.calls[0][1].body), allow_inline_fixture_repairs: true,
+    });
+    for (const invalid of [
+      { independent_acceptance: undefined }, { allow_fixture_repairs: false }, { allow_fixture_repairs: "true" },
+      { allow_inline_fixture_repairs: true, allow_fixture_repairs: undefined },
+      { allow_inline_fixture_repairs: false }, { allow_inline_fixture_repairs: "true" },
+    ]) {
       fetchMock.mockResolvedValueOnce(jsonResponse({ ...saved, ...invalid }));
       await expect(getAgentTask("owned")).rejects.toThrow("test setup permission");
     }
     fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ summary: true, coding_workspace: true, allow_fixture_repairs: true }] }));
+    await expect(listAgentTasks()).rejects.toThrow("test setup permission");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [{ summary: true, coding_workspace: true, allow_inline_fixture_repairs: true }] }));
     await expect(listAgentTasks()).rejects.toThrow("test setup permission");
   });
 

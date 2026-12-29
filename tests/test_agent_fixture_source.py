@@ -68,6 +68,71 @@ def test_exact_project_module_required_when_supplied():
     assert [c["value"] for c in setup_inputs(source, "Sample", product_modules={"app.product"})] == [1]
 
 
+_INLINE = """\
+from unittest import TestCase
+from product import build
+from clients import Client
+class Sample(TestCase):
+    def test_reject(self):
+        obj = build(["green", "yellow"])
+        with self.assertRaises(ValueError):
+            obj.add((0, 1), "blue")
+        self.assertEqual(obj.size, 2)
+
+    def test_state(self):
+        "Uneditable documentation"
+        client = Client(store=build([4, 8]))
+        client.add(4)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(client.size(), 3)
+"""
+
+
+def _inline(source=_INLINE, method="test_reject", line=7, modules=None):
+    return setup_inputs(source, "Sample", test_method=method, failure_line=line,
+                        product_modules=modules if modules is not None else {"product", "clients"})
+
+
+def test_initial_factory_in_same_failing_method_only():
+    assert [(i["value"], i["line"]) for i in _inline()] == [("green", 6), ("yellow", 6)]
+    assert [(i["value"], i["line"]) for i in _inline(method="test_state", line=16)] == [(4, 13), (8, 13)]
+    positional = _INLINE.replace("store=", "")
+    assert [i["value"] for i in _inline(positional, "test_state", 16)] == [4, 8]
+    assert not _inline(positional, "test_state", 16, {"product"})
+    for line in (None, True, 0, 6, 8, 9, 16):
+        assert not _inline(line=line)
+    assert not _inline(method="test_renamed")
+    assert not _inline(method=None)
+    assert not _inline(method="test_state", line=16, modules={"product"})
+    assert not _inline(method="test_state", line=16, modules={"clients"})
+    assert not setup_inputs(_INLINE, "Sample", test_method="test_reject", failure_line=7)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("obj =", "self.obj ="),
+    ("obj =", "other ="),
+    ("obj =", "obj = other ="),
+    ("obj =", "obj = build(3); obj ="),
+    ("obj.", "other."),
+    ("obj", "expected_value"),
+    ("obj.add", "obj.assert_state"),
+    ("obj.add", "self.add"),
+    ("obj.add", "check"),
+    ("obj.add", "if flag: obj.add"),
+    ("obj.add", "obj.add(1); obj.add"),
+    ('"blue"', 'transform("blue")'),
+    ("self.assertRaises(ValueError)", "context()"),
+    ("self.assertRaises(ValueError)", "self.assertRaises(ValueError) as err"),
+    ("obj.size, 2", "obj.size, other.expected"),
+    ("from product", "from unittest"),
+    ("build", "oracle"),
+    ("build([", "build(*["),
+    ("def test_reject(self)", "def test_reject(self, build)"),
+])
+def test_ambiguous_or_unrelated_test_scenarios_have_no_repair_inputs(old, new):
+    assert not _inline(_INLINE.replace(old, new))
+
+
 @pytest.mark.parametrize("body", [
     "self.expected = build('abc')",
     "expected_value = 4\nself.obj = build(expected_value)",

@@ -205,6 +205,7 @@ class AgentTaskResponse(BaseModel):
     python_release: str | None = Field(default=None, exclude_if=lambda value: value is None)
     independent_acceptance: bool = Field(default=False, exclude_if=lambda value: not value)
     allow_fixture_repairs: bool = Field(default=False, exclude_if=lambda value: not value)
+    allow_inline_fixture_repairs: bool = Field(default=False, exclude_if=lambda value: not value)
     require_release_approval: bool = Field(default=False, exclude_if=lambda value: not value)
     approval_pending: bool = Field(default=False, exclude_if=lambda value: not value)
     release_approval: AgentReleaseApprovalResponse | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -223,6 +224,7 @@ class AgentTaskResponse(BaseModel):
 class AgentTaskSummaryResponse(AgentTaskResponse):
     summary: Literal[True] = True
     allow_fixture_repairs: bool = Field(default=False, exclude=True)
+    allow_inline_fixture_repairs: bool = Field(default=False, exclude=True)
     require_release_approval: bool = Field(default=False, exclude=True)
     release_approval: AgentReleaseApprovalResponse | None = Field(default=None, exclude=True)
     directions: list[AgentDirectionResponse] = Field(default_factory=list, exclude=True)
@@ -269,6 +271,7 @@ class AgentCreateRequest(BaseModel):
     python_release: Annotated[str, StringConstraints(strict=True, strip_whitespace=False, min_length=1, max_length=180)] | None = None
     require_release_approval: bool = Field(default=False, strict=True)
     allow_fixture_repairs: bool = Field(default=False, strict=True)
+    allow_inline_fixture_repairs: bool = Field(default=False, strict=True)
     knowledge_entry_id: str | None = Field(default=None, min_length=1, max_length=300)
     knowledge_entry_revision: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     file_ids: list[Annotated[str, Field(min_length=1, max_length=200, strict=True)]] = Field(
@@ -297,6 +300,8 @@ class AgentCreateRequest(BaseModel):
             raise ValueError("Publication approval requires a verified Python ZIP.")
         elif self.allow_fixture_repairs:
             raise ValueError("Fixture repairs require a verified Python ZIP with independent checks.")
+        if self.allow_inline_fixture_repairs and not self.allow_fixture_repairs:
+            raise ValueError("Inline fixture repairs require test setup repair permission.")
         if len(set(self.file_ids)) != len(self.file_ids):
             raise ValueError("Choose each file only once.")
         return self
@@ -433,6 +438,7 @@ async def create_agent(body: AgentCreateRequest, request: Request, response: Res
                                        coding_permissions=body.coding_permissions, python_release=body.python_release,
                                        independent_acceptance=bool(body.python_release),
                                        allow_fixture_repairs=body.allow_fixture_repairs,
+                                       allow_inline_fixture_repairs=body.allow_inline_fixture_repairs,
                                        require_release_approval=body.require_release_approval)
         [task] = repository.response_snapshot(user_id=principal.user_id, tasks=[task])
     except AgentDispatchStoppedError as error:

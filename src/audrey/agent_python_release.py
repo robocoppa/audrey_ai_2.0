@@ -108,6 +108,7 @@ class ReleaseRepair:
     tried_repairs: tuple[str, ...] = ()
     independent: bool = False
     allow_fixture_repairs: bool = False
+    allow_inline_fixture_repairs: bool = False
 
 
 def setup_review_conflict(record: dict, revision: int) -> str | None:
@@ -157,8 +158,9 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
         action = "investigate" if repeats or not receipt.get("issues") else "repair"
         allow_setup = (not independent and record.get("independent_acceptance") is True
                        and record.get("allow_fixture_repairs") is True)
+        allow_inline = allow_setup and record.get("allow_inline_fixture_repairs") is True
         return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())),
-                             independent, allow_setup)
+                             independent, allow_setup, allow_inline)
     # An interrupted edit may predate the paired edit + test queue. Never
     # apply an old diagnosis to, or automatically test, another agent's edit.
     active = next(step for step in record["steps"] if step["id"] == stage)

@@ -104,6 +104,30 @@ def test_replay_can_reveal_new_failure_but_cannot_be_lost_or_weakened():
     assert repair_rejection(base, green, replay, None) is None
 
 
+def test_suite_repair_can_expose_only_a_first_missing_root_replay():
+    green = _check()
+    missing = _check(replay=True, status="no_tests", tests_run=0, exit_code=5)
+    base = _baseline(_check(_A))
+    assert repair_rejection(base, green, missing, None, root_replay_missing=True)
+    base["python_release"] = "verified.zip"
+    assert repair_rejection(base, green, missing, None, root_replay_missing=True) is None
+    # An existing but undiscoverable module yields the same receipt.
+    assert repair_rejection(base, green, missing, None)
+    for invalid in (
+        _baseline(_check(_A), _check(replay=True)), _baseline(_check(_A), pinned=True),
+        _baseline(_check(_A), _check(_B, replay=True)), _baseline(green),
+    ):
+        invalid["python_release"] = "verified.zip"
+        assert repair_rejection(invalid, green, missing, None, root_replay_missing=True)
+    for invalid_result in (
+        None, {**missing, "revision": 1}, {**missing, "exit_code": None},
+        {**missing, "tests_run": 1, "skipped": 1}, {**missing, "status": "error"},
+    ):
+        assert repair_rejection(base, green, invalid_result, None, root_replay_missing=True)
+    for candidate in (_check(skipped=1), _check(tests_run=3), _check(_B)):
+        assert repair_rejection(base, candidate, missing, None, root_replay_missing=True)
+
+
 def test_only_pinned_independent_checks_must_rerun_after_both_packaged_runs_pass():
     green, replay = _check(), _check(replay=True)
     pinned = _baseline(_check(_A, _B), pinned=True)

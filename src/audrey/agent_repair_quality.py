@@ -38,7 +38,7 @@ def _improvement(before: dict, after: dict, target_ids: tuple[str, ...]) -> str 
 
 def repair_rejection(
     baseline: dict, suite: dict, acceptance: dict | None, independent: dict | None,
-    *, target_ids: tuple[str, ...] = (),
+    *, target_ids: tuple[str, ...] = (), root_replay_missing: bool = False,
 ) -> str | None:
     """Allow a proven improvement even if the next, newly reached check fails."""
     previous = baseline.get("test_result")
@@ -68,6 +68,13 @@ def repair_rejection(
             continue
         if after["revision"] != revision + 1 or after["preset"] != preset:
             return "The test result belongs to another revision or check."
+        # A replace-only trial cannot add the missing root module. Keep the
+        # suite fix and its no_tests receipt so Work can add the replay next.
+        if (key == "acceptance_result" and root_replay_missing and baseline.get("python_release")
+                and not before and not pinned and improved and previous["status"] == "failed"
+                and after["status"] == "no_tests" and after["exit_code"] == 5
+                and not after["tests_run"] and not after["skipped"]):
+            continue
         if after["skipped"] or not after["tests_run"]:
             return "The repair skipped tests or ran no tests."
         if not passed(after) and not (

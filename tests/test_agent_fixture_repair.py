@@ -74,33 +74,89 @@ def _state():
     return ReleaseRepair("repair", 1, receipt, allow_fixture_repairs=True)
 
 
-async def _project(s, files=_FILES, *, enabled=True):
+async def _project(s, files=_FILES, *, enabled=True, inline=False):
     project = await s.store.projects.create(user_id=s.owner.user_id, name="Labels")
     workspace = {"user_id": s.owner.user_id, "project_id": project.project_id}
     _edit(s.store, **workspace, expected_revision=0, changes=files)
     task = await s.store.agents.create(
         **workspace, coding_workspace=True, python_release="library.zip", independent_acceptance=True,
-        allow_fixture_repairs=enabled, request_id="labels",
+        allow_fixture_repairs=enabled, allow_inline_fixture_repairs=inline, request_id="labels",
         objective="Count items, reject blank labels. Use red and blue in the setup. Keep all assertions.",
     )
     return workspace, {"user_id": s.owner.user_id, "task_id": task["id"]}
 
 
-@pytest.mark.parametrize("restart", [False, True])
+_INLINE = """import unittest
+from counter import Labels
+
+class Inventory(unittest.TestCase):
+    def test_duplicate(self):
+        labels = Labels(["red", "green"])
+        with self.assertRaises(ValueError):
+            labels.add("blue")
+        self.assertEqual(labels.size(), 2)
+"""
+_INLINE_FILES = {
+    _TEST: _INLINE,
+    "counter.py": _FILES["counter.py"] + """
+class Labels:
+    def __init__(self, items):
+        self.values = set(items)
+    def add(self, item):
+        if item in self.values:
+            raise ValueError("Duplicate")
+        self.values.add(item)
+    def size(self):
+        return count(self.values)
+""",
+}
+_INLINE_FIXED = _INLINE.replace("green", "blue")
+
+
+def _assertion_failure(job):
+    issue = {"kind": "failure", "test_id": f"{_TEST}::Inventory.test_duplicate", "exception": "AssertionError",
+             "message": "ValueError not raised", "path": _TEST, "line": 7}
+    return _result(job, status="failed", failures=1, exit_code=1, issues=[issue], omitted_issues=0)
+
+
+def test_inline_proof_binds_scope_failure_and_single_input_on_replay():
+    receipt = {**_assertion_failure({"revision": 1, "preset": "python-unittest"}), "current": True}
+    state = replace(_state(), receipt=receipt, allow_inline_fixture_repairs=True)
+    snapshot = {"revision": 1, "files": _INLINE_FILES}
+    option, = fixture_decisions(snapshot, state)
+    command = {"key": option.key, "target_ids": option.target_ids(receipt), "edit": {"path": _TEST}}
+    proof = validate_trial(snapshot, state, command, _INLINE_FIXED)
+    assert proof and proof.matches(state, command, _INLINE, _INLINE_FIXED)
+    for change in ({"allow_inline_fixture_repairs": False}, {"allow_fixture_repairs": False},
+                   {"independent": True}):
+        restricted = replace(state, **change)
+        assert not list(fixture_decisions(snapshot, restricted))
+        assert not proof.matches(restricted, command, _INLINE, _INLINE_FIXED)
+    for change in ({"path": "counter.py"}, {"line": 8}, {"exception": "RuntimeError"}, {"kind": "error"},
+                   {"in_setup": True}, {"test_id": f"{_TEST}::Inventory.test_other"}):
+        altered = {**receipt, "issues": [{**receipt["issues"][0], **change}]}
+        assert not list(fixture_decisions(snapshot, replace(state, receipt=altered)))
+    for edit in (_INLINE_FIXED.replace('add("blue")', 'add("red")'), _INLINE_FIXED.replace("size(), 2", "size(), 1"),
+                 _INLINE_FIXED.replace("ValueError", "Exception"), _INLINE_FIXED.replace("red", "other")):
+        assert not validate_trial(snapshot, state, command, edit)
+
+
+@pytest.mark.parametrize(("restart", "inline"), [(False, False), (True, False), (True, True)])
 async def test_repairs_only_failing_input_after_baseline_and_delivers_same_independently_checked_zip(
-    file_state, tmp_path, monkeypatch, restart,
+    file_state, tmp_path, monkeypatch, restart, inline,
 ):
     s = file_state
-    workspace, owner = await _project(s)
+    files = _INLINE_FILES if inline else _FILES
+    workspace, owner = await _project(s, files, inline=inline)
     s.responses.extend([_answer("Check the saved labels."), _answer(json.dumps(_CHOICE))])
     _finish(s)
 
     async def answer(job):
         if job["revision"] == 1:
-            return _failure(job)
+            return _assertion_failure(job) if inline else _failure(job)
         if job["files"][_TEST] == _REVIEWER:
             return _independent(job)
-        return _result(job, tests_run=2)
+        return _result(job, tests_run=1 if inline else 2)
 
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         runtime = AgentRuntime(s.store.agents, s.executor)
@@ -118,7 +174,7 @@ async def test_repairs_only_failing_input_after_baseline_and_delivers_same_indep
                 scoped.setattr(tool, "run_workspace_tests", stop)
                 with pytest.raises(asyncio.CancelledError):
                     await runtime.run_once()
-            assert _snapshot(s.store, **workspace) == _SNAPSHOT
+            assert _snapshot(s.store, **workspace) == {"revision": 1, "files": files}
             with _restart(s) as resumed:
                 assert await resumed.run_once()
                 saved = await s.store.agents.get(**owner)
@@ -131,12 +187,20 @@ async def test_repairs_only_failing_input_after_baseline_and_delivers_same_indep
     assert "corrected a test setup input at revision 2" in saved["result"]
     repair, = [r for r in _content_requests(s) if r.get("format", {}).get("title") == "_SetupInput"]
     assert not repair.get("tools")
-    assert _task_context(repair)["setup"] == {
-        "path": _TEST, "class": "Labels", "inputs": [
-            {"index": 1, "value": "red", "line": 6}, {"index": 2, "value": " ", "line": 6},
-        ],
-    }
-    assert final == {"revision": 2, "files": {**_FILES, _TEST: _FIX}}
+    setup = _task_context(repair)["setup"]
+    if inline:
+        assert setup == {
+            "path": _TEST, "class": "Inventory", "method": "test_duplicate", "inputs": [
+                {"index": 1, "value": "red", "line": 6}, {"index": 2, "value": "green", "line": 6},
+            ],
+        }
+    else:
+        assert setup == {
+            "path": _TEST, "class": "Labels", "inputs": [
+                {"index": 1, "value": "red", "line": 6}, {"index": 2, "value": " ", "line": 6},
+            ],
+        }
+    assert final == {"revision": 2, "files": {**files, _TEST: _INLINE_FIXED if inline else _FIX}}
     assert [(j["revision"], j["preset"]) for j in jobs] == [
         (1, "python-unittest"), (2, "python-unittest"), (2, "python-acceptance"), (2, "python-acceptance"),
     ]

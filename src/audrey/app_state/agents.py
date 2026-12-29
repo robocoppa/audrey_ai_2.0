@@ -409,6 +409,8 @@ class AgentsRepository:
                     record["independent_acceptance"] = True
                     if work.get("allow_fixture_repairs") is True:
                         record["allow_fixture_repairs"] = True
+                        if work.get("allow_inline_fixture_repairs") is True:
+                            record["allow_inline_fixture_repairs"] = True
                 if work.get("require_release_approval"):
                     record["require_release_approval"] = True
             if receipt := work.get("test_result"):
@@ -496,7 +498,8 @@ class AgentsRepository:
             "steps": [{key: value for key, value in step.items()
                        if key not in {"output_ids", "output_history_unknown", "work_checkpoints", "pending_zip",
                                       "python_release", "release_check", "independent_check", "release_download", "directions",
-                                      "allow_fixture_repairs", "require_release_approval", "release_approval",
+                                      "allow_fixture_repairs", "allow_inline_fixture_repairs",
+                                      "require_release_approval", "release_approval",
                                       "approval_report", "approval_direction",
                                       "delivery_ready", "prior_work", "approval_notice", "review_continuation",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
@@ -512,6 +515,7 @@ class AgentsRepository:
             **({"python_release": record["python_release"]} if "python_release" in record else {}),
             **({"independent_acceptance": True} if record.get("independent_acceptance") else {}),
             **({"allow_fixture_repairs": True} if record.get("allow_fixture_repairs") else {}),
+            **({"allow_inline_fixture_repairs": True} if record.get("allow_inline_fixture_repairs") else {}),
             **({"directions": record["directions"]} if record.get("directions") else {}),
             **({"require_release_approval": True} if record.get("require_release_approval") else {}),
             **({"release_approval": approval} if approval else {}),
@@ -1162,9 +1166,11 @@ class AgentsRepository:
             raise AgentTaskConflictError("The saved repair differs from the tested source.")
         self._set_workspace_edit(live, revision)
         self._save(live)
+        # A first missing replay has no executed tests to report for this
+        # repair. Show the suite result and retain no_tests on the release.
         self.actions.annotate_workspace_locked(
             live, action="repair", revision=revision, outcome="saved", suite=saved,
-            acceptance=acceptance, independent=independent,
+            acceptance=acceptance if "test_acceptance.py" in snapshot["files"] else None, independent=independent,
         )
         self.actions.commit_locked(live, "workspace_repair", changed=True, **{
             key: saved[key] for key in ("revision", "status", "tests_run", "failures", "errors", "skipped")
@@ -1252,6 +1258,7 @@ class AgentsRepository:
         coding_permissions: list[CodingPermission] | None = None,
         python_release: str | None = None, require_release_approval: bool = False,
         independent_acceptance: bool = False, allow_fixture_repairs: bool = False,
+        allow_inline_fixture_repairs: bool = False,
     ) -> dict:
         objective = _text(objective, maximum=8000, name="objective")
         request_id = _text(request_id, maximum=200, name="request identity")
@@ -1275,6 +1282,8 @@ class AgentsRepository:
             raise AgentTaskError("Independent acceptance requires a verified Python ZIP.")
         if type(allow_fixture_repairs) is not bool or (allow_fixture_repairs and not independent_acceptance):
             raise AgentTaskError("Fixture repairs require a verified Python ZIP with independent checks.")
+        if type(allow_inline_fixture_repairs) is not bool or (allow_inline_fixture_repairs and not allow_fixture_repairs):
+            raise AgentTaskError("Inline fixture repairs require test setup repair permission.")
         if python_release is not None:
             validate_python_release(python_release, coding_workspace=coding_workspace, coding_permissions=permissions)
         from audrey.agent_file_inputs import FILES_CHANGED, CapturedFileInputs
@@ -1315,6 +1324,7 @@ class AgentsRepository:
                         or record.get("python_release") != python_release
                         or record.get("require_release_approval", False) != require_release_approval
                         or record.get("allow_fixture_repairs", False) != allow_fixture_repairs
+                        or record.get("allow_inline_fixture_repairs", False) != allow_inline_fixture_repairs
                         or list(record.get("coding_permissions", CODING_PERMISSIONS)) != permissions):
                     raise AgentTaskConflictError("Request identity already used for a different coding workspace selection.")
                 saved_project = record["project_context"]["project_id"] if record["project_context"] else None
@@ -1356,6 +1366,8 @@ class AgentsRepository:
                         work_step["independent_check"] = {}
                     if allow_fixture_repairs:
                         work_step["allow_fixture_repairs"] = True
+                        if allow_inline_fixture_repairs:
+                            work_step["allow_inline_fixture_repairs"] = True
                     if require_release_approval:
                         work_step["require_release_approval"] = True
             columns = ("task_id,user_id,request_id,objective,status,limits_json,steps_json,created_at,"

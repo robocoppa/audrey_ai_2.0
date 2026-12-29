@@ -871,7 +871,7 @@ test.describe("workspace URLs", () => {
     await expect(repairs).toBeFocused();
     await page.keyboard.press("Space");
     await expect(repairs).toBeChecked();
-    await expect(page.getByText(/Existing test modules are protected/)).toBeVisible();
+    await expect(page.getByText(/Existing test modules are protected.*setUp.*start of a failing test method.*Assertions stay locked/)).toBeVisible();
     for (const width of [1280, 360]) {
       await page.setViewportSize({ width, height: 720 });
       await repairs.scrollIntoViewIfNeeded();

@@ -1,4 +1,4 @@
-"""Owner-authorized corrections to inputs of a failing unittest setUp."""
+"""Owner-authorized corrections to inputs of a failing unittest fixture."""
 from __future__ import annotations
 
 import hashlib
@@ -20,8 +20,8 @@ from audrey.agent_fixture_source import literal_allowed, setup_inputs
 from audrey.agent_python_release import ReleaseRepair
 
 _SYSTEM = (
-    "A test failed during setUp. The owner permits a narrowly scoped setup input correction. "
-    "Compare the objective, implementation contract and unchanged assertions. The exception alone "
+    "The owner permits a narrowly scoped setup input correction. "
+    "Compare the objective, implementation contract and unchanged assertions. The failure alone "
     "does not show that an input is wrong. Choose replace only for a clearly malformed setup input "
     "when the existing implementation is correct and the fix preserves the scenario. Use the numbered "
     "input index and its corrected JSON value of the same type. Do not include Python quotes inside "
@@ -44,13 +44,15 @@ def discovered_test(path: str) -> bool:
     return file.match("test*.py") or file.match("*_test.py")
 
 
-def _setup_case(issue: dict) -> tuple[str, str] | None:
-    if issue.get("in_setup") is not True or issue["kind"] != "error":
-        return None
+def _fixture_case(issue: dict, allow_inline: bool) -> tuple[str, str, str | None] | None:
     path, _, member = issue["test_id"].partition("::")
     name, _, method = member.partition(".")
     if discovered_test(path) and name.isidentifier() and method.isidentifier() and method.startswith("test"):
-        return path, name
+        if issue.get("in_setup") is True and issue["kind"] == "error":
+            return path, name, None
+        if (allow_inline and not issue.get("in_setup") and issue["kind"] == "failure"
+                and issue["exception"] == "AssertionError" and issue["path"] == path):
+            return path, name, method
     return None
 
 
@@ -62,7 +64,7 @@ def protected_tests(task: dict, files: dict) -> set[str]:
         return {path for path, source in files.items() if discovered_test(path) and source.strip()}
     # A diagnosed setup error requires permission even during a wider investigation.
     return {case[0] for key in ("test_result", "acceptance_result")
-            for issue in (task.get(key) or {}).get("issues", ()) if (case := _setup_case(issue))}
+            for issue in (task.get(key) or {}).get("issues", ()) if (case := _fixture_case(issue, allow_inline=False))}
 
 
 def _modules(files: dict, test_path: str) -> set[str]:
@@ -101,7 +103,13 @@ class FixtureDecision:
     name: str
     cases: tuple[str, ...]
     inputs: list[dict]
+    method: str | None = None
     strategy = "fixture"
+
+    def scan(self, files: dict, source: str) -> list[dict]:
+        line = self.focus["failures"][0]["example"]["line"] if self.method else None
+        return setup_inputs(source, self.name, product_modules=_modules(files, self.path),
+                            test_method=self.method, failure_line=line)
 
     @property
     def key(self) -> str:
@@ -116,8 +124,15 @@ class FixtureDecision:
     def request(self, context: dict, inputs: list[dict], snapshot: dict) -> dict | None:
         choices = [{"index": i, "line": item["line"], "value": item["value"]}
                    for i, item in enumerate(self.inputs, 1)]
-        evidence = {**self.focus, "setup": {"path": self.path, "class": self.name, "inputs": choices}}
-        return _release_request(context, evidence, inputs, _SYSTEM, _SetupInput.model_json_schema())
+        setup = {"path": self.path, "class": self.name, "inputs": choices}
+        reason = "A test failed during setUp. "
+        if self.method:
+            setup["method"] = self.method
+            reason = ("An assertion failed inside a test method. Only the starting object inputs are eligible. "
+                      "Preserve the intended action, any edge conditions and the expected outcome. "
+                      "Skip if a different input would just hide the defect. ")
+        return _release_request(context, {**self.focus, "setup": setup}, inputs, reason + _SYSTEM,
+                                _SetupInput.model_json_schema())
 
     async def validate(self, response: dict, snapshot: dict) -> dict | None:
         message = response.get("message")
@@ -163,9 +178,11 @@ def fixture_decisions(snapshot: dict, state: ReleaseRepair) -> Iterator[FixtureD
     files = snapshot["files"]
     groups = {}
     for issue in receipt.get("issues", ()):
-        if (case := _setup_case(issue)) and case[0] in files:
+        if (case := _fixture_case(issue, state.allow_inline_fixture_repairs)) and case[0] in files:
             groups.setdefault(case, []).append(issue)
-    for (path, name), issues in sorted(groups.items(), key=lambda item: -len(item[1])):
+    for (path, name, method), issues in sorted(groups.items(), key=lambda item: -len(item[1])):
+        if method and len(issues) != 1:
+            continue
         # All methods of one class should have hit the same setup fault.
         if len({(i["path"], i["line"], i["exception"]) for i in issues}) != 1:
             continue
@@ -173,12 +190,12 @@ def fixture_decisions(snapshot: dict, state: ReleaseRepair) -> Iterator[FixtureD
         if not focus or path not in focus["tests"]:
             continue
         cases = tuple(sorted({i["test_id"] for i in issues}))
-        decision = FixtureDecision(focus, path, name, cases, [])
+        decision = FixtureDecision(focus, path, name, cases, [], method)
         if decision.key in state.tried_repairs:
             continue
-        inputs = setup_inputs(files[path], name, product_modules=_modules(files, path))
+        inputs = decision.scan(files, files[path])
         if inputs:
-            yield FixtureDecision(focus, path, name, cases, inputs)
+            yield FixtureDecision(focus, path, name, cases, inputs, method)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +208,7 @@ class FixtureTrial:
     candidate: str
     receipt: dict
     argument: dict | None
+    inline: bool = False
 
     def rejection(self, suite: dict, acceptance: dict | None) -> str | None:
         # Unlike a product edit, an input fix must clear the entire affected
@@ -204,6 +222,7 @@ class FixtureTrial:
 
     def matches(self, state: ReleaseRepair, command: dict, original: str, candidate: str) -> bool:
         return (state.allow_fixture_repairs and not state.independent and state.receipt == self.receipt
+                and (not self.inline or state.allow_inline_fixture_repairs)
                 and self.key == command["key"] and self.cases == tuple(command["target_ids"])
                 and self.path == command["edit"]["path"] and self.original == original and self.candidate == candidate)
 
@@ -215,7 +234,7 @@ def validate_trial(snapshot: dict, state: ReleaseRepair, command: dict, updated:
                 or option.cases != tuple(command["target_ids"])):
             continue
         source = snapshot["files"][option.path]
-        after = setup_inputs(updated, option.name, product_modules=_modules(snapshot["files"], option.path))
+        after = option.scan(snapshot["files"], updated)
         if len(after) != len(option.inputs):
             return None
         for item, new in zip(option.inputs, after, strict=True):
@@ -229,6 +248,7 @@ def validate_trial(snapshot: dict, state: ReleaseRepair, command: dict, updated:
                         argument = {**argument, "type": type(new["value"]).__name__}
                         if isinstance(new["value"], str):
                             argument["length"] = len(new["value"])
-                    return FixtureTrial(option.key, option.cases, option.path, source, updated, state.receipt, argument)
+                    return FixtureTrial(option.key, option.cases, option.path, source, updated, state.receipt,
+                                        argument, inline=option.method is not None)
                 return None
     return None

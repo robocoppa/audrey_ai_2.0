@@ -283,7 +283,10 @@ async def _test_revision(
     with store._lock, write_transaction(store._conn):
         record, _ = current()
         if trial is not None:
-            reason = repair_rejection(record, receipt, acceptance, independent, target_ids=tuple(trial["target_ids"]))
+            reason = repair_rejection(
+                record, receipt, acceptance, independent, target_ids=tuple(trial["target_ids"]),
+                root_replay_missing="test_acceptance.py" not in snapshot["files"],
+            )
             if fixture and not reason:
                 reason = fixture.rejection(receipt, acceptance)
             if reason:

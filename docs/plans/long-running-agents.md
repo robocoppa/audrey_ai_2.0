@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 29, 2026 · Steps 1–3, 8 and 10 complete · Steps 4–6 passed their main Tower checks · Steps 7, 9 and 11 partially verified on Tower**
+**December 29, 2026 · Steps 1–3, 8, 10 and 11 complete · Steps 4–6 passed their main Tower checks · Steps 7 and 9 partially verified on Tower · Step 12 in progress**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -484,7 +484,7 @@ Each milestone ends with an observable result.
   - [x] Tower activity recorded a passing three-test replay at revision 2
     at 10:09:14 AM, before the first Work model call at 10:09:16 AM and
     the first saved edit at revision 3 at 10:09:22 AM.
-- [ ] **11. Correct faulty test setup without weakening the checks.**
+- [x] **11. Correct faulty test setup without weakening the checks.**
   - [x] Add **Allow test setup repairs** to independently verified Python
     ZIP assignments. The option starts off. When enabled, ordinary edits
     cannot change existing nonempty test modules. New coverage can go in
@@ -519,9 +519,33 @@ Each milestone ends with an observable result.
     of a directly corrected argument in the review context. Offline checks
     confirmed that conflicting checks after a setup fix preserve the source
     across restart and Resume. Regular product repairs remain available.
-  - [ ] Clarify the contract with Change direction on Fixture Test. Compare
-    the implementation to revision 2, restore it and verify the downloaded
-    `limits.zip` against the resulting revision.
+  - [x] On December 29, **Change direction** clarified the three-digit rule
+    on the same Fixture Test Agent. Tower published `limits.zip` at revision 5
+    after seven suite tests, a two-test acceptance replay and two independent
+    checks passed with no skips. The downloaded ZIP retained the corrected
+    `"007"` setup and both original assertions. No revision 2 copy was
+    available locally for an exact source comparison.
+  - [x] Rerun all seven packaged tests and check all 1,000 valid inputs
+    offline. All passed. A separate invalid input, `"007\n"`, returned
+    `7` because the parser accepts a final newline. This is a defect in
+    the delivered example. The recovery and publication flow passed.
+- [ ] **12. Repair Anansi Station and resume after a restart.**
+  - [x] Extend the setup option for new assignments to cover one literal
+    in the initial construction of an object used by a failing test. Check
+    the exact method, assertion line and Project imports. Keep test actions,
+    expected outcomes and independent checks locked. Prior assignments
+    retain their original permissions.
+  - [x] Keep a successful suite repair if it first reveals that the Project
+    has no root acceptance module. Return to Work for that module. Block
+    publication until all three checks pass on the same revision.
+  - [x] Inspect the saved revision 24 source with simulated failure records.
+    The shared setup and three method inputs cover eight of nine reports.
+    The rewind scenario checks a door before the echo has replayed any
+    actions. Changing that sequence needs a separate explicit edit.
+  - [ ] Have a new Agent on the existing Project repair the simulation
+    on Tower. Interrupt the backend after a saved repair and confirm the
+    same task resumes. Check the exported source and replay the
+    [independent level](coding-agents-plan.md#pilot-acceptance).
 
 ## First implementation and framework decision
 

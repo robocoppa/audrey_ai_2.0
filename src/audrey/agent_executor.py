@@ -1563,10 +1563,13 @@ class ResearchAgentExecutor:
                 "or claim it was published. Summarize the implemented behavior and any limitations."
             )})
             if live_task.get("allow_fixture_repairs"):
+                scope = "a recorded setUp error"
+                if live_task.get("allow_inline_fixture_repairs"):
+                    scope += " or an assertion failure involving an object constructed in the test"
                 messages.insert(-1, {"role": "system", "content": (
                     "Existing test modules are protected. Write any new test module in full in one edit. "
                     "Use separate new modules for added coverage. Audrey tests eligible setup input "
-                    "corrections separately after a recorded setUp error. Never bypass the test protections."
+                    f"corrections separately after {scope}. Never bypass the test protections."
                 )})
             if live_task.get("independent_acceptance"):
                 messages.insert(-1, {"role": "system", "content": (

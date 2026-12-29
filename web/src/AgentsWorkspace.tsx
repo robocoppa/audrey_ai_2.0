@@ -109,6 +109,7 @@ function mergeTasks(current: AgentTask[], incoming: AgentTask[], deleted: Readon
         python_release: task.python_release ?? saved.python_release,
         require_release_approval: saved.require_release_approval,
         allow_fixture_repairs: saved.allow_fixture_repairs,
+        allow_inline_fixture_repairs: saved.allow_inline_fixture_repairs,
         release_approval: sameRevision ? saved.release_approval : undefined,
         directions: saved.directions,
         file_inputs: task.file_inputs ?? saved.file_inputs,
@@ -766,7 +767,7 @@ function AgentTasksWorkspace({
             ...(coding.permissions.length < 3 ? { codingPermissions: coding.permissions } : {}),
             ...(coding.pythonRelease !== undefined ? { pythonRelease: coding.pythonRelease } : {}),
             ...(coding.requireReleaseApproval ? { requireReleaseApproval: true } : {}),
-            ...(coding.allowFixtureRepairs ? { allowFixtureRepairs: true } : {}),
+            ...(coding.allowFixtureRepairs ? { allowFixtureRepairs: true, allowInlineFixtureRepairs: true } : {}),
           });
       } else if (requestedFileIds.length) {
         task = await createAgentTask(trimmedObjective, requestId, requestedProject.id, requestedOrigin ?? undefined, requestedFileIds);
@@ -1029,7 +1030,8 @@ function AgentTasksWorkspace({
                       {selected.private_required ? <span className="agents-status agents-private-badge" role="note" aria-label="Private agent">Private</span> : null}
                       {selected.project_context ? <AgentProjectContextBadge task={selected} onOpenProject={onOpenProject} /> : null}
                       {selected.coding_workspace === true ? <AgentCodingBadge permissions={selected.coding_permissions}
-                        pythonRelease={selected.python_release} allowFixtureRepairs={selected.allow_fixture_repairs} /> : null}
+                        pythonRelease={selected.python_release} allowFixtureRepairs={selected.allow_fixture_repairs}
+                        allowInlineFixtureRepairs={selected.allow_inline_fixture_repairs} /> : null}
                       {taskNotice ? <span className="agents-task-notice" role="status">{taskNotice}</span>
                         : selected.status === "paused" && !selected.approval_pending ? <span className="agents-task-notice">Completed steps are saved.</span> : null}
                     </div>

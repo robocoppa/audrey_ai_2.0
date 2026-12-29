@@ -7,7 +7,8 @@ export interface AgentCodingDraft {
   allowFixtureRepairs?: true;
 }
 
-const repairHelp = "Existing test modules are protected. Only a literal input in a failing class’s setUp can be corrected after testing. Assertions stay locked.";
+const classRepairHelp = "Only a literal input in a failing class’s setUp can be corrected after testing. Assertions stay locked.";
+const repairHelp = "Existing test modules are protected. Audrey can correct one literal input in a failing class’s setUp or at the start of a failing test method. Assertions stay locked.";
 
 const modes: { label: string; permissions: CodingPermission[]; help: string }[] = [
   { label: "Edit and test", permissions: ["edit", "test", "export"], help: "The agent can change the Project’s code and run Python unit tests in isolation." },
@@ -21,14 +22,15 @@ function modeFor(permissions: CodingPermission[]) {
     && mode.permissions.includes("test") === permissions.includes("test"))!;
 }
 
-export function AgentCodingBadge({ permissions, pythonRelease, allowFixtureRepairs }: Partial<AgentCodingDraft>) {
+export function AgentCodingBadge({ permissions, pythonRelease, allowFixtureRepairs, allowInlineFixtureRepairs }:
+  Partial<AgentCodingDraft> & { allowInlineFixtureRepairs?: true }) {
   const restricted = permissions && permissions.length < 3;
   return <>
     <span className="agents-status agents-coding-badge">
       Coding workspace{restricted ? ` · ${modeFor(permissions).label} · Exports ${permissions.includes("export") ? "on" : "off"}` : ""}
       {pythonRelease && <span className="agents-release-request" title={pythonRelease}>· Verify {pythonRelease}</span>}
     </span>
-    {pythonRelease && allowFixtureRepairs && <span className="agents-status" title={repairHelp}>Test setup repairs allowed</span>}
+    {pythonRelease && allowFixtureRepairs && <span className="agents-status" title={allowInlineFixtureRepairs ? repairHelp : classRepairHelp}>Test setup repairs allowed</span>}
   </>;
 }
 
