@@ -39,6 +39,7 @@ class AgentWorkflow:
         self.stage = stage
         self.tools = frozenset(tools)
         self.coding = coding
+        self.before_edit: Callable[[int], Awaitable[None]] | None = None
 
     def _command(self, call: dict) -> Command | None:
         """Use native input schemas. Invalid calls still get normal tool feedback."""
@@ -109,7 +110,7 @@ class AgentWorkflow:
             raise AgentActionReplyLostError
         if error == "workspace_changed":
             raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
-        return result, not committed and action.command.kind in {"workspace_edit", "workspace_repair"}
+        return result, not committed and action.command.kind in {"workspace_edit", "workspace_repair", "workspace_test"}
 
     async def resume(self, dispatch: Dispatch) -> None:
         """Complete the saved decision before constructing a fresh model context."""
@@ -161,20 +162,32 @@ class AgentWorkflow:
         if not writes:
             return list(await asyncio.gather(*(dispatch(call) for call in calls)))
 
+        # Run any required baseline before queuing the first write. Explicit
+        # tests earlier in this decision already run in order before the edit.
+        if self.before_edit:
+            for index, command in enumerate(writes):
+                if command.kind == "workspace_edit":
+                    revision = command.arguments["expected_revision"]
+                    if not any(c.kind == "workspace_test" and c.arguments["revision"] == revision for c in writes[:index]):
+                        await self.before_edit(revision)
+                    break
+
         # Writes in a decision are ordered. A crash can only leave a suffix.
         pending = iter(await self.actions.ready(self.lease, self.stage, writes))
         results = []
-        invalidated = False
+        rejection = None
         for call, command in zip(calls, commands, strict=True):
             if command is None:
                 results.append(await dispatch(call))
-            elif invalidated:
+            elif rejection:
                 results.append(ToolResult(
                     name=_TOOLS[command.kind], call_id=call.get("id"), elapsed_s=0, is_error=True,
-                    content=json.dumps({"error": "prior_edit_rejected",
-                                        "detail": "Skipped after a failed edit. Read the latest revision and retry."}),
+                    content=json.dumps({"error": rejection,
+                                        "detail": "Skipped after a rejected action. Read the latest revision and retry."}),
                 ))
             else:
                 result, invalidated = await self._execute(next(pending), dispatch, call.get("id"))
+                if invalidated:
+                    rejection = "prior_test_rejected" if command.kind == "workspace_test" else "prior_edit_rejected"
                 results.append(result)
         return results

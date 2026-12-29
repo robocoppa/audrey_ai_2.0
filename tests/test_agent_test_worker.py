@@ -18,7 +18,7 @@ from test_agent_executor import (
 from test_agent_executor import file_state as file_state
 from test_agent_executor import state as state
 from test_agent_test_receipts import _failed, _issue, _receipt
-from test_coding_workspaces import _coding_task, _edit
+from test_coding_workspaces import _coding_task, _edit, _snapshot
 
 from audrey import agent_test_worker
 from audrey.agent_runtime import AgentRuntime
@@ -209,6 +209,125 @@ async def test_test_only_pass_can_handoff_once_without_an_edit_or_a_valid_note(s
     resumed = _task_context(calls[resumed_at])
     assert resumed["work_checkpoints"] == [checkpoint]
     assert resumed["current_workspace"]["test_result"]["status"] == "failed"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_edit_and_test_uses_the_saved_suite_before_work_and_after_review_edits(
+    state, tmp_path, monkeypatch, explicit,
+):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Small patch")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **owner, expected_revision=0, changes={
+        "lib.py": "value=1", "pkg/values_test.py": "import unittest",
+    })
+    task = await state.store.agents.create(
+        **owner, coding_workspace=True, objective="Fix the value. Keep other tests intact.", request_id="before-after",
+    )
+    state.responses.extend([
+        _answer("Inspect, fix, verify."),
+        *([_coding_call(action="test", revision=1)] if explicit else []),
+        _coding_call(action="replace", expected_revision=1, path="lib.py", old_text="1", new_text="2"),
+        *([_coding_call(action="test", revision=2)] if explicit else []),
+        _answer("Saved the change."),
+        _coding_call(action="replace", expected_revision=2, path="lib.py", old_text="2", new_text="3"),
+        *([_coding_call(action="test", revision=3)] if explicit else []),
+        _answer("Reviewed and saved."), _coding_status(),
+    ])
+
+    async def answer(request):
+        return _receipt(revision=request["revision"], skipped=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    assert [job["revision"] for job in received] == [1, 2, 3]
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "completed" and not state.responses, saved["error"]
+    assert saved["test_result"]["revision"] == 3 and saved["test_result"]["current"]
+    assert received[0]["files"]["lib.py"] == "value=1"
+
+
+async def test_missing_worker_pauses_before_the_first_untested_edit(state, tmp_path, monkeypatch):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Offline")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    before = _edit(state.store, **owner, expected_revision=0, changes={"tests.py": "import unittest", "lib.py": "N=1"})
+    task = await state.store.agents.create(
+        **owner, coding_workspace=True, objective="Test and repair.", request_id="offline",
+    )
+    state.responses.extend([
+        _answer("Check and fix."), _coding_call(action="replace", expected_revision=1, path="lib.py",
+                                              old_text="1", new_text="2"),
+    ])
+    monkeypatch.setattr(agent_test_worker, "SOCKET", str(tmp_path / "missing.sock"))
+    assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "paused" and "test worker" in saved["error"]
+    assert _snapshot(state.store, **owner) == before
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_batched_first_edit_requires_one_recorded_baseline(state, tmp_path, monkeypatch, available):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Batch")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **owner, expected_revision=0, changes={"tests.py": "import unittest", "lib.py": "N=1"})
+    await state.store.agents.create(
+        **owner, coding_workspace=True, objective="Check and repair.", request_id="batch",
+    )
+    batch = _coding_call(action="test", revision=1)
+    change = _coding_call(action="replace", expected_revision=1, path="lib.py", old_text="1", new_text="2")
+    batch["message"]["tool_calls"].extend(change["message"]["tool_calls"])
+    state.responses.extend([
+        _answer("Run the suite first."), batch, _answer("Report."),
+        *([] if available else [_coding_status()]), _answer("Review."), _coding_status(),
+    ])
+
+    async def answer(request):
+        if not available:
+            return {"error": "busy"}
+        if request["revision"] == 1:
+            return _receipt(status="failed", failures=1, exit_code=1)
+        return _receipt(revision=2)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    assert _snapshot(state.store, **owner)["revision"] == (2 if available else 1)
+    if available:
+        assert [job["revision"] for job in received] == [1, 2]
+    else:
+        assert received and all(job["revision"] == 1 for job in received)
+        assert "prior_test_rejected" in str(_content_requests(state))
+
+
+async def test_review_cannot_complete_on_a_smaller_green_run(state, tmp_path, monkeypatch):
+    project = await state.store.projects.create(user_id=state.owner.user_id, name="Discovery")
+    owner = {"user_id": state.owner.user_id, "project_id": project.project_id}
+    _edit(state.store, **owner, expected_revision=0, changes={
+        "lib.py": "N=56", "tests.py": "from lib import N",
+    })
+    task = await state.store.agents.create(
+        **owner, coding_workspace=True, coding_permissions=["edit", "test"],
+        objective="Test and repair the library.", request_id="discovery",
+    )
+    state.responses.extend([
+        _answer("Run tests, then edit."),
+        _coding_call(action="replace", expected_revision=1, path="lib.py", old_text="56", new_text="3"),
+        _answer("Updated."), _answer("All fixed."), _coding_status(),
+    ])
+
+    async def answer(request):
+        if request["revision"] == 1:
+            return _receipt(status="failed", exit_code=1, tests_run=56, failures=1, skipped=0)
+        return _receipt(revision=2, tests_run=3, skipped=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (received, _):
+        assert await AgentRuntime(state.store.agents, state.executor).run_once()
+    assert [job["revision"] for job in received] == [1, 2]
+    _, _, _, review, *_ = _content_requests(state)
+    assert received[0]["files"]["lib.py"] == "N=56"
+    assert _task_context(review)["current_workspace"]["test_result"]["tests_run"] == 3
+    saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert saved["status"] == "paused" and "down from 56" in saved["error"]
+    assert saved["test_result"]["status"] == "error" and saved["test_result"]["tests_run"] == 3
+    assert not saved["result"]
 
 
 async def test_failed_suite_gives_review_a_targeted_pass_even_without_a_model_finding(state, tmp_path, monkeypatch):

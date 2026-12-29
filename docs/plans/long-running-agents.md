@@ -550,8 +550,28 @@ Each milestone ends with an observable result.
     On repeated reads, give the agent the relevant source or checkpoint its
     saved edit and continue with fresh offsets. Align the finish instructions
     with the assignment's permissions. Verified offline.
-  - [ ] Resume the Edit only assignment on Tower and inspect the saved
-    rewind scenario. Keep the engine and other tests unchanged.
+  - [x] Resume the Edit only assignment on Tower. After a change of
+    direction the same Agent completed Work and Review on attempt 2,
+    reporting revision 30. Test execution was disabled.
+  - [x] Inspect the revision 30 method on Tower. Only `anansi_station/tests.py`
+    changed. The layout now matches the route. The test expects a closed
+    door before manual rewind, while the current engine leaves the echo
+    on the plate. It then moves the player onto the same plate, which can
+    mask a replay failure.
+  - [x] Investigate the apparent pass on revision 58. Only three tests
+    ran. Tower retained revisions 43–58. The oldest retained copy already
+    had only 42 test definitions. Copies 54 and 56 were 11 bytes. Both
+    downloaded backups (24 and 29) contain 56 definitions. The other
+    four files match the reported fingerprints at 58.
+  - [x] Guard ordinary edits against lost Python tests, keep pre-edit
+    snapshots and reject a pass with fewer executed tests on the same
+    assignment. Edit and test now runs an existing suite before the first edit
+    and checks later edits before Review finishes. Verified offline.
+  - [ ] Recover the original suite from revision 29, keeping only the
+    revised rewind method from 58. Confirm on Tower with Test only that
+    56 tests run, the player stays at the origin for two waits and the
+    echo opens the door after manual rewind. Check the remaining failures
+    before resuming repairs.
   - [ ] Have a new Agent on the existing Project repair the simulation
     on Tower. Interrupt the backend after a saved repair and confirm the
     same task resumes. Check the exported source and replay the

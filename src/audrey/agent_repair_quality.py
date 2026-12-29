@@ -7,6 +7,16 @@ from collections import Counter
 from audrey.agent_python_release import passed
 
 
+def suite_shortfall(work: dict, suite: dict) -> str | None:
+    """An empty discovery or truncated run must not erase an earlier execution count."""
+    minimum = work.get("minimum_tests", 0)
+    executed = max(0, suite["tests_run"] - suite["skipped"])
+    if executed < minimum:
+        return (f"Only {executed} tests ran without skips, down from {minimum} on this assignment. "
+                "Restore the missing tests and check discovery before reporting a pass.")
+    return None
+
+
 def _failures(receipt: dict) -> Counter | None:
     # Ignore shifted lines and guest messages. A test can report several
     # subtest failures, so an increase in multiplicity matters too.
@@ -44,6 +54,9 @@ def repair_rejection(
     previous = baseline.get("test_result")
     if not previous:
         return "The repair has no test baseline."
+    for step in baseline.get("steps", ()):
+        if problem := suite_shortfall(step, suite):
+            return problem
     revision = previous["revision"]
     pinned = bool(baseline.get("independent_result")) or any(
         step.get("independent_check", {}).get("source") for step in baseline.get("steps", ())

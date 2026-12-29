@@ -11,7 +11,7 @@ const classRepairHelp = "Only a literal input in a failing class’s setUp can b
 const repairHelp = "Existing test modules are protected. Audrey can correct one literal input in a failing class’s setUp or at the start of a failing test method. Assertions stay locked.";
 
 const modes: { label: string; permissions: CodingPermission[]; help: string }[] = [
-  { label: "Edit and test", permissions: ["edit", "test", "export"], help: "The agent can change the Project’s code and run Python unit tests in isolation." },
+  { label: "Edit and test", permissions: ["edit", "test", "export"], help: "Audrey runs existing Python tests in isolation before the first edit and checks the edited code before Review ends." },
   { label: "Edit only", permissions: ["edit", "export"], help: "The agent can edit the Project’s code. Test execution is disabled." },
   { label: "Test only", permissions: ["test"], help: "Audrey runs the saved Python tests when Work begins. The source stays unchanged." },
   { label: "Inspect only", permissions: [], help: "The agent can read the Project’s code. Edits and test execution are disabled." },

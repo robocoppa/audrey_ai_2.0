@@ -14,6 +14,7 @@ from audrey.app_state.agents import (
 )
 
 MAX_CODING_WORKSPACE_REVISIONS = 16
+MAX_CODING_WORKSPACE_BASELINES = 4
 _MAX_SQLITE_REVISION = 2**63 - 1
 
 
@@ -126,8 +127,27 @@ class CodingWorkspacesRepository:
             "INSERT INTO app_coding_workspace_revisions(project_id,user_id,revision,files_json) VALUES (?,?,?,?)",
             (project_id, user_id, revision, json.dumps(files, ensure_ascii=False, separators=(",", ":"))),
         )
-        self._conn.execute(
-            "DELETE FROM app_coding_workspace_revisions WHERE project_id=? AND user_id=? AND revision<=?",
-            (project_id, user_id, revision - MAX_CODING_WORKSPACE_REVISIONS),
-        )
+        if revision > MAX_CODING_WORKSPACE_REVISIONS:
+            # Keep the rolling history intact, plus a bounded set of older
+            # pre-edit snapshots. The only running Agent for this owner is
+            # the current editor. Missing or still-recent pins cost no slots.
+            self._conn.execute(
+                """
+                DELETE FROM app_coding_workspace_revisions
+                WHERE project_id=:project AND user_id=:owner AND revision<=:cutoff
+                  AND revision NOT IN (
+                    SELECT w.revision FROM app_agent_project_contexts c
+                    JOIN app_agent_tasks t ON t.task_id=c.task_id AND t.user_id=c.user_id
+                    JOIN app_coding_workspace_revisions w ON w.project_id=c.project_id AND w.user_id=c.user_id
+                      AND w.revision=json_extract(t.steps_json,'$[1].pre_edit_revision')
+                    WHERE c.project_id=:project AND c.user_id=:owner AND t.coding_workspace=1
+                      AND w.revision<=:cutoff
+                    ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END,
+                             t.updated_at DESC, w.revision DESC
+                    LIMIT :pins
+                  )
+                """,
+                {"project": project_id, "owner": user_id, "cutoff": revision - MAX_CODING_WORKSPACE_REVISIONS,
+                 "pins": MAX_CODING_WORKSPACE_BASELINES},
+            )
         return {"revision": revision, "files": files}

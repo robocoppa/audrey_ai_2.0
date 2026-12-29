@@ -975,6 +975,7 @@ describe("AgentsWorkspace", () => {
     const exports = () => screen.getByRole("checkbox", { name: "Allow file exports" });
     fireEvent.click(workspace);
     expect(mode()).toHaveValue("Edit and test");
+    expect(mode()).toHaveAccessibleDescription(/existing Python tests in isolation before the first edit.*edited code before Review ends/);
     expect(exports()).toBeChecked();
     fireEvent.change(mode(), { target: { value: "Edit only" } });
     expect(exports()).toBeChecked();

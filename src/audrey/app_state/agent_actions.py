@@ -262,14 +262,16 @@ class AgentActions:
                     self._tasks._remember_repair_rejection_locked(
                         task, stage=action.stage, revision=row["base_revision"], key=arguments["key"],
                     )
-            if action.command.kind == "workspace_edit":
-                # A later edit may name the revision the failed edit would
-                # have produced. Another worker can now own that same number.
+            if action.command.kind in {"workspace_edit", "workspace_test"}:
+                # Later writes may depend on a revision or baseline that was
+                # never saved. A suite with failures has a committed result
+                # and returns above. Only a rejected action gets here.
+                reason = "prior_test_rejected" if action.command.kind == "workspace_test" else "prior_edit_rejected"
                 # Invalidate the rest of this decision before releasing the lock.
                 self._conn.execute(
                     "UPDATE app_agent_actions SET state='rejected',arguments_json=NULL,receipt_json=?,finished_at=? "
                     "WHERE task_id=? AND state='pending' AND action_id>?",
-                    (json.dumps({"reason": "prior_edit_rejected"}), self._now(), action.task_id, action.action_id),
+                    (json.dumps({"reason": reason}), self._now(), action.task_id, action.action_id),
                 )
             self._finish(task, action, "rejected", {})
             return False

@@ -5,7 +5,7 @@ A user starts a Coding project from Agents, gives it a library objective, and ca
 ## Build checklist
 
 - [x] **Source snapshots.** Save an immutable multi-file source ZIP through the existing Agent file tool. Work and Review can reread its actual contents after a pause or worker restart. Local checks cover round trips, owner access and immutable replacements. On December 16, the owner downloaded `ledger-demo.zip` after Tower activity recorded successful creation and rereading in Work.
-- [x] **Project workspace.** Enable Coding workspace on a Project-linked Agent. Work and Review can list paths, read a retained revision and apply an atomic batch of source changes. The Project retains 16 revisions independently of task history and file downloads. A new Coding Agent on the same Project can continue editing that tree.
+- [x] **Project workspace.** Enable Coding workspace on a Project-linked Agent. Work and Review can list paths, read a retained revision and apply an atomic batch of source changes. The Project keeps the latest 16 revisions independently of task history and file downloads. [Older pre-edit snapshots](#test-execution) are tied to retained assignments. A new Coding Agent on the same Project can continue editing that tree.
 - [x] **Workspace ZIP and reply recovery.** Audrey packages the current saved revision directly. Coding calls request a 49,152-token context. Work and Review allow 32,768 generated tokens per reply including reasoning. A cut-off reply, empty answer or oversized report gets one concise retry with completed tool results intact. After a saved edit, Work or Review can continue in a fresh pass if that retry also fails. Tools run only after a complete response with usage.
 - [x] **Renew coding operations on progress.** New source trees and distinct tool results such as previously unseen file pages renew the 256-operation window. Repeated reads, equivalent edits and draft notes consume operations without renewing them. Run again can also renew the allowance on the same Agent. Completed steps, files and cumulative usage persist. Owner verification of the longer runs is pending.
 - [x] **Share local generation across accounts.** Up to four accounts can have active Agents, one per account. Each model call rejoins the GPU queue shared with chat. The current call runs to completion unless cancelled or interrupted. Output during coding Work and Review refreshes a ten-minute stall timer. Queue time is excluded. New Agents and explicit reruns have no lifetime deadline. Tower verification is pending.
@@ -21,7 +21,7 @@ A user starts a Coding project from Agents, gives it a library objective, and ca
 
 Tower recorded **4 failures and 5 errors on revision 24**. Work stopped with repairs outstanding. For verified Python ZIPs, the coordinator now uses saved test failures before requesting another Work or Review report. It tests each focused implementation repair on a disposable copy. A restart can retry the saved proposal before further inference. Initial development and ordinary edits during a wider investigation still save revisions as the agent works.
 
-Earlier laptop runs passed 50 of 57 tests for v2 and 57 of 60 for v2.1. Revision 24 closes the broken docstring from revision 23. Five errors share a layout with unequal row widths. Three tests place the obstacle beyond the attempted step. The remaining assertion at line 395 checks the door immediately after a loop reset, before the new echo can move. A separate timing test exercises neither a door nor an echo.
+Earlier laptop runs passed 50 of 57 tests for v2 and 57 of 60 for v2.1. Revision 24 closes the broken docstring from revision 23. Five errors share a layout with unequal row widths. Three tests place the obstacle beyond the attempted step. At line 395 the door stays closed because the recorded route ends one cell short of the plate. The engine replays the whole recording at the loop boundary. After a manual rewind, the player must wait off the plate to isolate the echo's effect. A separate timing test exercises neither a door nor an echo.
 
 - [x] **1. Establish the baseline.** The Agent retains its edit, test and export permissions across retries. Test only starts the isolated suite automatically when Work begins. The backend blocks source edits and defaults exports to off. On December 21, Tower completed the read-only Anansi Station diagnosis on revision 24 with exports off. The worker ran 56 tests in 562 ms and retained all nine diagnostics despite console truncation. Five errors shared the layout check at `grid.py:192`. Four assertions failed at `tests.py` lines 89, 142, 182 and 395. The Agent reported incomplete source reads for the two door tests and the echo layout. Verify those locations before proposing fixes.
 - [x] **2. Target one cause.** A new verified Python ZIP task tests the existing workspace before editing. Each focused proposal targets one failure location and receives the objective, matching implementation, diagnostics and excerpts from the calling tests and their setup. Reject stale or ambiguous edits. [Tower verified Counter at revision 2 before the first edit and published revision 5 after all three checks passed](long-running-agents.md#build-sequence).
@@ -32,6 +32,17 @@ Earlier laptop runs passed 50 of 57 tests for v2 and 57 of 60 for v2.1. Revision
   - [x] Prepare Audrey for [step 12](long-running-agents.md#build-sequence). On new assignments the setup option also covers a literal in an initial Project call when a simple test fails at a matching assertion. The action on that object and the assertion stay unchanged. A missing root replay can be added after a successful suite repair. The downloaded revision 24 archive was inspected as text only.
 
 ## Test execution
+
+For existing Python suites, **Edit and test** captures the starting result
+before the first edit and checks the edited revision before Review finishes.
+Audrey reuses current results and allows syntax repairs when every test
+module has a known parse error. An assignment cannot claim a pass with fewer executed tests than
+its earlier runs. **Edit only** keeps execution disabled. In either mode a
+separate, resource-limited Python process parses proposed changes to existing
+test modules as data. It blocks lost test names, common forms of disabling
+tests and removal of the last recognizable assertion. It cannot establish
+that an assertion tests the right behavior. Each Project retains its latest
+16 revisions and up to four older pre-edit snapshots, favoring active work.
 
 The offline worker runs the pinned [CPython 3.14 WASI build](https://github.com/brettcannon/cpython-wasi-build/releases/tag/v3.14.11) in a fresh [Wasmtime sandbox](https://docs.wasmtime.dev/security.html) for each test job. The runner receives only the selected revision, its files and the fixed `python-unittest` preset over a Unix socket. It exposes the standard library and that disposable source tree read-only. It has no shell tool, package installer, network or access to Audrey's data. An interpreter check must pass before the worker listens.
 

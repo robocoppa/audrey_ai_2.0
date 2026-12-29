@@ -37,6 +37,14 @@ def test_repair_resolves_a_target_without_masking_another_failure():
     assert repair_rejection(base, candidate, None, None, target_ids=("unrelated",))
 
 
+def test_a_smaller_green_repair_cannot_erase_an_earlier_larger_suite():
+    baseline = _baseline(_check(_A, tests_run=2))
+    baseline["steps"][0]["minimum_tests"] = 56
+    reason = repair_rejection(baseline, _check(tests_run=3), _check(replay=True), None)
+    assert "down from 56" in reason
+    assert repair_rejection(baseline, _check(tests_run=56), _check(replay=True), None) is None
+
+
 @pytest.mark.parametrize("issues", [
     [_A, _B, _C], [_A, _A], [{**_B, "exception": "ValueError"}], [{**_C, "kind": "failure"}],
     [{**_B, "test_id": "tests.py::Count.test_private"}],

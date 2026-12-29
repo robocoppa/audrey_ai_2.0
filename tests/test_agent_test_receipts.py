@@ -45,6 +45,19 @@ def _save(store, task, **changes):
         return store.agents.record_workspace_test(record, _receipt(**changes))
 
 
+async def test_empty_discovery_and_skips_do_not_lower_the_original_suite_count(state):
+    _, task, owner = await _coding_task(state, "VALUE=1\n")
+    _save(state.store, task, **_failed(tests_run=56, skipped=0))
+    _edit(state.store, **owner, expected_revision=1, changes={"pkg/data.py": "VALUE=2\n"})
+    _save(state.store, task, revision=2, status="no_tests", tests_run=0, skipped=0, exit_code=5)
+    for count, skipped in [(3, 0), (56, 53)]:
+        saved = _save(state.store, task, revision=2, tests_run=count, skipped=skipped)
+        assert saved["status"] == "error" and "down from 56" in saved["output"]
+        assert saved["tests_run"] == count and saved["skipped"] == skipped and saved["exit_code"] == 0
+    restored = _save(state.store, task, revision=2, tests_run=56, skipped=0)
+    assert restored["status"] == "passed"
+
+
 @pytest.mark.parametrize("changes", [
     {"preset": "custom"}, {"command": "other"}, {"tested_at": "2026-12-01"}, {"current": True},
     {"revision": True}, {"revision": 0}, {"status": "maybe"}, {"exit_code": False}, {"exit_code": None},

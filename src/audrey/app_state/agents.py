@@ -44,6 +44,7 @@ from audrey.agent_python_release import (
     suite_digest,
     verified_digest,
 )
+from audrey.agent_repair_quality import suite_shortfall
 from audrey.agent_workspace_activity import public_workspace
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
@@ -503,7 +504,8 @@ class AgentsRepository:
                                       "approval_report", "approval_direction",
                                       "delivery_ready", "prior_work", "approval_notice", "review_continuation",
                                       "zip_revisions", "coding_checkpoint_count", "coding_edit_revision", "test_result", "coding_permissions",
-                                      "checkpoint_count", "result_digests", "yield_order", "baseline_revision"}}
+                                      "checkpoint_count", "result_digests", "yield_order", "baseline_revision",
+                                      "pre_edit_revision", "minimum_tests"}}
                       | ({"work_checkpoints": [{key: value for key, value in checkpoint.items() if key != "operation_id"}
                                                for checkpoint in step["work_checkpoints"]]}
                          if step["id"] == "research" and step.get("work_checkpoints") else {})
@@ -883,6 +885,11 @@ class AgentsRepository:
         saved = validate_test_receipt(receipt)
         if not self._test_current(live["user_id"], live["project_context"], saved):
             raise AgentTaskConflictError("The coding workspace changed before the test result was saved.")
+        if saved["status"] == "passed" and (problem := suite_shortfall(live["steps"][1], saved)):
+            # The process exited successfully, but this is not a pass for the
+            # original suite. Preserve the worker's actual counts and exit code.
+            saved.update(status="error", output=problem, truncated=False)
+            acceptance = None
         self._set_workspace_test(live, saved, archive_sha256, acceptance)
         self._save(live)
         self.actions.annotate_workspace_locked(
@@ -910,8 +917,13 @@ class AgentsRepository:
             record_release_failure(work, check, saved)
             work["release_check"] = check
             _review_step(live["steps"]).pop("release_download", None)
+        if "edit" in live.get("coding_permissions", CODING_PERMISSIONS) and saved["status"] in {"failed", "passed"}:
+            if saved["status"] == "passed" and suite_shortfall(work, saved):
+                raise AgentTaskConflictError("The proposed repair ran fewer tests.")
+            work["minimum_tests"] = max(work.get("minimum_tests", 0), saved["tests_run"] - saved["skipped"])
         work["test_result"] = saved
-        if work["status"] == "running" and "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
+        if (not live.get("python_release") and "coding_edit_revision" not in work
+                and "coding_edit_revision" not in _review_step(live["steps"])):
             # This run's baseline survives history pruning. Run again on a
             # finished task keeps the previous result but requests a new run.
             work["baseline_revision"] = saved["revision"]
@@ -1066,13 +1078,20 @@ class AgentsRepository:
         work.get("independent_check", {}).pop("tried_repairs", None)
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
+        # Only changed writes get here. The first one can happen in Review.
+        # Zero records a genuinely empty start. An older run that already
+        # edited source has no reliable starting revision to claim retroactively.
+        first_edit = ("pre_edit_revision" not in work and "coding_edit_revision" not in work
+                      and "coding_edit_revision" not in review)
+        if first_edit:
+            work["pre_edit_revision"] = revision - 1
         if renew:
             self._renew_operations(record)
         if advanced:
             work["coding_edit_revision"] = revision
             if renew:
                 work["coding_checkpoint_count"] = 0
-        elif review["status"] == "running" and record.get("python_release"):
+        elif review["status"] == "running":
             review["coding_edit_revision"] = revision
         last_id = review.get("pending_zip", {}).get("file_id")
         archives = {item["file_id"] for item in record["outputs"] if item["filename"].lower().endswith(".zip")}
@@ -1086,7 +1105,7 @@ class AgentsRepository:
                 step["output_ids"] = [file_id for file_id in ids if file_id not in archives]
         if last_id:
             review["pending_zip"] = {"file_id": last_id, "revision": revision}
-        return bool(last_id or advanced or renew or record.get("python_release"))
+        return bool(first_edit or last_id or advanced or renew or record.get("python_release"))
 
     def record_workspace_edit(self, record: dict, revision: int) -> None:
         if self._set_workspace_edit(record, revision):
@@ -2409,6 +2428,8 @@ class AgentsRepository:
                             step.pop("coding_checkpoint_count", None)
                             step.pop("coding_edit_revision", None)
                             step.pop("baseline_revision", None)
+                            step.pop("pre_edit_revision", None)
+                            step.pop("minimum_tests", None)
                             if record.get("python_release"):
                                 step.pop("test_result", None)
                             step.pop("release_check", None)

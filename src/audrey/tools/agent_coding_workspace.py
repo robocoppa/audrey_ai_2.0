@@ -19,7 +19,7 @@ from audrey.agent_coding_context import (
     test_result_context,
 )
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
-from audrey.agent_fixture_repair import protected_tests, validate_trial
+from audrey.agent_fixture_repair import discovered_test, protected_tests, validate_trial
 from audrey.agent_independent_acceptance import independent_snapshot
 from audrey.agent_python_release import (
     archive_snapshot,
@@ -29,7 +29,8 @@ from audrey.agent_python_release import (
     setup_review_conflict,
     verified_digest,
 )
-from audrey.agent_repair_quality import repair_rejection
+from audrey.agent_repair_quality import repair_rejection, suite_shortfall
+from audrey.agent_test_integrity import suite_edit_problem
 from audrey.agent_test_worker import (
     PRESET_TIMEOUT_SECONDS,
     TestWorkerUnavailableError,
@@ -288,7 +289,7 @@ async def _test_revision(
             return {"error": "archive_invalid", "detail": "The saved source could not be packaged for testing."}
         check_current()
     receipt = await run_workspace_tests(snapshot, check_current)
-    if digest and passed(receipt):
+    if digest and passed(receipt) and not suite_shortfall(live["steps"][1], receipt):
         check_current()
         acceptance = await run_workspace_tests(snapshot, check_current, acceptance=True)
         source = live["steps"][1].get("independent_check", {}).get("source")
@@ -373,47 +374,62 @@ def coding_workspace_handler(*, user_id: str | None):
             with store._lock:
                 live = _workspace_task(binding, user_id)
                 owner["project_id"] = live["project_context"]["project_id"]
-                if request.action in {"apply", "replace", "append"}:
-                    if "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
-                        return {"error": "workspace_read_only", "detail": "Edits are disabled for this Agent."}
-                    with write_transaction(store._conn):
-                        if not store.agents.actions.matches_base_locked(request.expected_revision):
-                            head = store.coding_workspaces.snapshot_locked(**owner)
-                            raise CodingWorkspaceConflictError(head["revision"])
-                        if request.action == "apply":
-                            changes = {entry.path: entry.content for entry in request.changes}
-                            if live.get("python_release"):
-                                head = store.coding_workspaces.snapshot_locked(**owner)
-                        else:
-                            head = store.coding_workspaces.snapshot_locked(**owner)
-                            changes = {request.path: _edit_text(head, request)}
-                        if live.get("python_release"):
-                            if conflict := setup_review_conflict(live, head["revision"]):
-                                raise AgentStalledError(conflict)
-                            protected = protected_tests(live, head["files"])
-                            if any(head["files"].get(path) != changes[path] for path in protected.intersection(changes)):
-                                return {"error": "test_protected", "detail": (
-                                    "This test module is protected. No changes were saved. Add coverage in a new "
-                                    "module. Setup corrections require owner permission and a separate tested proposal."
-                                )}
-                        snapshot = store.coding_workspaces.apply_locked(
-                            **owner, expected_revision=request.expected_revision, changes=changes,
-                        )
-                        record = _workspace_task(binding, user_id)
-                        changed = snapshot["revision"] > request.expected_revision
-                        if changed:
-                            store.agents.record_workspace_edit(record, snapshot["revision"])
-                        else:
-                            store.agents.actions.commit_locked(
-                                record, "workspace_edit", revision=snapshot["revision"], changed=False,
-                            )
-                    if changed:
-                        binding.edited_revision = snapshot["revision"]
-                    return {"revision": snapshot["revision"], "file_count": len(snapshot["files"]), "changed": changed}
-                snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
-                if request.action == "list":
-                    return _list_files(snapshot, request.offset)
-                return _read_file(snapshot, request.path, request.offset, request.find)
+                if request.action in {"read", "list"}:
+                    snapshot = store.coding_workspaces.snapshot_locked(**owner, revision=request.revision)
+                    if request.action == "list":
+                        return _list_files(snapshot, request.offset)
+                    return _read_file(snapshot, request.path, request.offset, request.find)
+                if "edit" not in live.get("coding_permissions", CODING_PERMISSIONS):
+                    return {"error": "workspace_read_only", "detail": "Edits are disabled for this Agent."}
+                head = store.coding_workspaces.snapshot_locked(**owner)
+                if head["revision"] != request.expected_revision:
+                    raise CodingWorkspaceConflictError(head["revision"])
+                if request.action == "apply":
+                    changes = {entry.path: entry.content for entry in request.changes}
+                else:
+                    changes = {request.path: _edit_text(head, request)}
+
+            # The comparison is against an immutable head. Recheck ownership,
+            # lease and revision at commit, including after a queued replay.
+            pairs = [(head["files"][path], content) for path, content in changes.items()
+                     if discovered_test(path) and path in head["files"] and head["files"][path] != content]
+            problem = suite_edit_problem(pairs)
+            with store._lock, write_transaction(store._conn):
+                live = _workspace_task(binding, user_id)
+                if (live["project_context"]["project_id"] != owner["project_id"]
+                        or "edit" not in live.get("coding_permissions", CODING_PERMISSIONS)):
+                    raise AgentDispatchStoppedError(_UNAVAILABLE)
+                current_revision = store.coding_workspaces.snapshot_locked(**owner)["revision"]
+                if current_revision != request.expected_revision or not store.agents.actions.matches_base_locked(current_revision):
+                    raise CodingWorkspaceConflictError(current_revision)
+                if live.get("python_release"):
+                    if conflict := setup_review_conflict(live, current_revision):
+                        raise AgentStalledError(conflict)
+                    protected = protected_tests(live, head["files"])
+                    if any(head["files"].get(path) != changes[path] for path in protected.intersection(changes)):
+                        return {"error": "test_protected", "detail": (
+                            "This test module is protected. No changes were saved. Add coverage in a new "
+                            "module. Setup corrections require owner permission and a separate tested proposal."
+                        )}
+                if problem:
+                    return {"error": "test_protected", "revision": head["revision"], "detail": (
+                        f"{problem} Nothing was saved. Use read with find to locate the method, then replace "
+                        "only the affected lines. Keep other tests and their assertions intact."
+                    )}
+                snapshot = store.coding_workspaces.apply_locked(
+                    **owner, expected_revision=request.expected_revision, changes=changes,
+                )
+                record = _workspace_task(binding, user_id)
+                changed = snapshot["revision"] > request.expected_revision
+                if changed:
+                    store.agents.record_workspace_edit(record, snapshot["revision"])
+                else:
+                    store.agents.actions.commit_locked(
+                        record, "workspace_edit", revision=snapshot["revision"], changed=False,
+                    )
+            if changed:
+                binding.edited_revision = snapshot["revision"]
+            return {"revision": snapshot["revision"], "file_count": len(snapshot["files"]), "changed": changed}
 
         try:
             if store.agents.actions.active_repair() is not None:
@@ -465,6 +481,7 @@ def with_coding_workspace(tools: ToolRegistry, *, allow_edit: bool = True, allow
             "For small edits, replace one unique literal old_text with new_text at path. "
             "Append adds new_text to an existing path exactly as given, including any needed newline. "
             "Use apply with changes for new or full files. A null content removes a path. "
+            "Preserve existing test names and assertions. Use replace for targeted test fixes. "
             "Changes persist across Agent runs. If changed is false, the edit left the source unchanged. "
             "Use the returned revision for the next edit. "
         )
