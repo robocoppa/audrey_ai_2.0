@@ -465,7 +465,9 @@ Each milestone ends with an observable result.
     Schema 56 keeps test names, source and console output out of event history.
   - [x] Confirm the failed revision, subsequent fix and final ZIP in the
     Counter result on Tower.
-  - [ ] Check the earlier failure and save entries in Recent activity.
+  - [x] Check the earlier failure and save entries in Recent activity.
+    Fixture Test showed a failed suite and a saved repair. Suite Guard
+    showed the failed baseline, saved source edit and passing retest.
   - [ ] During overlapping work, check that a waiting job can take a turn
     and Review resumes without repeating a saved edit.
 - [x] **10. Start from the existing Project's tests.**
@@ -573,11 +575,18 @@ Each milestone ends with an observable result.
     stub received both full suites. Python separately confirmed the
     original two failures and the corrected 56 passes. The Time loop
     recovery script stopped before writing and has been set aside.
-  - [ ] On Tower, use a fresh Project to correct one shared setup input.
-    Confirm the saved baseline ran three tests with two failures before
-    the first edit and the final revision passed all three without skips.
-  - [ ] Check that a repair resumes on Tower after a backend restart
-    using a disposable Project. Leave the original Time loop Project alone.
+  - [x] Correct a shared setup input in the fresh Suite Guard Project on
+    Tower. On December 29, activity showed three tests with two failures
+    at revision 3, a single saved edit and three passes with no skips at
+    revision 4. Work and Review completed in the same attempt. This
+    confirms the repair sequence. Restart recovery remains a separate check.
+  - [x] Recheck a saved repair before the next Work decision after
+    interruption. Verify offline that queued checks finish, saved results
+    are reused and another Agent's newer revision is left alone.
+  - [ ] Run the isolated repair restart check on Tower. A fresh backend
+    worker must finish the same Agent after one edit and one retest.
+    This uses scripted replies and the installed Python test worker.
+    Leave the original Time loop Project alone.
 
 ## First implementation and framework decision
 
@@ -642,7 +651,10 @@ Change direction starts new checks and retains all committed edits.
 Passing these scenarios gives evidence for the cases exercised.
 
 After a pause or worker restart, Audrey finishes pending actions before
-asking the local model for another decision. Owner pauses preserve the
+asking the local model for another decision. In Edit and test, a stage
+that saved a repair after a test run checks its latest edit first if
+that revision is still current and has no result. The model receives
+the updated test result and action history together. Owner pauses preserve the
 remaining retry allowance. Cancellation or a terminal failure discards
 pending commands. **Change direction** also retires the current plan, tests,
 unanswered question and publication approval. It records the new instruction

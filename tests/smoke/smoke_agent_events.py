@@ -3,6 +3,7 @@
 Real SQLite events, Agent API routes, executor dispatch and file downloads
 run against temporary fixtures. Local replies are mocked; no live
 accounts, network, original upload, search index or model is used.
+The optional repair restart check uses the installed Python test worker.
 """
 
 from __future__ import annotations
@@ -211,14 +212,9 @@ async def page(s, task, **params):
     return response.json()
 
 
-async def execute(s, *, quota_failure=False):
-    chosen = await s.file(text="SOURCE_BODY_MUST_NOT_BE_COPIED_TO_EVENTS", name="sensitive-filename.txt")
-    task = await s.create([chosen], objective="OBJECTIVE_MUST_NOT_BE_COPIED_TO_EVENTS: create a checklist.")
+def scripted_runtime(s, replies, *, waiting=None):
+    """Use the real coordinator and tools with deterministic model decisions."""
     requests, clients, r = [], [], s.r
-    output = "# FILE_BODY_MUST_NOT_BE_COPIED_TO_EVENTS"
-    replies = ["Task Checklist", "Prepare the requested checklist.", None, "The work is ready.", "Final reviewed work."]
-    if quota_failure:
-        s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1
 
     async def provider(request):
         if request.url.path == "/api/tags":
@@ -226,15 +222,21 @@ async def execute(s, *, quota_failure=False):
         if request.url.path == "/api/show":
             return r.httpx.Response(200, json={"details": {"format": "gguf"}, "model_info": {
                 "general.architecture": "qwen3", "general.parameter_count": 27000000000}})
-        require(request.url.path == "/api/chat" and len(requests) < len(replies), "Unexpected model operation.")
+        require(request.url.path == "/api/chat", "Unexpected model operation.")
+        if waiting is not None and len(requests) == len(replies):
+            waiting.set()
+            await asyncio.Future()  # Interrupted by the isolated runtime's shutdown.
+        require(len(requests) < len(replies), "Unexpected model operation.")
         payload = json.loads(request.content)
         require(payload["model"] == "qwen4:latest", "Execution history changed local model selection.")
         index = len(requests)
         requests.append(payload)
-        message = {"content": replies[index] or "", "thinking": "REASONING_MUST_NOT_BE_COPIED_TO_EVENTS"}
-        if index == 2:
-            message["tool_calls"] = [{"function": {"name": "create_file", "arguments": {
-                "filename": "output.md", "format": "md", "content": output}}}]
+        reply = replies[index]
+        message = {"content": "", "thinking": "REASONING_MUST_NOT_BE_COPIED_TO_EVENTS"}
+        if isinstance(reply, dict):
+            message["tool_calls"] = [{"function": reply}]
+        else:
+            message["content"] = reply
         return r.httpx.Response(200, json={"done": True, "done_reason": "stop",
             "prompt_eval_count": 13, "eval_count": 7, "message": message})
 
@@ -243,8 +245,20 @@ async def execute(s, *, quota_failure=False):
         clients.append(client)
         return client
 
-    require(await r.AgentRuntime(s.store.agents, r.ResearchAgentExecutor(s.app, client_factory=factory)).run_once(),
-            "The isolated execution history Agent did not run.")
+    runtime = r.AgentRuntime(s.store.agents, r.ResearchAgentExecutor(s.app, client_factory=factory))
+    return runtime, requests, clients
+
+
+async def execute(s, *, quota_failure=False):
+    chosen = await s.file(text="SOURCE_BODY_MUST_NOT_BE_COPIED_TO_EVENTS", name="sensitive-filename.txt")
+    task = await s.create([chosen], objective="OBJECTIVE_MUST_NOT_BE_COPIED_TO_EVENTS: create a checklist.")
+    output = "# FILE_BODY_MUST_NOT_BE_COPIED_TO_EVENTS"
+    create = {"name": "create_file", "arguments": {"filename": "output.md", "format": "md", "content": output}}
+    replies = ["Task Checklist", "Prepare the requested checklist.", create, "The work is ready.", "Final reviewed work."]
+    if quota_failure:
+        s.app.state.cfg.raw["kb"]["max_user_bytes"] = 1
+    runtime, requests, clients = scripted_runtime(s, replies)
+    require(await runtime.run_once(), "The isolated execution history Agent did not run.")
     saved = await s.saved(task)
     require(saved["status"] == "completed", "The isolated execution history Agent did not complete.")
     require(len(requests) == 5 and all(c._client.is_closed for c in clients), "Execution repeated or leaked model work.")
@@ -396,6 +410,70 @@ async def bounded_history_retention(s):
     await s.store.agents.checkpoint(**active, step_id="plan", result="Completed despite old history pruning.")
 
 
+async def interrupt_saved_repair(s):
+    from audrey.app_state.transactions import write_transaction
+
+    with s.store._lock, write_transaction(s.store._conn):
+        s.store.coding_workspaces.apply_locked(
+            user_id=s.owner.user_id, project_id=s.project.project_id, expected_revision=0,
+            changes={"test_basket.py": """import unittest
+
+class Basket(unittest.TestCase):
+    def setUp(self):
+        self.items = [2, 3]
+
+    def test_count(self):
+        self.assertEqual(len(self.items), 3)
+
+    def test_sum(self):
+        self.assertEqual(sum(self.items), 10)
+
+    def test_first(self):
+        self.assertEqual(self.items[0], 2)
+"""},
+        )
+    task = await s.create(coding_workspace=True, coding_permissions=["edit", "test"],
+                          objective="Correct the basket setup and verify the tests.")
+    edit = {"name": "coding_workspace", "arguments": {
+        "action": "replace", "expected_revision": 1, "path": "test_basket.py",
+        "old_text": "[2, 3]", "new_text": "[2, 3, 5]",
+    }}
+    waiting = asyncio.Event()
+    runtime, _, _ = scripted_runtime(s, ["Basket repair", "Correct the setup.", edit], waiting=waiting)
+    await runtime.start()
+    try:
+        await waiting.wait()
+    finally:
+        await runtime.stop()
+    saved = await s.saved(task)
+    baseline = saved.get("test_result") or {}
+    require(saved["status"] == "queued" and baseline.get("revision") == 1 and not baseline["current"]
+            and baseline["tests_run"] == 3 and baseline["failures"] == 2,
+            "Expected a failed baseline and an untested saved edit at shutdown.")
+
+
+async def resume_saved_repair(s):
+    tasks = await s.store.agents.list(user_id=s.owner.user_id)
+    require(len(tasks) == 1 and tasks[0]["status"] == "queued", "The interrupted Agent was not queued.")
+    task = tasks[0]
+    ready = json.dumps({"status": "ready"})
+    runtime, requests, _ = scripted_runtime(s, ["Repair verified.", ready, "Reviewed.", ready])
+    require(await runtime.run_once(), "The new worker did not reclaim the Agent.")
+    saved = await s.saved(task)
+    require(saved["status"] == "completed" and saved["attempts"] == 2 and len(requests) == 4,
+            "The same Agent did not finish Work and Review on its next attempt.")
+    context = json.loads(requests[0]["messages"][-1]["content"])
+    result = context["current_workspace"].get("test_result", {})
+    require(result.get("revision") == 2 and result["current"] and result["status"] == "passed"
+            and result["tests_run"] == 3 and result["skipped"] == 0,
+            "Work resumed before it had the passing result for the repaired revision.")
+    history = reversed((await page(s, task))["items"])
+    actions = [(e["attempt"], w["action"], w["revision"], w["outcome"]) for e in history
+               if (w := e.get("workspace"))]
+    require(actions == [(1, "test", 1, "failed"), (1, "edit", 2, "saved"), (2, "test", 2, "passed")],
+            "A check or edit was missing, repeated or attached to the wrong attempt.")
+
+
 CASES = (
     ("real_execution_events_and_metadata_only", real_execution_events_and_metadata_only),
     ("tool_failure_is_not_reported_as_success", tool_failure_is_not_reported_as_success),
@@ -457,7 +535,7 @@ def _stop_case(process):
         raise RuntimeError("The isolated case could not be stopped.")
 
 
-def run_processes(runtime, timeout_seconds):
+def run_processes(runtime, timeout_seconds, *, repair_restart=False):
     """Watch Linux forked cases from a parent that owns no fixture resources.
 
     asyncio deadlines cannot interrupt synchronous lock waits and can hang
@@ -469,12 +547,16 @@ def run_processes(runtime, timeout_seconds):
     except ValueError:
         raise SmokeSetupError("Agent event smoke requires Linux fork support.") from None
     checks = []
+    cases = (("interrupted_after_saved_repair", interrupt_saved_repair),
+             ("resumed_after_retest_3_passed", resume_saved_repair)) if repair_restart else CASES
     with tempfile.TemporaryDirectory(prefix="audrey-agent-events-smoke-") as directory:
-        for name, case in CASES:
+        for name, case in cases:
+            # Only the two repair processes share a disposable database.
+            root = Path(directory) / ("repair" if repair_restart else name)
             receiver, sender = context.Pipe(duplex=False)
             process = context.Process(
                 target=_case_process,
-                args=(runtime, case, str(Path(directory) / name), sender, timeout_seconds),
+                args=(runtime, case, str(root), sender, timeout_seconds),
                 daemon=True,
             )
             started = False
@@ -511,6 +593,8 @@ def run_processes(runtime, timeout_seconds):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--repair-restart", action="store_true",
+                        help="Restart an isolated Agent after a repair using the installed Python test worker.")
     parser.add_argument("--timeout-seconds", type=float, default=10.0)
     args = parser.parse_args(argv)
     code, checks = 0, []
@@ -518,7 +602,14 @@ def main(argv=None):
     try:
         if not 0 < args.timeout_seconds <= 10:
             raise SmokeSetupError("Per-case timeout must be positive and at most ten seconds.")
-        checks = run_processes(load_runtime(), args.timeout_seconds)
+        runtime = load_runtime()
+        if args.repair_restart:
+            from audrey.agent_test_worker import SOCKET
+
+            if not Path(SOCKET).is_socket():
+                raise SmokeSetupError("The Python test worker socket is unavailable. Check audrey-code-worker.")
+            message = "Isolated Agent restart passed with the Python test worker and scripted model replies."
+        checks = run_processes(runtime, args.timeout_seconds, repair_restart=args.repair_restart)
     except SmokeSetupError as error:
         code, message = 2, str(error)
     except SmokeFailureError as error:

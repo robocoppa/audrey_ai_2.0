@@ -25,7 +25,7 @@ from test_agent_executor import state as state
 from test_agent_store import _create
 from test_agent_test_receipts import _failed, _issue, _receipt
 from test_agent_test_worker import _worker
-from test_coding_workspaces import _edit
+from test_coding_workspaces import _edit, _snapshot
 
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state import ApplicationStore
@@ -42,15 +42,18 @@ def _actions(store, task):
         )]
 
 
-def _interrupt_next_tool(s, task, monkeypatch):
+def _interrupt_next_tool(s, task, monkeypatch, *, skip=0):
     """Stop between a native write and its activity acknowledgement."""
     finish = s.store.agents.finish_event
 
     async def interrupt_after_write(**kwargs):
+        nonlocal skip
         event = next(row for row in await _activity(s, task) if row["seq"] == kwargs["seq"])
         if event["kind"] == "tool":
             assert kwargs["state"] == "completed"
-            raise asyncio.CancelledError
+            if not skip:
+                raise asyncio.CancelledError
+            skip -= 1
         await finish(**kwargs)
 
     monkeypatch.setattr(s.store.agents, "finish_event", interrupt_after_write)
@@ -145,6 +148,75 @@ async def test_expired_worker_resumes_only_the_unfinished_action_before_inferenc
             assert response.status_code == 200 and response.text == second
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("scenario", ["untested", "queued-test", "tested", "other-writer", "new-suite"])
+async def test_work_rechecks_its_saved_repair_before_resuming_inference(file_state, tmp_path, monkeypatch, scenario):
+    s = file_state
+    project = await s.store.projects.create(user_id=s.owner.user_id, name="Saved repair")
+    owner = {"user_id": s.owner.user_id, "project_id": project.project_id}
+    source = {"lib.py": "count = 1", "tests.py": "import unittest"}
+    if scenario == "new-suite":
+        s.responses.extend([
+            _coding_call(action="apply", expected_revision=0,
+                         changes=[{"path": path, "content": text} for path, text in source.items()]),
+            _coding_call(action="test", revision=1),
+        ])
+    else:
+        _edit(s.store, **owner, expected_revision=0, changes=source)
+    task = await _step(s, "research", project_id=project.project_id, coding_workspace=True,
+                       objective="Correct the count and verify the repair.")
+    edit = _coding_call(action="replace", path="lib.py", expected_revision=1, old_text="1", new_text="2")
+    if scenario in {"queued-test", "tested"}:
+        test = _coding_call(action="test", revision=2)
+        edit["message"]["tool_calls"].extend(test["message"]["tool_calls"])
+    s.responses.append(edit)
+    before_restart = len(s.responses)
+
+    async def answer(request):
+        if request["revision"] == 1:
+            return _receipt(**_failed(output="Original failure", skipped=0))
+        return _receipt(revision=request["revision"], skipped=0)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        # Lose the process after the baseline and edit, or just after the retest.
+        _interrupt_next_tool(s, task, monkeypatch, skip=2 if scenario in {"tested", "new-suite"} else 1)
+        with pytest.raises(asyncio.CancelledError):
+            await s.executor(task, "research")
+        assert [job["revision"] for job in jobs] == ([1, 2] if scenario == "tested" else [1])
+        path = s.store.path
+        s.store.close()
+        s.store = s.app.state.application_store = ApplicationStore(path)
+        try:
+            expired = dt.datetime.fromisoformat(task["lease_expires_at"]) + dt.timedelta(seconds=1)
+            s.store.agents._clock = lambda: expired
+            stale = scenario == "other-writer"
+            if stale:
+                _edit(s.store, **owner, expected_revision=2, changes={"lib.py": "count = 3"})
+            s.responses.extend([_answer("Checked saved work."), _coding_status(), _answer("Reviewed."), _coding_status()])
+            assert await AgentRuntime(s.store.agents, s.executor).run_once()
+            saved = await s.store.agents.get(user_id=s.owner.user_id, task_id=task["id"])
+            assert saved["status"] == "completed" and saved["attempts"] == 2 and not s.responses, saved["error"]
+            context = _task_context(_content_requests(s)[before_restart])
+            result = context["current_workspace"]["test_result"]
+            assert [job["revision"] for job in jobs] == ([1] if stale else [1, 2])
+            assert _snapshot(s.store, **owner)["revision"] == (3 if stale else 2)
+            receipts = context["recent_action_receipts"]
+            if scenario == "new-suite":
+                assert receipts[0]["kind"] == "workspace_edit" and receipts[0]["revision"] == 1
+                receipts = receipts[1:]
+            assert [row["kind"] for row in receipts] == (
+                ["workspace_test", "workspace_edit"] + ([] if stale else ["workspace_test"])
+            )
+            if stale:
+                assert not result["current"] and "output" not in result
+            else:
+                assert result["current"] and result["revision"] == 2 and result["status"] == "passed"
+                assert receipts[-1]["status"] == "passed" and receipts[-1]["revision"] == 2
+                assert jobs[1]["files"] == {**source, "lib.py": "count = 2"}
+                assert "failure_locations" not in context
+        finally:
+            s.store.close()
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["same-revision", "changed-revision"])

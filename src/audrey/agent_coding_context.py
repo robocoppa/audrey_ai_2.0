@@ -49,6 +49,23 @@ async def workspace_evidence(snapshot: dict, last_work_edit: int | None) -> dict
     }
 
 
+def needs_edit_retest(task: dict, stage: str, revision: int) -> bool:
+    """Decide whether Edit and test owes a check before the next model turn."""
+    receipt = task.get("test_result")
+    if not receipt or receipt["current"]:
+        return False
+    work, review = task["steps"][1:]
+    active = work if stage == "research" else review
+    if active.get("coding_edit_revision") == revision:
+        # Even an initially empty Project can have a tested suite by the
+        # time this stage resumes. Ignore receipts left by a previous run.
+        return "baseline_revision" in work or receipt["revision"] > work.get("pre_edit_revision", revision)
+    # On the first transition into Review, check Work's final changes to
+    # an existing suite. A later Project revision belongs to another task.
+    return (stage == "review" and "coding_edit_revision" not in review
+            and "baseline_revision" in work and work.get("coding_edit_revision") == revision)
+
+
 def syntax_followup(evidence: dict) -> str:
     issues = evidence.get("python_syntax_issues")
     if not issues:

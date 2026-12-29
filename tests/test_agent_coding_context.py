@@ -11,6 +11,7 @@ from audrey.agent_coding_context import (
     AGENT_TOOL_RESULT_CHARS,
     coding_stop_detail,
     failure_locations,
+    needs_edit_retest,
     release_repair_source,
     renew_agent_context,
     stage_messages,
@@ -20,6 +21,23 @@ from audrey.agent_coding_context import (
 )
 from audrey.app_state.agent_projects import token_count
 from audrey.tools.dispatch import ToolResult
+
+
+def test_retest_uses_only_the_active_runs_results_and_latest_owned_revision():
+    work = {"pre_edit_revision": 4, "coding_edit_revision": 6}
+    review = {}
+    task = {"steps": [{}, work, review], "test_result": {"revision": 4, "current": False}}
+    # Run again can keep an older result for display.
+    assert not needs_edit_retest(task, "research", 6)
+    task["test_result"]["revision"] = 5
+    assert needs_edit_retest(task, "research", 6)
+    work["baseline_revision"] = 4
+    assert needs_edit_retest(task, "review", 6)
+    review["coding_edit_revision"] = 7
+    assert needs_edit_retest(task, "review", 7)
+    assert not needs_edit_retest(task, "review", 8)
+    task["test_result"] = {"revision": 7, "current": True, "status": "failed"}
+    assert not needs_edit_retest(task, "review", 7)
 
 
 async def test_focused_repair_only_edits_exact_current_implementation_windows():

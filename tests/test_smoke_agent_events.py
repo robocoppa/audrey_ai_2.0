@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,50 @@ async def test_probe_detects_missing_model_observations(confined, monkeypatch):
     monkeypatch.setattr(smoke, "CASES", (("model_events", smoke.real_execution_events_and_metadata_only),))
     with pytest.raises(smoke.SmokeFailureError, match="Model calls were missing"):
         await smoke.run(runtime, 10)
+    assert list(confined.iterdir()) == []
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_installed_repair_restart_reopens_the_fixture_and_requires_a_real_retest(confined, monkeypatch, capsys, passes):
+    from test_agent_test_receipts import _receipt
+
+    from audrey import agent_test_worker
+
+    async def worker(request, check_current):
+        check_current()
+        job = json.loads(request)
+        source = job["files"]["test_basket.py"]
+        assert job["preset"] == "python-unittest" and source.count("def test_") == 3
+        expected = "[2, 3]" if job["revision"] == 1 else "[2, 3, 5]"
+        assert f"self.items = {expected}" in source
+        failed = job["revision"] == 1 or not passes
+        result = _receipt(revision=job["revision"], tests_run=3, skipped=0, failures=2 if failed else 0,
+                          exit_code=int(failed), status="failed" if failed else "passed")
+        return json.dumps(result).encode() + b"\n"
+
+    path = confined / "test.sock"
+    monkeypatch.setattr(agent_test_worker, "SOCKET", str(path))
+    monkeypatch.setattr(agent_test_worker, "_exchange", worker)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        code = smoke.main(["--json", "--repair-restart"])
+    output = json.loads(capsys.readouterr().out)
+    assert code == (0 if passes else 1), output
+    if passes:
+        assert output["checks"] == [
+            "interrupted_after_saved_repair", "resumed_after_retest_3_passed", "isolated_fixture_cleanup",
+        ]
+    else:
+        assert "passing result" in output["message"]
+    assert list(confined.iterdir()) == [path]
+
+
+def test_repair_restart_requires_a_test_worker_socket(confined, monkeypatch, capsys):
+    from audrey import agent_test_worker
+
+    monkeypatch.setattr(agent_test_worker, "SOCKET", str(confined / "missing"))
+    assert smoke.main(["--json", "--repair-restart"]) == 2
+    assert "audrey-code-worker" in json.loads(capsys.readouterr().out)["message"]
     assert list(confined.iterdir()) == []
 
 

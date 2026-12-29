@@ -39,6 +39,7 @@ from audrey.agent_coding_context import (
     coding_context_size,
     coding_handoff,
     coding_stop_detail,
+    needs_edit_retest,
     refocus_workspace,
     release_repair_source,
     renew_agent_context,
@@ -1373,19 +1374,28 @@ class ResearchAgentExecutor:
                     )
                     starting_revision = snapshot["revision"]
                     last_work_edit = current["steps"][1].get("coding_edit_revision")
-            # Before this task's first edit, a restart can reuse its results
-            # only if the Project still has the tested revision. After an edit
-            # the release coordinator owns retests of this task's changes.
+            # ZIP verification owns its own repair and retest cycle.
             needs_release_baseline = (
                 python_release and step_id == "research" and snapshot["files"]
                 and last_work_edit is None and not release_check(current, starting_revision)
             )
+            # A restart can land between a committed edit and its test, even
+            # when no test was queued. Resolve that gap before building the
+            # model's evidence and ordered receipts. Never adopt another edit.
+            needs_suite = (
+                test_only and step_id == "research" and current["steps"][1].get("baseline_revision") != starting_revision
+            ) or (edit_and_test and needs_edit_retest(current, step_id, starting_revision))
             if needs_release_baseline:
                 await check_release(starting_revision)
+            elif needs_suite:
+                if not snapshot["files"]:
+                    raise AgentDispatchStoppedError("This Project has no saved source to test.")
+                await test_saved_suite(starting_revision)
             with store._lock:
-                if needs_release_baseline:
+                if needs_release_baseline or needs_suite:
                     current = repository._lease(**lease)
-                    if not release_check(current, starting_revision):
+                    if ((needs_release_baseline and not release_check(current, starting_revision))
+                            or (needs_suite and not current.get("test_result", {}).get("current"))):
                         raise AgentDispatchStoppedError("The Project changed during Python verification. Use Run again.")
                 if receipts := repository.actions.receipts_locked(current):
                     task_context["recent_action_receipts"] = receipts
@@ -1452,13 +1462,6 @@ class ResearchAgentExecutor:
                     broken = {issue["path"] for issue in evidence["python_syntax_issues"] or ()}
                     if any(discovered_test(path) and path not in broken for path in snapshot["files"]):
                         workflow.before_edit = ensure_edit_baseline
-                if step_id == "review" and edit_and_test and "baseline_revision" in work:
-                    # Give Review the actual result even when Work stopped
-                    # immediately after saving. Never test a different task's edits.
-                    last_edit = current["steps"][2].get("coding_edit_revision", last_work_edit)
-                    return last_edit == starting_revision and not current.get("test_result", {}).get("current")
-                return test_only and step_id == "research" and work.get("baseline_revision") != starting_revision
-            return False
 
         messages = [
             {"role": "system", "content": prompts[step_id]},
@@ -1736,7 +1739,7 @@ class ResearchAgentExecutor:
             call = {"function": {"name": name, "arguments": arguments}}
             return (await workflow.dispatch_batch([call], dispatch_native))[0]
 
-        async def test_saved_suite(revision: int) -> dict:
+        async def test_saved_suite(revision: int) -> None:
             # The same lease, tool accounting and revision checks as a model
             # request apply. No GPU slot is held during the test run.
             response = await native_call("coding_workspace", {"action": "test", "revision": revision})
@@ -1748,7 +1751,6 @@ class ResearchAgentExecutor:
                 raise AgentDispatchStoppedError(
                     "Audrey could not test the saved revision. Check the Project and Python test worker."
                 )
-            return json.loads(response.content)
 
         async def ensure_edit_baseline(revision: int) -> None:
             """Reuse a requested run and leave read-only investigations alone."""
@@ -2296,7 +2298,7 @@ class ResearchAgentExecutor:
             ):
                 if native_step:
                     await workflow.resume(dispatch_native)
-                    needs_baseline = await load_native_context()
+                    await load_native_context()
                     if repair_state:
                         logger.info("Agent release repair task=%s stage=%s revision=%d action=%s repeats=%d",
                                     task["id"], step_id, repair_state.revision, repair_state.action, repair_state.repeats)
@@ -2331,16 +2333,6 @@ class ResearchAgentExecutor:
                             "can have failures. A rejected action made no confirmed change."
                         )})
                     messages[-1]["content"] = json.dumps(task_context, ensure_ascii=False)
-                if native_step and needs_baseline:
-                    if not snapshot["files"]:
-                        raise AgentDispatchStoppedError("This Project has no saved source to test.")
-                    view = await test_saved_suite(starting_revision)
-                    task_context.pop("failure_locations", None)
-                    if locations := view.pop("failure_locations", None):
-                        task_context["failure_locations"] = locations
-                    evidence["test_result"] = view
-                    messages[-1]["content"] = json.dumps(task_context, ensure_ascii=False)
-                if native_step:
                     # The stage client acquires admission for every transport, including
                     # a retry. Never acquire a second slot around the same call.
                     rounds = AgentRounds(
