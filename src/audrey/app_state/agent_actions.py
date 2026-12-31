@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from audrey.agent_dispatch import AgentDispatchStoppedError
+from audrey.agent_python_release import release_repair
 from audrey.agent_workspace_activity import workspace_summary
 
 if TYPE_CHECKING:
@@ -149,6 +151,48 @@ class AgentActions:
 
         return await asyncio.to_thread(self._tasks._transaction, work)
 
+    def _reject_suffix_locked(self, action: Action, reason: str) -> None:
+        self._conn.execute(
+            "UPDATE app_agent_actions SET state='rejected',arguments_json=NULL,receipt_json=?,finished_at=? "
+            "WHERE task_id=? AND state='pending' AND action_id>?",
+            (json.dumps({"reason": reason}), self._now(), action.task_id, action.action_id),
+        )
+
+    async def promote_review_edit(self, lease: dict, action: Action) -> Action:
+        """Check the live release at dispatch, including after a test earlier in this batch."""
+        if action.stage != "review" or action.command.kind != "workspace_edit":
+            return action
+
+        def work():
+            task = self._authorized(lease, action.stage)
+            row = self._conn.execute(
+                "SELECT action_id,kind,stage,base_revision,arguments_json FROM app_agent_actions "
+                "WHERE task_id=? AND user_id=? AND state='pending' ORDER BY action_id LIMIT 1",
+                (task["task_id"], task["user_id"]),
+            ).fetchone()
+            if (action.task_id != task["task_id"] or action.fence != task["fence"] or not row
+                    or row["action_id"] != action.action_id or row["stage"] != action.stage
+                    or row["kind"] != action.command.kind or json.loads(row["arguments_json"]) != action.command.arguments):
+                raise AgentDispatchStoppedError("The pending Review edit changed.")
+            base = row["base_revision"]
+            if base != action.command.arguments["expected_revision"]:
+                return action  # Let the workspace return its ordinary revision correction.
+            repair = release_repair(task, base, action.stage)
+            if not repair or not repair.receipt:
+                return action
+            # The proposal and its one-use key must survive a lost dispatch.
+            # No later write may assume this trial advanced the workspace.
+            proposal = {"edit": action.command.arguments, "key": secrets.token_hex(32),
+                        "target_ids": [], "investigation": True}
+            self._conn.execute(
+                "UPDATE app_agent_actions SET kind='workspace_repair',arguments_json=? WHERE action_id=?",
+                (json.dumps(proposal, ensure_ascii=False, allow_nan=False), action.action_id),
+            )
+            self._reject_suffix_locked(action, "prior_repair_trial")
+            return replace(action, command=Command("workspace_repair", proposal))
+
+        return await asyncio.to_thread(self._tasks._transaction, work)
+
     def receipts_locked(self, task: dict, *, limit: int = 8) -> list[dict]:
         rows = self._conn.execute(
             "SELECT stage,kind,state,receipt_json FROM app_agent_actions WHERE task_id=? AND user_id=? "
@@ -278,7 +322,7 @@ class AgentActions:
                 # Forget the proposal and mark its strategy tried in one transaction.
                 # A competing Project write invalidates this diagnosis entirely.
                 arguments = json.loads(row["arguments_json"])
-                if arguments["edit"]["expected_revision"] == row["base_revision"]:
+                if not arguments.get("investigation") and arguments["edit"]["expected_revision"] == row["base_revision"]:
                     self._tasks._remember_repair_rejection_locked(
                         task, stage=action.stage, revision=row["base_revision"], key=arguments["key"],
                     )
@@ -288,11 +332,7 @@ class AgentActions:
                 # and returns above. Only a rejected action gets here.
                 reason = "prior_test_rejected" if action.command.kind == "workspace_test" else "prior_edit_rejected"
                 # Invalidate the rest of this decision before releasing the lock.
-                self._conn.execute(
-                    "UPDATE app_agent_actions SET state='rejected',arguments_json=NULL,receipt_json=?,finished_at=? "
-                    "WHERE task_id=? AND state='pending' AND action_id>?",
-                    (json.dumps({"reason": reason}), self._now(), action.task_id, action.action_id),
-                )
+                self._reject_suffix_locked(action, reason)
             self._finish(task, action, "rejected", {})
             return False
 

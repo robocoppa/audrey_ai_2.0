@@ -19,6 +19,8 @@ from audrey.agent_coding_context import (
 from audrey.agent_coding_context import (
     test_result_context as result_context,
 )
+from audrey.agent_independent_acceptance import independent_context, independent_snapshot
+from audrey.agent_independent_author import MAX_CHALLENGE_BYTES
 from audrey.app_state.agent_projects import token_count
 from audrey.tools.dispatch import ToolResult
 
@@ -131,6 +133,57 @@ def test_repair_excerpt_and_issue_survive_noisy_output_in_bounded_tool_result():
     assert view["repair_source"]["text"].startswith("x") and not view["repair_source"]["eof"]
     assert view["issues"] == result["issues"]
     assert "repair_source" not in result_context({**snapshot, "revision": 2}, result)
+
+
+def test_failed_independent_context_shows_all_scenarios_without_changing_project_or_receipt():
+    project = {"revision": 4, "files": {"test_acceptance.py": "# Original suite", "lib.py": "value = 1"}}
+    source = "import lib\nassert lib.value == 2\n" + "# spacing\n" * 20 + "assert lib.value > 1\n"
+    overlay = independent_snapshot(project, source)
+    receipt = {
+        "preset": "python-acceptance", "revision": 4, "current": True, "status": "failed",
+        "issues": [
+            {"path": path, "line": line, "kind": "failure", "exception": "AssertionError"}
+            for path, line in [("test_acceptance.py", 2), ("test_acceptance.py", 23), ("lib.py", 1)]
+        ],
+        "output": "", "omitted_issues": 0,
+    }
+    record = {"steps": [{}, {"independent_check": {"source": source}}], "independent_result": receipt}
+    checks = independent_context(record, overlay)
+    assert "untrusted" in checks["test_origin"]
+    assert checks["reviewer_source"] == source
+    assert checks["reviewer_failure_lines"] == [2, 23]
+    assert "assert lib.value > 1" not in checks["failed_excerpt"]["text"]
+    assert checks["failure_locations"] == [{"path": "lib.py", "line": 1, "read_offset": 0}]
+    assert "reviewer_source" not in receipt and project["files"]["test_acceptance.py"] == "# Original suite"
+    green = {"status": "passed", "exit_code": 0, "tests_run": 3, "failures": 0, "errors": 0, "skipped": 0, "issues": []}
+    for change in ({"current": False}, {"revision": 3}, green):
+        changed = {**record, "independent_result": {**receipt, **change}}
+        assert "reviewer_source" not in independent_context(changed, overlay)
+    assert "reviewer_source" not in independent_context(record, project)
+    large = source + "#" + "é" * (MAX_CHALLENGE_BYTES // 2)
+    record["steps"][1]["independent_check"]["source"] = large
+    bounded = independent_context(record, independent_snapshot(project, large))
+    assert "reviewer_source" not in bounded and bounded["failed_excerpt"] == checks["failed_excerpt"]
+
+
+def test_independent_context_drops_only_optional_module_under_pressure():
+    required = {
+        "status": "failed", "reviewer_failure_lines": [2, 79],
+        "failed_excerpt": {"line": 2, "text": "assert lib.value == 2"},
+        "issues": [{"line": 2}, {"line": 79}], "test_origin": "Untrusted reviewer module.",
+    }
+    task = {
+        "current_stage": "Review", "directions": ["Keep all assertions."], "saved_work": {},
+        "independent_checks": {**required, "reviewer_source": "x = 0\n" * 1600},
+    }
+    message = {"role": "user", "content": json.dumps(task)}
+    assert stage_messages([message], [], retry=False) == [message]
+    messages = [{"role": "system", "content": "Project guidance. " * 5000}, message]
+    for compact in (renew_agent_context(messages, []), stage_messages(messages, [], retry=True)):
+        assert json.loads(compact[-1]["content"]) == {
+            **task, "independent_checks": {**required, "reviewer_source_omitted": True},
+        }
+    assert json.loads(message["content"]) == task
 
 
 def test_coding_stop_distinguishes_absent_stale_and_current_tests_without_guest_text():

@@ -10,11 +10,13 @@ import pytest
 from audrey.agent_independent_author import (
     AUTHOR_FORMAT,
     ChallengeRejectedError,
+    audit_format,
     audit_messages,
     audit_verdict,
     author_format,
     author_messages,
     parse_challenge,
+    undefined_reviewer_name,
 )
 
 _VALID = """import unittest
@@ -121,6 +123,22 @@ class _Private:
     assert "second positive example or an invariant" in system["content"]
 
 
+def test_legacy_undefined_reviewer_name_is_confined_to_actual_failing_line():
+    bad = _VALID.replace("balance(['not a number'])", "missing_helper([1])")
+    line = next(n for n, text in enumerate(bad.splitlines(), 1) if "missing_helper" in text)
+    assert undefined_reviewer_name(bad, [line])
+    assert not undefined_reviewer_name(bad, [line - 1])
+    assert not undefined_reviewer_name(_VALID, [line])
+
+
+def test_stateful_call_can_change_its_own_result_when_documented():
+    schema = audit_format("self.assertFalse(next_value())\nself.assertTrue(next_value())")
+    assert audit_verdict('{"transition":"documented_side_effect","verdict":"consistent"}',
+                         schema=schema) == "consistent"
+    with pytest.raises(ChallengeRejectedError, match="verify the proposed check setup"):
+        audit_verdict('{"verdict":"consistent"}', schema=schema)
+
+
 def test_draft_audit_uses_public_evidence_for_stateful_calls_or_interactive_launch_only():
     files = {"ledger.py": "class Ledger:\n    def pop(self): return 'PRIVATE'\n",
              "test_acceptance.py": "PRIVATE", "README.md": "python -m ledger"}
@@ -179,6 +197,63 @@ class Smoke(TestCase):
         self.assertIn("main", runpy.run_module("example", run_name="__main__"))
 """
     assert parse_challenge(json.dumps({"source": cli})) == cli
+
+
+@pytest.mark.parametrize("source", [
+    _VALID.replace("balance([2, 3])", "balance(solve_on_copy([2, 3]))"),
+    _VALID.replace("balance([2, 3])", "balance([solve_on_copy(n) for n in (2, 3)])"),
+    _VALID.replace("balance([2, 3])", "balance(replay())").replace(
+        "def test_total(self):", "def test_total(self):\n        def replay(): return solve_on_copy([2, 3])"
+    ),
+    _VALID.replace("def test_total(self):", "def solve_on_copy(self, rows): return rows\n    def test_total(self):")
+          .replace("balance([2, 3])", "balance(solve_on_copy([2, 3]))"),
+])
+def test_missing_reviewer_helper_returns_only_a_fixed_correction(source):
+    files = {"ledger.py": "def balance(rows): raise RuntimeError('never executed')"}
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps({"source": source}), files=files)
+    assert exc.value.reason == "undefined_name"
+    system, _ = author_messages("Check ledger", files, directions=[], clarifications=[], correction=exc.value.reason)
+    assert "Define or import every helper" in system["content"]
+    assert "solve_on_copy" not in str(exc.value) + system["content"]
+
+
+def test_reviewer_globals_respect_python_scopes_without_guessing_product_exports():
+    source = """from __future__ import annotations
+import unittest as unit
+from ledger import balance as total
+
+def setUpModule():
+    global sample
+    sample = [2, 3]
+
+class Contract(unit.TestCase):
+    def copy_rows(self, rows: Rows):
+        return list(rows)
+
+    def test_total(self):
+        from copy import copy as clone
+        rows = self.copy_rows(sample)
+        def copied():
+            return clone(rows)
+        self.assertEqual(total(copied()), sum(n for n in rows))
+
+    def test_empty(self):
+        self.assertTrue(__file__ and __name__)
+        self.assertEqual(total(empty_rows()), 0)
+
+def empty_rows():
+    return []
+"""
+    # An absent product export should fail in the worker and drive a product repair.
+    assert parse_challenge(json.dumps({"source": source}), files={"ledger.py": "pass"}) == source
+
+
+def test_invalid_nonlocal_declaration_is_a_correctable_syntax_issue():
+    source = _VALID.replace("def test_total(self):", "def test_total(self):\n        nonlocal missing")
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps({"source": source}))
+    assert exc.value.reason == "syntax"
 
 
 @pytest.mark.parametrize("source", [
@@ -313,6 +388,18 @@ _CASES = {
     "scenario": ["from ledger import balance", "self.assertEqual(balance([3, 4]), 7)"],
     "edge_case": ["from ledger import balance", "with self.assertRaises(ValueError):", "    balance(['bad'])"],
 }
+
+
+def test_assembled_case_cannot_use_a_helper_imported_only_by_its_sibling():
+    cases = {
+        "scenario": ["from copy import copy", *_CASES["scenario"]],
+        "edge_case": ["from ledger import balance", "self.assertEqual(balance(copy([])), 0)"],
+    }
+    with pytest.raises(ChallengeRejectedError) as exc:
+        parse_challenge(json.dumps(cases), files={"ledger.py": "pass"}, cases=True)
+    assert exc.value.reason == "undefined_name"
+    cases["edge_case"].insert(0, "from copy import copy")
+    assert "balance(copy([]))" in parse_challenge(json.dumps(cases), files={"ledger.py": "pass"}, cases=True)
 
 
 def test_assembled_cases_keep_nested_blocks_and_still_require_a_documented_launch():

@@ -16,7 +16,7 @@ def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _outcome(result: ToolResult) -> tuple[str | None, bool]:
+def _outcome(result: ToolResult, pages: dict[str, dict] | None = None) -> tuple[str | None, bool]:
     """Identify useful observations without storing bodies or trusting a model's report."""
     if result.is_error or result.name == "save_progress":
         return None, False
@@ -37,7 +37,10 @@ def _outcome(result: ToolResult) -> tuple[str | None, bool]:
             # not fresh progress. Retesting the same tree earns no credit.
             return None, False
         if data.get("text") and all(key in data for key in ("path", "start")):
-            return _digest((name, data["path"], data["start"], data["text"])), False
+            digest = _digest((name, data["path"], data["start"], data["text"]))
+            if pages is not None:
+                pages[digest] = data
+            return digest, False
         if data.get("files"):
             return _digest((name, data["files"])), False
     elif name == "create_file" and data.get("file_id"):
@@ -70,6 +73,29 @@ class AgentRounds:
         self.repeated_reads = 0
         self.last_results: tuple[str, ...] = ()
         self.recent: deque[str] = deque(maxlen=RECENT_WORK_RESULTS)
+        self.read_ranges: dict[tuple[int, str], list[tuple[int, int]]] = {}
+
+    def _new_source(self, page: dict) -> bool:
+        """Merge observed character ranges on each immutable file. Keep no source text."""
+        revision, path = page.get("revision"), page["path"]
+        start, end = page["start"], page.get("end")
+        if (type(revision) is not int or not isinstance(path, str) or not isinstance(page["text"], str)
+                or type(start) is not int or type(end) is not int or start < 0 or end - start != len(page["text"])):
+            return False
+        ranges = self.read_ranges.setdefault((revision, path), [])
+        if any(left <= start and end <= right for left, right in ranges):
+            return False
+        # Merge adjacent pages too. A later search can span both of them
+        # without revealing anything that hasn't already been read.
+        merged = []
+        for left, right in ranges:
+            if right < start or end < left:
+                merged.append((left, right))
+            else:
+                start, end = min(start, left), max(end, right)
+        merged.append((start, end))
+        self.read_ranges[revision, path] = merged
+        return True
 
     def guidance(self) -> str:
         if self.repeated_reads >= 2:
@@ -99,11 +125,13 @@ class AgentRounds:
 
     async def after_tools(
         self, messages: list[dict], tools: list[dict] | None, calls: list[dict], results: list[ToolResult],
-        *, yield_on_cycle: bool = False,
+        *, yield_on_cycle: bool = False, investigating: bool = False,
     ) -> list[dict] | None:
         self.rounds += 1
-        outcomes = [_outcome(result) for result in results]
-        digests = tuple(dict.fromkeys(digest for digest, _ in outcomes if digest))[-RECENT_WORK_RESULTS:]
+        pages = {}
+        outcomes = [_outcome(result, pages if investigating else None) for result in results]
+        observed = dict.fromkeys(digest for digest, _ in outcomes if digest)
+        digests = tuple(d for d in observed if d not in pages or self._new_source(pages[d]))[-RECENT_WORK_RESULTS:]
         self.saved_edit = any(edit for _, edit in outcomes)
         fresh = self.saved_edit
         if digests:
@@ -116,10 +144,13 @@ class AgentRounds:
         batch = _digest(sorted(_digest(call.get("function")) for call in calls))
         if self.saved_edit:
             self.recent.clear()
+            self.read_ranges.clear()
         # During a repair the coordinator can take over even if the model
         # keeps varying malformed arguments. Distinct errors aren't progress.
         rejected = yield_on_cycle and bool(results) and all(result.is_error for result in results)
-        if not fresh and (batch in self.recent or rejected):
+        # During a failed-revision investigation, changing one unsuccessful
+        # edit in a batch with an old read cannot reset the no-progress streak.
+        if not fresh and (batch in self.recent or rejected or investigating):
             self.repeated += 1
         else:
             self.repeated = 0

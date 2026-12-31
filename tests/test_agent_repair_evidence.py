@@ -179,6 +179,64 @@ def test_helper_trace_keeps_call_site_and_imported_module(statement):
     assert set(evidence["tests"]) == {"test_acceptance.py", "tests/helper.py"}
 
 
+@pytest.mark.parametrize(("tests_run", "caller", "line", "source"), [
+    (0, "discovery", 1, "from shop.api import calculate, RATES\n"),
+    (12, "discovery", 1, "from shop.api import (\n    RATES as costs,\n    calculate,\n)\n"),
+    (3, "Case.test_prices", 3, "class Case:\n    def test_prices(self):\n        from shop.api import RATES\n"),
+])
+def test_missing_package_export_pins_initializer_and_defining_lines_before_reads(tests_run, caller, line, source):
+    path = "tests/test_checkout.py"
+    receipt = _failure(path, line, tests_run=tests_run)
+    receipt["issues"][0].update(
+        test_id=f"{path}::{caller}", kind="error", exception="ImportError",
+        message="cannot import name 'RATES' from 'shop.api' (/workspace/shop/api/__init__.py)",
+    )
+    files = {
+        path: source,
+        "shop/api/__init__.py": "from .orders import calculate\n",
+        "shop/api/pricing.py": "# padding\r\n" * 900 + "RATES: dict = {'a': 1}\r\n",
+        "shop/api/other.py": "def f():\n    RATES = 1\n# RATES = 2\ns = '''\nRATES = 3\n'''\n",
+        "shop/api/tests/helper.py": "RATES = 4\n",
+        "shop/api/test_other.py": "RATES = 5\n",
+        "shop/api_v2/pricing.py": "RATES = 6\n",
+    }
+    reads = []
+    for i in range(3):
+        key = f"extra{i}.py"
+        files[key] = "data = 0\n"
+        page = {"revision": 8, "path": key, "text": files[key], "start": 0, "end": len(files[key])}
+        reads.append(ToolResult("coding_workspace", None, json.dumps(page), 0, False))
+    snapshot = {"revision": 8, "files": files}
+    focus, = release_repair_targets(snapshot, receipt, reads)
+    assert list(focus["implementation"]) == ["shop/api/__init__.py", "shop/api/pricing.py", "extra2.py"]
+    request = release_line_request({}, focus, [], snapshot)
+    numbered = json.loads(request["messages"][-1]["content"])["implementation"]
+    assert numbered["shop/api/__init__.py"] == ["1 | from .orders import calculate"]
+    assert "901 | RATES: dict = {'a': 1}" in numbered["shop/api/pricing.py"][0]
+    assert focus["tests"] == {path: [source]}
+    assert not list(release_repair_targets({**snapshot, "revision": 9}, receipt, reads))
+
+
+def test_discovery_import_evidence_requires_actual_import_and_unambiguous_provider():
+    files = {"test_acceptance.py": "from shop import RATES\n",
+             "shop/__init__.py": "from .items import Item\n",
+             "shop/a.py": "RATES = 1\n", "shop/b.py": "RATES = 2\n"}
+    snapshot = {"revision": 8, "files": files}
+    receipt = _failure(tests_run=0)
+    issue = receipt["issues"][0]
+    issue.update(test_id="test_acceptance.py::discovery", kind="error", exception="ImportError",
+                 message="cannot import name 'RATES' from 'shop' (/workspace/shop/__init__.py)")
+    focus = release_repair_context(snapshot, receipt, [])
+    assert focus["implementation"] == {"shop/__init__.py": [files["shop/__init__.py"]]}
+    for source in ("# from shop import RATES\n", "from shop import Item as RATES\n",
+                   "from other import RATES\n", "pass\nfrom shop import RATES\n"):
+        files["test_acceptance.py"] = source
+        assert release_repair_context(snapshot, receipt, []) is None
+    files["test_acceptance.py"] = "from shop import RATES\n"
+    issue["message"] = "cannot import name 'RATES' from 'shop' (/workspace/other/__init__.py)"
+    assert release_repair_context(snapshot, receipt, []) is None
+
+
 def test_fallback_requires_a_small_workspace_and_current_executed_tests():
     files = {"test_acceptance.py": "assert value == 1\n", "tests/helper.py": "value = 2\n", "README.md": "intro"}
     snapshot = {"revision": 8, "files": files}

@@ -13,22 +13,94 @@ from test_agent_executor import (
     _step,
     _task_context,
 )
+from test_agent_executor import file_state as file_state
 from test_agent_executor import state as state
+from test_agent_independent_acceptance import _BUILDER, _CHALLENGE, _failure, _independent
+from test_agent_independent_acceptance import _create as _create_release
+from test_agent_python_release import _line_proposal, _proposal, _result
 from test_agent_store import _create
+from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
 from audrey.agent_code_repair import named_source_locations
 from audrey.agent_coding_context import refocus_workspace
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
 from audrey.agent_executor import AgentSettings
+from audrey.agent_rounds import AgentRounds
 from audrey.agent_runtime import AgentRuntime
 from audrey.app_state.transactions import write_transaction
+from audrey.tools.dispatch import ToolResult
 
 
 def test_old_round_settings_are_reminder_intervals():
     settings = AgentSettings(max_tool_rounds=2, max_coding_tool_rounds=3)
     assert settings.checkpoint_interval_rounds == 2
     assert settings.coding_checkpoint_interval_rounds == 3
+
+
+async def test_review_hands_failed_edits_and_repeated_reads_back_to_repair(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create_release(s, private=True)
+    s.responses.extend([_CHALLENGE, _proposal(action="skip"),
+                        _coding_call(action="read", path="counter.py", revision=1)])
+    for offset in range(AgentRounds.STALL_THRESHOLD):
+        batch = _coding_call(action="replace", path="counter.py", expected_revision=1,
+                             old_text=f"missing_{offset}", new_text="incorrect")
+        read = _coding_call(action="read", path="counter.py", revision=1, offset=offset)
+        batch["message"]["tool_calls"].extend(read["message"]["tool_calls"])
+        s.responses.append(batch)
+    s.responses.extend([_line_proposal(), _answer("Corrections reviewed."), _coding_status()])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        return _failure(job) if job["revision"] == 1 else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert saved["outputs"][0]["workspace_revision"] == 2
+    assert [job["revision"] for job in jobs] == [1, 1, 1, 2, 2, 2]
+    assert jobs[2]["files"]["test_acceptance.py"] == jobs[5]["files"]["test_acceptance.py"]
+    requests = _content_requests(s)
+    index, = [i for i, r in enumerate(requests) if r.get("format", {}).get("title") == "_LineEdit"]
+    assert "coding_workspace" in {t["function"]["name"] for t in requests[index - 1]["tools"]}
+    assert not requests[index].get("tools")
+
+
+@pytest.mark.parametrize("investigating", [True, False])
+async def test_only_an_investigation_discounts_already_covered_source_ranges(investigating):
+    credited = []
+
+    async def record(*, stage, digests):
+        assert stage == "review"
+        credited.extend(digests)
+        return True
+
+    rounds = AgentRounds(record=record, lease={}, stage="review", interval=2)
+
+    async def read(start, end, *, path="lib.py", revision=1):
+        args = {"action": "read", "path": path, "revision": revision, "offset": start}
+        page = {"path": path, "revision": revision, "start": start, "end": end,
+                "text": "abcdefghijklmnopqrstuvwxyz"[start:end]}
+        calls = _coding_call(**args)["message"]["tool_calls"]
+        result = ToolResult("coding_workspace", None, json.dumps(page), 0, False)
+        assert await rounds.after_tools([], [], calls, [result], yield_on_cycle=True,
+                                        investigating=investigating) is not None
+
+    await read(2, 8)
+    await read(8, 15)
+    await read(5, 12)  # A new offset spans two pages, both already observed.
+    assert rounds.repeated == int(investigating)
+    await read(10, 18)  # Partial overlap still exposes new characters.
+    assert rounds.repeated == 0
+    await read(3, 17)
+    assert rounds.repeated == int(investigating)
+    await read(3, 17, path="other.py")
+    await read(3, 17, revision=2)
+    assert rounds.repeated == 0
+    assert len(credited) == (5 if investigating else 7)
 
 
 def test_named_definitions_use_owner_text_and_unicode_offsets():

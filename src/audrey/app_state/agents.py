@@ -45,7 +45,7 @@ from audrey.agent_python_release import (
     suite_digest,
     verified_digest,
 )
-from audrey.agent_repair_quality import has_run_tests, suite_shortfall
+from audrey.agent_repair_quality import has_run_tests, repair_rejection, suite_shortfall
 from audrey.agent_workspace_activity import public_workspace
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
@@ -1156,7 +1156,7 @@ class AgentsRepository:
     ) -> dict:
         """Advance one failed release to its tested replacement in a single write."""
         from audrey.agent_code_repair import _implementation
-        from audrey.agent_repair_batch import repair_batch_changes
+        from audrey.agent_repair_batch import investigation_changes, repair_batch_changes
         from audrey.app_state.coding_workspaces import CodingWorkspacesRepository
 
         if not self._conn.in_transaction:
@@ -1187,7 +1187,14 @@ class AgentsRepository:
         head = workspace.snapshot_locked(**owner)
         if head["revision"] != base:
             raise AgentTaskConflictError("The pending source replacement no longer matches.")
-        if edit["action"] == "apply":
+        if command.get("investigation") is True:
+            if stage != "review" or fixture is not None:
+                raise AgentTaskConflictError("The investigation is no longer current.")
+            try:
+                changes = investigation_changes(edit, head["files"])
+            except (ValueError, KeyError, TypeError):
+                raise AgentTaskConflictError("The pending implementation changes no longer match.") from None
+        elif edit["action"] == "apply":
             changes = repair_batch_changes(edit, head["files"])
             if changes is None or fixture is not None:
                 raise AgentTaskConflictError("The pending implementation changes no longer match.")
@@ -1216,6 +1223,12 @@ class AgentsRepository:
         saved = validate_test_receipt(suite)
         if saved["revision"] != revision:
             raise AgentTaskConflictError("The repair test result belongs to another revision.")
+        if reason := repair_rejection(
+            live, saved, validate_test_receipt(acceptance, acceptance=True) if acceptance else None,
+            validate_test_receipt(independent, acceptance=True) if independent else None,
+            target_ids=tuple(command["target_ids"]), root_replay_missing="test_acceptance.py" not in snapshot["files"],
+        ):
+            raise AgentTaskConflictError(reason)
         self._set_workspace_test(live, saved, digest, acceptance)
         work = live["steps"][1]
         if fixture is not None:

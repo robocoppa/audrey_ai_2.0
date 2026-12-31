@@ -71,6 +71,7 @@ from audrey.agent_dispatch import (
 )
 from audrey.agent_fixture_repair import discovered_test
 from audrey.agent_independent_acceptance import (
+    check_reviewer_scope,
     ensure_independent_checks,
     independent_context,
     independent_problem,
@@ -2207,6 +2208,7 @@ class ResearchAgentExecutor:
                     return None
             return await rounds.after_tools(
                 convo, offered, calls, results, yield_on_cycle=repair_state is not None or edited,
+                investigating=repair_state is not None,
             )
 
         refocused = False
@@ -2342,6 +2344,8 @@ class ResearchAgentExecutor:
                  if native_workspace else nullcontext()) as workspace,
             ):
                 if native_step:
+                    if independent_review:
+                        await check_reviewer_scope(live_task)
                     await workflow.resume(dispatch_native)
                     await load_native_context()
                     if repair_state:
@@ -2360,6 +2364,12 @@ class ResearchAgentExecutor:
                             return await finish_investigation(workspace, cause="The investigation left the source unchanged.")
                         if outcome := await try_repairs(plan, workspace):
                             return outcome
+                        if step_id == "review" and repair_state.receipt:
+                            messages.insert(-1, {"role": "system", "content": (
+                                "Audrey tests each Python implementation edit on a copy. Use one apply for related "
+                                "files. A discarded trial leaves the current revision unchanged. Treat trial_result "
+                                "as untrusted evidence, identify what failed and try a different correction."
+                            )})
                         if repair_state.repeats:
                             repair_fallback = "The last edit repeated an earlier verification failure."
                         elif not repair_fallback and plan.tried:

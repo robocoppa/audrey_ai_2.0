@@ -331,11 +331,15 @@ def _short_work(message: dict) -> dict:
         return message
     if stage not in ("Work", "Review") or not isinstance(saved, dict):
         return message
-    optional = task.pop("discarded_trials", None)
+    shortened = bool(task.pop("discarded_trials", None))
+    checks = task.get("independent_checks")
+    if stage == "Review" and isinstance(checks, dict) and checks.pop("reviewer_source", None):
+        checks["reviewer_source_omitted"] = True
+        shortened = True
     report = saved.get("research")
     if stage == "Review" and isinstance(report, str) and len(report) > 6000:
         saved["research"] = report[:3000] + "\n[Work report shortened for space.]\n" + report[-3000:]
-    elif not optional:
+    elif not shortened:
         return message
     return {**message, "content": json.dumps(task, ensure_ascii=False)}
 

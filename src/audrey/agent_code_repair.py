@@ -240,6 +240,7 @@ def _excerpt(text: str, offset: int, size: int) -> str:
 
 
 _IMPORT = re.compile(r"(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+([\w.]+)")
+_MISSING_EXPORT = re.compile(r"cannot import name '(\w+)' from '(\w+(?:\.\w+)*)'(?: \(/workspace/([^()]+)\))?")
 _DEFINITION = re.compile(r"(?m)^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)")
 _CALL = re.compile(r"\b(\w+)[ \t]*\(")
 _BREAK = re.compile(r"\r\n?|\n")
@@ -349,6 +350,71 @@ def _test_dependencies(
     return {path: [_excerpt(sources[path], offset, 6000)] for _, _, path, offset in sorted(matches)[:3]}
 
 
+def _statements(source: str) -> Iterator[tuple[int, int, int, list[str]]]:
+    """Yield logical Python lines, keeping multiline imports together and strings opaque."""
+    words = []
+    line, column = 1, 0
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source, newline=None).readline):
+            if token.type in (tokenize.INDENT, tokenize.DEDENT, tokenize.NL, tokenize.COMMENT):
+                continue
+            if token.type == tokenize.NEWLINE:
+                if words:
+                    yield line, token.start[0], column, words
+                    words = []
+                continue
+            if not words:
+                line, column = token.start
+            words.append(token.string)
+    except (tokenize.TokenError, SyntaxError, ValueError, RecursionError):
+        return
+
+
+def _missing_export(files: dict[str, str], issue: dict) -> dict[str, str]:
+    """Corroborate a package import failure against saved source, even during discovery."""
+    if issue.get("exception") != "ImportError":
+        return {}
+    match = _MISSING_EXPORT.fullmatch(issue.get("message", ""))
+    if not match:
+        return {}
+    name, package, origin = match.groups()
+    prefix = package.replace(".", "/") + "/"
+    init = prefix + "__init__.py"
+    if (origin and origin != init) or not _implementation(init) or not files.get(init, "").strip():
+        return {}
+    # An exception message alone cannot select an implementation. Check the
+    # exact import at the traceback site, including aliases and local imports.
+    for start, end, _, words in _statements(files[issue["path"]]):
+        if start <= issue["line"] <= end and words[0] == "from" and "import" in words:
+            index = words.index("import")
+            if ("".join(words[1:index]) == package and
+                    any(a in ("import", "(", ",") and b == name for a, b in pairwise(words[index:]))):
+                break
+    else:
+        return {}
+
+    evidence = {init: files[init][:6000]}
+    provider = None
+    for path, source in files.items():
+        if path == init or not path.startswith(prefix) or name not in source or not _implementation(path):
+            continue
+        for line, _, column, words in _statements(source):
+            if column or len(words) < 2:
+                continue
+            if ((words[0] == name and (words[1] == "=" or (words[1] == ":" and "=" in words)))
+                    or (words[0] in ("def", "class") and words[1] == name)
+                    or words[:3] == ["async", "def", name]):
+                if provider is not None:
+                    return evidence  # Multiple modules define the name. Don't pick one.
+                provider = path, line
+                break
+    if provider:
+        path, line = provider
+        starts = [0, *(m.end() for m in _BREAK.finditer(files[path]))]
+        evidence[path] = _excerpt(files[path], starts[line - 1], 6000)
+    return evidence
+
+
 def release_repair_context(
     snapshot: dict, receipt: dict, tool_calls: list, *, require_new_source: bool = False, failing_line: str = "",
 ) -> dict | None:
@@ -397,9 +463,16 @@ def release_repair_context(
     if not failures:
         return None
     # A suite can fail inside one implementation and at a call to a different
-    # module in a test. Keep both leads. Discovery errors alone don't suffice.
+    # module in a test. Pin verified import sites before recent reads. These
+    # can prevent every test from running, so they need no executed test.
     inferred = {}
-    if (tests and receipt.get("tests_run") != 0
+    for group in failures:
+        issue = group["example"]
+        if issue["path"] in tests:
+            for path, window in _missing_export(files, issue).items():
+                include(inferred, path, window, 3)
+                include(implementation, path, window, 3)
+    if (not inferred and tests and receipt.get("tests_run") != 0
             and any(group["example"]["path"] in tests for group in failures)):
         inferred = _test_dependencies(files, tests, allow_fallback=not implementation, failing_line=failing_line)
         if failing_line and inferred:

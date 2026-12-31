@@ -84,10 +84,11 @@ class AgentWorkflow:
 
     async def _execute(
         self, action: Action, dispatch: Dispatch, call_id: str | None = None,
-    ) -> tuple[ToolResult, bool]:
+    ) -> tuple[ToolResult, str | None]:
         name = _TOOLS.get(action.command.kind)
         if not name or name not in self.tools:
             raise AgentDispatchStoppedError("A pending local action is no longer available.")
+        action = await self.actions.promote_review_edit(self.lease, action)
         # Only the coordinator creates this command. Keep its decision key
         # and target tests out of the public workspace tool schema.
         repair = action.command.kind == "workspace_repair"
@@ -109,9 +110,15 @@ class AgentWorkflow:
         committed = await self.actions.reconcile(self.lease, action, failed=result.is_error)
         if committed and result.is_error:
             raise AgentActionReplyLostError
+        if repair and args.get("investigation"):
+            # Promotion retired speculative writes before dispatch. Even a
+            # successful trial must return to the model with its fresh results.
+            return result, "prior_repair_trial"
         if error == "workspace_changed":
             raise AgentDispatchStoppedError("The Project changed before the repair. The newer source is retained.")
-        return result, not committed and action.command.kind in {"workspace_edit", "workspace_repair", "workspace_test"}
+        if not committed and action.command.kind in {"workspace_edit", "workspace_repair", "workspace_test"}:
+            return result, "prior_test_rejected" if action.command.kind == "workspace_test" else "prior_edit_rejected"
+        return result, None
 
     async def resume(self, dispatch: Dispatch) -> None:
         """Complete the saved decision before constructing a fresh model context."""
@@ -182,14 +189,14 @@ class AgentWorkflow:
             if command is None:
                 results.append(await dispatch(call))
             elif rejection:
+                detail = ("Skipped after a repair trial. Check the result and current revision before continuing."
+                          if rejection == "prior_repair_trial" else
+                          "Skipped after a rejected action. Read the latest revision and retry.")
                 results.append(ToolResult(
                     name=_TOOLS[command.kind], call_id=call.get("id"), elapsed_s=0, is_error=True,
-                    content=json.dumps({"error": rejection,
-                                        "detail": "Skipped after a rejected action. Read the latest revision and retry."}),
+                    content=json.dumps({"error": rejection, "detail": detail}),
                 ))
             else:
-                result, invalidated = await self._execute(next(pending), dispatch, call.get("id"))
-                if invalidated:
-                    rejection = "prior_test_rejected" if command.kind == "workspace_test" else "prior_edit_rejected"
+                result, rejection = await self._execute(next(pending), dispatch, call.get("id"))
                 results.append(result)
         return results

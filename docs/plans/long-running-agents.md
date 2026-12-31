@@ -448,6 +448,10 @@ Each milestone ends with an observable result.
   - [x] Review draft scenarios for contradictory setup and shared state
     before running them. Exercise coordinated edits to several Python
     modules in a single trial, including rejection and interruption.
+  - [x] Check reviewer name scope before execution. Audit opposite boolean
+    assertions for a supported state transition. If a saved review fails
+    on a confirmed undefined name in its own code, hold edits until the
+    owner requests fresh checks with **Change direction**.
   - [ ] Verify a movement command and locked-door gameplay on an untouched
     map on Tower. Use Change direction to correct the contradictory
     reviewer setup and retain the demonstrated read-only requirement.
@@ -462,6 +466,10 @@ Each milestone ends with an observable result.
     tested group. Save the exact tested files and their results together.
   - [x] Exercise rejection, an alternate fix, competing edits, cancellation,
     worker unavailability and restarts on either side of the commit.
+  - [x] Test ordinary implementation edits on copies while investigating a
+    confirmed Review failure. A scripted drop from 22 tests to 12 left
+    the saved revision intact. A different edit passed the original checks.
+    Recheck progress and coverage when committing the tested revision.
   - [x] Retain private evidence from discarded implementation changes across
     worker restarts and queue handoffs. Skip duplicate edits and follow
     new failures or later assertions. Test a combined correction when

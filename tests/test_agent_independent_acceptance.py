@@ -85,6 +85,90 @@ def _failure(job):
     )])
 
 
+async def test_reviewer_repairs_scope_and_state_before_first_run(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "counter.py": "def count(items): return len(items)\n"})
+    local_import = _REVIEWER.replace("from counter import count", "import counter").replace(
+        "        self.assertEqual(count", "        from counter import count\n        self.assertEqual(count",
+    )
+    bad_sequence = _REVIEWER.replace(
+        "        count(items)", "        self.assertFalse(count(items))\n        self.assertTrue(count(items))",
+    )
+    s.responses.extend([
+        _answer(json.dumps({"source": local_import})),
+        _answer(json.dumps({"source": bad_sequence})),
+        _answer('{"transition":"missing_change","verdict":"consistent"}'),
+        _answer(json.dumps({
+            "scenario": ["from counter import count", "self.assertTrue(count([3, 4]))"],
+            "edge_case": ["from counter import count", "self.assertFalse(count([]))"],
+        })),
+        _answer('{"transition":"distinct_cases","verdict":"consistent"}'),
+        _answer("Confirmed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        return _result(job) if job["files"]["test_acceptance.py"] == _BUILDER else _independent(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses, saved["error"]
+    assert [job["revision"] for job in jobs] == [1, 1, 1]
+    assert "self.assertFalse(count([]))" in jobs[-1]["files"]["test_acceptance.py"]
+    _, second = _authors(s)
+    assert "undefined name" in second["messages"][0]["content"]
+    assert json.loads(second["messages"][-1]["content"])["previous_draft"]["source"] == local_import
+    final, = [p for p in _content_requests(s) if p.get("format") == CASE_FORMAT]
+    assert "opposite results" in final["messages"][0]["content"]
+    assert json.loads(final["messages"][-1]["content"])["previous_draft"]["source"] == bad_sequence
+
+
+async def test_legacy_reviewer_name_error_holds_product_edits_and_pin_until_redirect(
+    file_state, tmp_path, monkeypatch,
+):
+    from audrey import agent_independent_acceptance as review
+
+    s = file_state
+    owner = await _create(s)
+    broken = _REVIEWER.replace("        count(items)", "        missing_helper(items)")
+    s.responses.append(_CHALLENGE)
+    line = next(n for n, text in enumerate(broken.splitlines(), 1) if "missing_helper" in text)
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        assert job["files"]["test_acceptance.py"] == broken
+        return _independent(job, status="failed", errors=1, failures=1, exit_code=1, omitted_issues=0, issues=[
+            *_failure(job)["issues"],
+            _issue(kind="error", exception="NameError", test_id="test_acceptance.py::IndependentUse.test_unchanged",
+                   path="test_acceptance.py", line=line, message="private missing name"),
+        ])
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        # Simulate a reviewer module accepted before the lexical scope check existed.
+        with monkeypatch.context() as old:
+            old.setattr(review, "parse_challenge", lambda *a, **kw: broken)
+            assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        paused = await s.store.agents.get(**owner)
+        assert paused["status"] == "paused" and "undefined name" in paused["error"]
+        assert "missing_helper" not in paused["error"] and "Change direction" in paused["error"]
+        assert paused["independent_result"]["failures"] == paused["independent_result"]["errors"] == 1
+        calls = len(s.model_admissions)
+        with _restart(s) as runtime:
+            await s.store.agents.control(**owner, expected_revision=paused["revision"], action="resume")
+            assert await runtime.run_once()
+            stopped = await s.store.agents.get(**owner)
+            assert stopped["status"] == "paused" and stopped["error"] == paused["error"]
+            assert len(jobs) == 3 and len(s.model_admissions) == calls
+            assert stopped["independent_result"] == paused["independent_result"]
+            _unpublished(s, stopped)
+            redirected = await s.store.agents.control(
+                **owner, expected_revision=stopped["revision"], action="redirect",
+                instruction="Check the same cases with imports in scope.",
+            )
+            assert "independent_result" not in redirected
+
+
 async def test_check_stateful_draft_before_pinning_and_never_change_it_after_failure(file_state, tmp_path, monkeypatch):
     s = file_state
     owner = await _create(s, files={**_FILES, "README.md": "Interactive mode\npython -m counter\n"})

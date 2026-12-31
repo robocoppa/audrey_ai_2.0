@@ -29,7 +29,7 @@ from audrey.agent_python_release import (
     setup_review_conflict,
     verified_digest,
 )
-from audrey.agent_repair_batch import repair_batch_changes
+from audrey.agent_repair_batch import edited_text, investigation_changes, repair_batch_changes
 from audrey.agent_repair_feedback import candidate_id, failed_trial
 from audrey.agent_repair_quality import repair_rejection, suite_shortfall
 from audrey.agent_test_integrity import suite_edit_problem
@@ -221,18 +221,10 @@ def _edit_text(snapshot: dict, request: CodingWorkspaceRequest) -> str:
     """Derive the new file from the locked head, preserving all other bytes."""
     if snapshot["revision"] != request.expected_revision:
         raise CodingWorkspaceConflictError(snapshot["revision"])
-    text = snapshot["files"].get(request.path)
-    if text is None:
-        raise AgentTaskError("The path is missing. Use apply to create it.")
-    if request.action == "append":
-        return text + request.new_text
-    start = text.find(request.old_text)
-    if start < 0:
-        raise AgentTaskError("No exact match. Read the file and copy old_text including whitespace.")
-    # str.count would miss overlapping matches, such as 'aa' in 'aaa'.
-    if text.find(request.old_text, start + 1) >= 0:
-        raise AgentTaskError("Multiple matches. Include more surrounding text in old_text.")
-    return text[:start] + request.new_text + text[start + len(request.old_text):]
+    try:
+        return edited_text(snapshot["files"].get(request.path), request.new_text, old_text=request.old_text)
+    except ValueError as error:
+        raise AgentTaskError(str(error)) from None
 
 
 async def _test_revision(
@@ -275,7 +267,14 @@ async def _test_revision(
         original = snapshot["files"]
         if proposal is None or proposal.model_dump(exclude_unset=True) != trial["edit"]:
             raise AgentDispatchStoppedError("The queued Python repair is invalid.")
-        if proposal.action == "apply":
+        if trial.get("investigation") is True:
+            if binding.task["current_step"] != "review":
+                raise AgentDispatchStoppedError("A Review trial requires an active Review.")
+            try:
+                changes = investigation_changes(trial["edit"], original)
+            except ValueError as error:
+                return {"error": "repair_rejected", "detail": str(error)}
+        elif proposal.action == "apply":
             changes = repair_batch_changes(trial["edit"], snapshot["files"])
             if changes is None:
                 return {"error": "repair_rejected", "detail": "The repair must change existing Python implementation files."}
@@ -324,10 +323,19 @@ async def _test_revision(
             if reason:
                 actions.annotate_workspace_locked(record, action="repair", revision=revision, outcome="discarded")
                 if fixture is None:
-                    actions.reject_repair_locked(record, failed_trial(
+                    feedback = failed_trial(
                         original, changes, reason, suite=receipt, acceptance=acceptance, independent=independent,
                         reviewer_source=record["steps"][1].get("independent_check", {}).get("source"),
-                    ))
+                    )
+                    actions.reject_repair_locked(record, feedback)
+                    if trial.get("investigation"):
+                        # Dispatch can trim whole issues from a top-level list
+                        # without cutting JSON in the middle of an escaped line.
+                        result = dict(feedback["checks"][-1])
+                        issues = result.pop("issues")
+                        return {"error": "repair_rejected", "revision": revision,
+                                "detail": f"{reason} The proposed edit was discarded. Try a different correction.",
+                                "trial_result": result, "issues": issues}
                 return {"error": "repair_rejected", "detail": f"{reason} The proposed edit was discarded."}
             store.agents.commit_workspace_repair_locked(
                 record, snapshot, suite=receipt, digest=digest, acceptance=acceptance, independent=independent,
@@ -427,6 +435,9 @@ def coding_workspace_handler(*, user_id: str | None):
                     # A free-form investigation must not save the same tree
                     # the coordinator just discarded, even via a different tool action.
                     repair = release_repair(live, current_revision, binding.task["current_step"])
+                    if repair and repair.receipt and binding.task["current_step"] == "review":
+                        return {"error": "repair_rejected",
+                                "detail": "A failed Review requires a tested repair. The workspace is unchanged."}
                     if (repair and repair.rejected_candidates
                             and candidate_id(head["files"], changes) in repair.rejected_candidates):
                         return {"error": "repair_rejected", "detail": (

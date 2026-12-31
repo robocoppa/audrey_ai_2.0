@@ -68,7 +68,7 @@ def failed_trial(files: dict, changes: dict, reason: str, *, suite: dict, accept
         "candidate": candidate_id(files, changes),
         "outcome": _outcome(checks[-1]["check"], independent or acceptance or suite),
         "detail": reason,
-        "changes": [_change(p, files[p], changes[p]) for p in sorted(changes)[:4]],
+        "changes": [_change(p, files.get(p, ""), changes[p]) for p in sorted(changes)[:4]],
         "checks": checks,
     }
 

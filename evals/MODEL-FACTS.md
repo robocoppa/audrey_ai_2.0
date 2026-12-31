@@ -732,6 +732,17 @@ mapping in the downloaded source. Exercise an ordinary command before
 quitting. These observations concern one run with the same model in
 both roles.
 
+On December 31, the Qwen 4 reviewer exercised both scripted input lines
+on Tower. Revision 22 still failed three independent assertions involving
+door state and movement. A saved edit at revision 26 left two test modules
+unable to import `DIFFICULTIES`. Only 12 tests ran. Revision 31 restored
+the 22 passing suite tests and three passing replay tests. Two of four
+independent checks still failed. One called a helper imported only inside
+a different test. The other moved onto the matching key before checking
+that a player without a key was blocked. Neither result establishes a defect
+in the game. For a stateful check, verify the initial conditions and the
+action that changes them before using its failure to justify a source edit.
+
 ### Qwen 4 test setup repair and independent review, December 29
 
 The local `qwen4:latest` Agent corrected a faulty setup input and kept
