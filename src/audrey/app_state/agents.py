@@ -951,7 +951,7 @@ class AgentsRepository:
 
     def record_independent_check(
         self, record: dict, revision: int, archive_sha256: str, source: str, receipt: dict | None = None,
-        *, require_launch: bool = False,
+        *, require_launch: bool = False, split_cases: bool = False,
     ) -> None:
         """Pin the independent module before dispatch and bind its result to that exact tested archive."""
         if not self._conn.in_transaction:
@@ -976,11 +976,14 @@ class AgentsRepository:
         if check.get("source", source) != source:
             raise AgentTaskConflictError("The independent test source changed.")
         if receipt is None:
+            if type(require_launch) is not bool or type(split_cases) is not bool:
+                raise AgentTaskError("Invalid independent check requirements.")
+            minimum = (3 if split_cases else 2) + int(require_launch)
             if "source" in check:
+                if check.get("minimum_tests", 2) != minimum or check.get("split_cases", False) != split_cases:
+                    raise AgentTaskConflictError("The independent check requirements changed.")
                 return
-            check["source"] = source
-            if require_launch:
-                check["minimum_tests"] = 3  # Two reviewer scenarios plus the documented command.
+            check.update(source=source, minimum_tests=minimum, split_cases=split_cases, require_launch=require_launch)
         else:
             self._set_independent_result(live, revision, archive_sha256, receipt)
         self._save(live)

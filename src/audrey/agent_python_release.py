@@ -317,7 +317,8 @@ def verification_report(record: dict, revision: int, report: str) -> str:
     independent = next(step for step in record["steps"] if step["id"] == "research").get("independent_check")
     if independent and verified_digest(record, revision):
         counts += f" · {independent['receipt']['tests_run']} independent checks passed"
-        if independent.get("minimum_tests") == 3:
+        # Before split scenarios, only a documented launch raised the floor to three.
+        if independent.get("require_launch", independent.get("minimum_tests") == 3):
             counts += " including the documented launch"
     counts += " · No skips"
     if setup := check.get("last_setup_repair"):

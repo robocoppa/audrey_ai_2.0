@@ -15,7 +15,7 @@ from test_agent_test_receipts import _issue, _receipt
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
-from audrey.agent_independent_author import AUDIT_FORMAT, AUTHOR_FORMAT, CASE_FORMAT
+from audrey.agent_independent_author import AUDIT_FORMAT, AUTHOR_FORMAT, CASE_FORMAT, SPLIT_FORMAT
 from audrey.agent_runtime import AgentRuntime
 
 # The builder's passing test misses the zero-only implementation.
@@ -85,7 +85,8 @@ def _failure(job):
     )])
 
 
-async def test_reviewer_repairs_scope_and_state_before_first_run(file_state, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope_first", [False, True])
+async def test_reviewer_repairs_scope_and_state_before_first_run(file_state, tmp_path, monkeypatch, scope_first):
     s = file_state
     owner = await _create(s, files={**_FILES, "counter.py": "def count(items): return len(items)\n"})
     local_import = _REVIEWER.replace("from counter import count", "import counter").replace(
@@ -94,20 +95,22 @@ async def test_reviewer_repairs_scope_and_state_before_first_run(file_state, tmp
     bad_sequence = _REVIEWER.replace(
         "        count(items)", "        self.assertFalse(count(items))\n        self.assertTrue(count(items))",
     )
+    if scope_first:
+        s.responses.append(_answer(json.dumps({"source": local_import})))
     s.responses.extend([
-        _answer(json.dumps({"source": local_import})),
         _answer(json.dumps({"source": bad_sequence})),
         _answer('{"transition":"missing_change","verdict":"consistent"}'),
         _answer(json.dumps({
-            "scenario": ["from counter import count", "self.assertTrue(count([3, 4]))"],
-            "edge_case": ["from counter import count", "self.assertFalse(count([]))"],
+            "blocked": ["from counter import count", "self.assertFalse(count([]))"],
+            "allowed": ["from counter import count", "self.assertTrue(count([3, 4]))"],
+            "other_behavior": ["from counter import count", "self.assertEqual(count([2, 2]), 2)"],
         })),
-        _answer('{"transition":"distinct_cases","verdict":"consistent"}'),
+        _answer('{"verdict":"consistent"}'),
         _answer("Confirmed."), _coding_status(),
     ])
 
     async def answer(job):
-        return _result(job) if job["files"]["test_acceptance.py"] == _BUILDER else _independent(job)
+        return _result(job) if job["files"]["test_acceptance.py"] == _BUILDER else _independent(job, tests_run=3)
 
     async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
         assert await AgentRuntime(s.store.agents, s.executor).run_once()
@@ -115,12 +118,106 @@ async def test_reviewer_repairs_scope_and_state_before_first_run(file_state, tmp
     assert saved["status"] == "completed" and not s.responses, saved["error"]
     assert [job["revision"] for job in jobs] == [1, 1, 1]
     assert "self.assertFalse(count([]))" in jobs[-1]["files"]["test_acceptance.py"]
-    _, second = _authors(s)
-    assert "undefined name" in second["messages"][0]["content"]
-    assert json.loads(second["messages"][-1]["content"])["previous_draft"]["source"] == local_import
-    final, = [p for p in _content_requests(s) if p.get("format") == CASE_FORMAT]
+    if scope_first:
+        _, second = _authors(s)
+        assert "undefined name" in second["messages"][0]["content"]
+        assert json.loads(second["messages"][-1]["content"])["previous_draft"]["source"] == local_import
+    else:
+        assert len(_authors(s)) == 1
+    final, = [p for p in _content_requests(s) if p.get("format") == SPLIT_FORMAT]
     assert "opposite results" in final["messages"][0]["content"]
     assert json.loads(final["messages"][-1]["content"])["previous_draft"]["source"] == bad_sequence
+    assert "test_blocked(self)" in jobs[-1]["files"]["test_acceptance.py"]
+    assert "test_allowed(self)" in jobs[-1]["files"]["test_acceptance.py"]
+    assert "test_other_behavior(self)" in jobs[-1]["files"]["test_acceptance.py"]
+    assert "including the documented launch" not in saved["result"]
+
+
+async def test_persistent_transition_rejections_never_run_or_replace_product_tests(
+    file_state, tmp_path, monkeypatch, caplog,
+):
+    s = file_state
+    owner = await _create(s)
+    repeated = ["self.assertFalse(count([]))", "self.assertTrue(count([]))"]
+    module = _REVIEWER.replace("count(items)", "\n        ".join(repeated))
+    split = {
+        "blocked": ["from counter import count", *repeated],
+        "allowed": ["from counter import count", "self.assertTrue(count([1]))"],
+        "other_behavior": ["from counter import count", "self.assertEqual(count([1, 1]), 2)"],
+    }
+    for draft in ({"source": module}, split, split):
+        s.responses.extend([
+            _answer(json.dumps(draft)), _answer('{"transition":"missing_change","verdict":"setup"}'),
+        ])
+
+    async def answer(job):
+        assert job["files"]["test_acceptance.py"] == _BUILDER
+        return _result(job)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "paused" and "before execution" in saved["error"]
+    assert len(jobs) == 2 and not s.responses and not saved.get("independent_result")
+    assert caplog.text.count("reason=transition format=module") == 1
+    assert caplog.text.count("reason=transition format=split") == 2
+    assert "assertFalse(count" not in caplog.text
+    _unpublished(s, saved)
+
+
+async def test_last_draft_transition_recovers_without_losing_launch_or_rewriting_saved_work(
+    file_state, tmp_path, monkeypatch,
+):
+    s = file_state
+    owner = await _create(s, files={
+        **_FILES, "README.md": "Run `python -m counter`.", "counter.py": "def count(items): return len(items)",
+    })
+    launch = {"target": "counter", "argv": [], "stdin": "count\nquit\n"}
+    bodies = {
+        "blocked": ["from counter import count", "self.assertFalse(count([]))"],
+        "allowed": ["from counter import count", "self.assertTrue(count([1]))"],
+        "other_behavior": ["from counter import count", "self.assertEqual(count([1, 1]), 2)"],
+        "launch": launch,
+    }
+    invalid = _answer(json.dumps({"source": "pass", "launch": launch}))
+    s.responses.extend([
+        invalid, invalid,
+        _answer(json.dumps({
+            "scenario": ["from counter import count", "self.assertFalse(count([]))", "self.assertTrue(count([]))"],
+            "edge_case": bodies["other_behavior"], "launch": launch,
+        })),
+        _answer('{"transition":"missing_change","verdict":"setup"}'),
+        _answer(json.dumps(bodies)), _answer('{"verdict":"consistent"}'),
+    ])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job, tests_run=22 if job["preset"] == "python-unittest" else 3)
+        # Even a success receipt missing one of these four checks must block publication.
+        return _independent(job, tests_run=3 if len(jobs) == 3 else 4)
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+        paused = await s.store.agents.get(**owner)
+        assert paused["status"] == "paused" and "At least 4 checks" in paused["error"], paused["error"]
+        assert len(jobs) == 3 and not s.responses
+        _unpublished(s, paused)
+        source = jobs[-1]["files"]["test_acceptance.py"]
+        assert all(f"def test_{name}(self)" in source for name in (*SPLIT_FORMAT["required"], "documented_launch"))
+        assert "self.assertTrue(count([]))" not in source
+        with _restart(s) as runtime:
+            await s.store.agents.control(**owner, expected_revision=paused["revision"], action="resume")
+            s.responses.extend([_answer("Reviewed."), _coding_status()])
+            assert await runtime.run_once()
+            saved = await s.store.agents.get(**owner)
+            assert saved["status"] == "completed" and not s.responses, saved["error"]
+            assert [job["revision"] for job in jobs] == [1, 1, 1, 1]
+            assert jobs[2] == jobs[3]
+            assert "4 independent checks passed including the documented launch" in saved["result"]
+            assert saved["test_result"] == paused["test_result"]
+            assert saved["acceptance_result"] == paused["acceptance_result"]
+            with zipfile.ZipFile(_output(s, saved["outputs"][0]["file_id"])) as archive:
+                assert archive.read("test_acceptance.py").decode() == _BUILDER
 
 
 async def test_legacy_reviewer_name_error_holds_product_edits_and_pin_until_redirect(

@@ -743,6 +743,13 @@ that a player without a key was blocked. Neither result establishes a defect
 in the game. For a stateful check, verify the initial conditions and the
 action that changes them before using its failure to justify a source edit.
 
+On the same task, revision 33 passed the 22 project tests and the separate
+three-test replay. Tower logged three consecutive draft rejections for
+opposite outcomes without a demonstrated change. Review paused before
+independent execution. The rejected drafts were not retained, so the logs
+cannot establish whether the drafts were contradictory or the auditor
+made a mistake.
+
 ### Qwen 4 test setup repair and independent review, December 29
 
 The local `qwen4:latest` Agent corrected a faulty setup input and kept

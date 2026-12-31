@@ -36,6 +36,7 @@ import io, json, os, sys, unittest
 sys.path.insert(0, os.getcwd())
 import test_acceptance
 path = sys.path.copy()
+expected_count = int(sys.argv[1])
 sys.argv = argv = ["runner", "untouched"]
 sys.stdin = stdin = io.StringIO("runner input\\n")
 suite = unittest.TestLoader().loadTestsFromModule(test_acceptance)
@@ -43,7 +44,7 @@ result = suite.run(unittest.TestResult())
 assert sys.argv is argv and argv == ["runner", "untouched"]
 assert sys.stdin is stdin and stdin.read() == "runner input\\n"
 assert sys.path == path
-assert result.testsRun == 3 and not result.skipped
+assert result.testsRun == expected_count and not result.skipped
 print(json.dumps([(test.id(), trace) for test, trace in result.failures + result.errors]), file=sys.stderr)
 """
 
@@ -61,11 +62,26 @@ print(json.dumps([(test.id(), trace) for test, trace in result.failures + result
     ("", "session"),
     ("raise RuntimeError('action failed')", "broken-action"),
     ("", "mutating-preview"),
+    ("", "split"),
+    ("", "split-allows-overdraft"),
+    ("", "split-blocks-with-funds"),
 ])
 def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, outcome):
     implementation = "def balance(entries):\n    return sum(entries)\n"
     if outcome == "mutating-preview":
         implementation = "def balance(entries):\n    entries.sort()\n    return sum(entries)\n"
+    split = outcome.startswith("split")
+    if split:
+        condition = {"split-allows-overdraft": "True", "split-blocks-with-funds": "False"}.get(
+            outcome, "balance(entries) >= amount",
+        )
+        implementation += f"""
+def withdraw(entries, amount):
+    if {condition}:
+        entries.append(-amount)
+        return True
+    return False
+"""
     files = {"README.md": "python -m ledger arg", "ledger/__init__.py": implementation}
     stdin = "q\n"
     if outcome in {"session", "broken-action"}:
@@ -78,21 +94,26 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
     elif ending is not None:
         files["ledger/__main__.py"] = ending if outcome == "ignored-input" else _ENTRY + ending
     target = "/workspace/tools/cli.py" if outcome == "script" else "ledger"
-    source = parse_challenge(json.dumps({
-        "source": _REVIEWER,
-        "launch": {"target": target, "argv": ["arg"], "stdin": stdin},
-    }), files=files)
+    draft = {
+        "blocked": ["from ledger import withdraw", "entries = []",
+                    "self.assertFalse(withdraw(entries, 5))", "self.assertEqual(entries, [])"],
+        "allowed": ["from ledger import withdraw", "entries = [5]",
+                    "self.assertTrue(withdraw(entries, 5))", "self.assertEqual(entries, [5, -5])"],
+        "other_behavior": ["from ledger import balance", "self.assertEqual(balance([3, 7]), 10)"],
+    } if split else {"source": _REVIEWER}
+    draft["launch"] = {"target": target, "argv": ["arg"], "stdin": stdin}
+    source = parse_challenge(json.dumps(draft), files=files, split_cases=split)
     # The isolated worker normally mounts these files at /workspace.
     source = source.replace("/workspace/", f"{tmp_path}/")
     for path, text in {**files, "test_acceptance.py": source}.items():
         (tmp_path / path).parent.mkdir(exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
     run = subprocess.run(
-        [sys.executable, "-I", "-S", "-B", "-c", _RUN],
+        [sys.executable, "-I", "-S", "-B", "-c", _RUN, "4" if split else "3"],
         cwd=tmp_path, env={}, text=True, capture_output=True, timeout=5, check=True,
     )
     problems = json.loads(run.stderr)
-    if outcome in {"pass", "script", "session"}:
+    if outcome in {"pass", "script", "session", "split"}:
         assert not problems
         expected = target.replace("/workspace/", f"{tmp_path}/")
         count = len(stdin.splitlines())
@@ -101,7 +122,10 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
         ]
     else:
         (name, trace), = problems
-        if outcome == "mutating-preview":
+        if split:
+            expected = "blocked" if outcome == "split-allows-overdraft" else "allowed"
+            assert name.endswith(f"IndependentChecks.test_{expected}") and "AssertionError" in trace
+        elif outcome == "mutating-preview":
             assert name.endswith("LedgerChecks.test_preview_preserves_the_input")
         else:
             assert name.endswith("AudreyCommand.test_documented_launch")

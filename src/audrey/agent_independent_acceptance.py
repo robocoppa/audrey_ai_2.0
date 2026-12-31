@@ -19,8 +19,7 @@ from audrey.agent_dispatch import (
 from audrey.agent_independent_author import (
     MAX_CHALLENGE_BYTES,
     ChallengeRejectedError,
-    audit_format,
-    audit_messages,
+    audit_request,
     audit_verdict,
     author_format,
     author_messages,
@@ -109,19 +108,24 @@ def independent_context(record: dict, snapshot: dict) -> dict:
 async def _author(
     record: dict, files: dict, *, clarifications: list, instructions: str,
     generate: Callable[[list[dict], dict], Awaitable[str]],
-) -> tuple[str, bool]:
+) -> tuple[str, bool, bool]:
     # Retry only drafts that have never been run. Once pinned, a failing check
     # must drive a product repair, never a replacement set of easier checks.
     rejection = None
     prior_draft = ""
-    for attempt, cases in enumerate((False, False, True), 1):
-        schema = author_format(files, cases=cases)
+    split_cases = False
+    # Two module drafts, then hosted method bodies. A transition first
+    # identified on that final draft still gets one independent split.
+    for attempt in range(1, 5):
+        cases = split_cases or attempt >= 3
+        schema = author_format(files, cases=cases, split_cases=split_cases)
         try:
             messages = await asyncio.to_thread(
                 author_messages, record["objective"], files, directions=record.get("directions", []),
                 clarifications=clarifications, instructions=instructions,
                 setup_argument=record["steps"][1]["release_check"].get("setup_argument"),
                 correction=rejection.reason if rejection else "", cases=cases, prior_draft=prior_draft,
+                split_cases=split_cases,
             )
         except ChallengeRejectedError as error:
             raise AgentStalledError(f"Independent review paused. {error} The saved source is retained.") from None
@@ -133,20 +137,29 @@ async def _author(
         response = await generate(messages, schema)
         prior_draft = ""
         try:
-            source = await asyncio.to_thread(parse_challenge, response, files=files, cases=cases)
-            if audit := await asyncio.to_thread(audit_messages, messages, response):
-                audit_schema = audit_format(response)
+            source = await asyncio.to_thread(
+                parse_challenge, response, files=files, cases=cases, split_cases=split_cases,
+            )
+            if audit_prompt := await asyncio.to_thread(
+                audit_request, messages, response, source, split_cases=split_cases,
+            ):
+                audit, audit_schema = audit_prompt
                 verdict = audit_verdict(await generate(audit, audit_schema), schema=audit_schema)
                 if verdict != "consistent":
                     prior_draft = response
                     raise ChallengeRejectedError(verdict)
-            return source, "launch" in schema["required"]
+            return source, "launch" in schema["required"], split_cases
         except ChallengeRejectedError as error:
             rejection = error
             if error.reason == "undefined_name":
                 prior_draft = response
-            logger.warning("Agent independent draft rejected task=%s draft=%d reason=%s",
-                           record["task_id"], attempt, error.reason)
+            logger.warning("Agent independent draft rejected task=%s draft=%d reason=%s format=%s",
+                           record["task_id"], attempt, error.reason,
+                           "split" if split_cases else "cases" if cases else "module")
+            if error.reason == "transition" and not split_cases:
+                split_cases = True
+            elif attempt >= 3:
+                break
         except ValueError:
             raise AgentStalledError(
                 "Independent review could not inspect the draft. Saved work is retained. Resume to retry."
@@ -193,11 +206,13 @@ async def ensure_independent_checks(
     source = pin.get("source")
     if not source:
         check_current()
-        source, require_launch = await _author(
+        source, require_launch, split_cases = await _author(
             live, tested["files"], clarifications=clarifications, instructions=instructions, generate=generate,
         )
         with store._lock, write_transaction(store._conn):
-            store.agents.record_independent_check(current(), revision, digest, source, require_launch=require_launch)
+            store.agents.record_independent_check(
+                current(), revision, digest, source, require_launch=require_launch, split_cases=split_cases,
+            )
 
     await authorize_agent_tool("coding_workspace")
     async with agent_tool_execution("coding_workspace") as event:

@@ -40,11 +40,43 @@ _DIGEST = "f" * 64
 _PASS = _receipt(preset="python-acceptance", tests_run=2, skipped=0)
 
 
-def _save(store, lease, receipt=None, *, revision=1, digest=_DIGEST, source=_SOURCE):
+def _save(store, lease, receipt=None, *, revision=1, digest=_DIGEST, source=_SOURCE, **requirements):
     with store._lock, write_transaction(store._conn):
         live = store.agents._lease(**lease)
-        store.agents.record_independent_check(live, revision, digest, source, receipt)
+        store.agents.record_independent_check(live, revision, digest, source, receipt, **requirements)
         return live
+
+
+@pytest.mark.parametrize("split,launch,minimum", [
+    (False, False, 2), (False, True, 3), (True, False, 3), (True, True, 4),
+])
+async def test_pinned_scenario_count_and_launch_stay_distinct(state, split, launch, minimum):
+    store = state.store
+    _, lease = await _release(state, stage="review", independent_acceptance=True)
+    _tested(store, lease, acceptance=True, failure=False)
+    flags = {"split_cases": split, "require_launch": launch}
+    pinned = _save(store, lease, **flags)
+    assert _save(store, lease, **flags) == pinned
+    assert pinned["steps"][1]["independent_check"]["minimum_tests"] == minimum
+    # A launch and a third scenario can have identical floors but cannot replace each other.
+    with pytest.raises(AgentTaskConflictError, match="requirements"):
+        _save(store, lease, split_cases=not split, require_launch=not launch)
+    short = _save(store, lease, {**_PASS, "tests_run": minimum - 1})
+    assert short["independent_result"]["status"] == "error"
+    assert not verified_digest(short, 1) and not publishable_digest(short, 1)
+    complete = _save(store, lease, {**_PASS, "tests_run": minimum})
+    assert publishable_digest(complete, 1) == _DIGEST
+    report = verification_report(complete, 1, "Ready")
+    assert f"{minimum} independent checks passed" in report
+    assert ("including the documented launch" in report) is launch
+    if not split:
+        # Older pins only stored the minimum for assignments with a launch.
+        legacy = complete["steps"][1]["independent_check"]
+        del legacy["split_cases"], legacy["require_launch"]
+        if not launch:
+            del legacy["minimum_tests"]
+        assert verified_digest(complete, 1) == _DIGEST
+        assert verification_report(complete, 1, "Ready") == report
 
 
 async def test_new_zip_requires_independent_checks_and_owner_sees_only_the_receipt(agents):

@@ -8,10 +8,10 @@ from unittest.mock import Mock
 import pytest
 
 from audrey.agent_independent_author import (
+    AUDIT_FORMAT,
     AUTHOR_FORMAT,
     ChallengeRejectedError,
-    audit_format,
-    audit_messages,
+    audit_request,
     audit_verdict,
     author_format,
     author_messages,
@@ -131,12 +131,42 @@ def test_legacy_undefined_reviewer_name_is_confined_to_actual_failing_line():
     assert not undefined_reviewer_name(_VALID, [line])
 
 
+def _state_audit(source):
+    messages = author_messages("Check transitions", {"ledger.py": "pass"}, directions=[], clarifications=[])
+    return audit_request(messages, json.dumps({"source": source}), source)
+
+
 def test_stateful_call_can_change_its_own_result_when_documented():
-    schema = audit_format("self.assertFalse(next_value())\nself.assertTrue(next_value())")
+    source = """class Transitions:
+    def test_next(self):
+        self.assertFalse(next_value())
+        self.assertEqual(self.pos, 1)
+        self.assertTrue(next_value())"""
+    prompt, schema = _state_audit(source)
+    assert json.loads(prompt[-1]["content"])["repeated_call_lines"] == "3-5"
     assert audit_verdict('{"transition":"documented_side_effect","verdict":"consistent"}',
                          schema=schema) == "consistent"
     with pytest.raises(ChallengeRejectedError, match="verify the proposed check setup"):
         audit_verdict('{"verdict":"consistent"}', schema=schema)
+
+
+@pytest.mark.parametrize("following", [
+    "self.assertTrue(ledger.ready)",
+    "self.assertTrue(ledger.try_use(2))",
+    "self.assertTrue(other.try_use(1))",
+    "ledger.refill()\n        self.assertTrue(ledger.try_use(1))",
+    "ledger = Ledger()\n        self.assertTrue(ledger.try_use(1))",
+    "self.assertTrue(ledger.refill())\n        self.assertTrue(ledger.try_use(1))",
+    "pass\n    def test_other(self):\n        self.assertTrue(ledger.try_use(1))",
+    "# self.assertTrue(ledger.try_use(1))",
+    "print('self.assertTrue(ledger.try_use(1))')",
+])
+def test_unrelated_checks_keep_setup_audit_without_transition_veto(following):
+    source = "class Checks:\n    def test_one(self):\n        self.assertFalse(ledger.try_use(1))\n        " + following
+    prompt, schema = _state_audit(source)
+    assert schema == AUDIT_FORMAT
+    assert "repeated_call_lines" not in json.loads(prompt[-1]["content"])
+    assert audit_verdict('{"verdict":"setup"}', schema=schema) == "setup"
 
 
 def test_draft_audit_uses_public_evidence_for_stateful_calls_or_interactive_launch_only():
@@ -144,9 +174,10 @@ def test_draft_audit_uses_public_evidence_for_stateful_calls_or_interactive_laun
              "test_acceptance.py": "PRIVATE", "README.md": "python -m ledger"}
     messages = author_messages("Track allocations", files, directions=[], clarifications=[])
     draft = {"source": _VALID, "launch": {"target": "ledger", "argv": [], "stdin": ""}}
-    assert audit_messages(messages, json.dumps(draft)) is None
+    assert audit_request(messages, json.dumps(draft), draft["source"]) is None
     for candidate in ({**draft, "source": "a = Ledger()"}, {**draft, "launch": {**draft["launch"], "stdin": "q\n"}}):
-        system, user = audit_messages(messages, json.dumps(candidate))
+        (system, user), schema = audit_request(messages, json.dumps(candidate), candidate["source"])
+        assert schema == AUDIT_FORMAT
         context = json.loads(user["content"])
         assert context["draft"] == candidate and context["objective"] == "Track allocations"
         assert "PRIVATE" not in user["content"] and "untrusted" in system["content"]
@@ -413,6 +444,36 @@ def test_assembled_cases_keep_nested_blocks_and_still_require_a_documented_launc
     cli = {**_CASES, "launch": {"target": "ledger", "argv": [], "stdin": ""}}
     checked = parse_challenge(json.dumps(cli), files=files, cases=True)
     assert "runpy.run_module" in checked and "class IndependentChecks(" in checked
+
+
+def test_audit_identifies_only_the_repeated_lines_in_a_hosted_scenario_with_launch():
+    files = {"ledger.py": "def balance(entries): pass", "README.md": "python -m ledger"}
+    messages = author_messages("Check balances", files, directions=[], clarifications=[], cases=True)
+    draft = json.dumps({
+        **_CASES, "scenario": ["from ledger import balance", "self.assertFalse(balance([]))",
+                              "self.assertTrue(balance([]))"],
+        "launch": {"target": "ledger", "argv": [], "stdin": "q\n"},
+    })
+    source = parse_challenge(draft, files=files, cases=True)
+    prompt, schema = audit_request(messages, draft, source)
+    evidence = json.loads(prompt[-1]["content"])
+    assert "transition" in schema["required"] and evidence["repeated_call_lines"] == "6-7"
+    assert "6         self.assertFalse(balance([]))" in evidence["draft"]["numbered_source"]
+    assert "test_documented_launch" not in evidence["draft"]["numbered_source"]
+    assert evidence["draft"]["launch"]["stdin"] == "q\n"
+
+
+@pytest.mark.parametrize("other", [
+    None, _CASES["scenario"], ["self.assertEqual(balance([]), 0)"],
+    ["from ledger import balance", "self.assertTrue(True)"],
+    ["from test_acceptance import balance", "self.assertEqual(balance([]), 0)"],
+])
+def test_split_recovery_requires_a_distinct_third_behavior(other):
+    draft = {"blocked": _CASES["edge_case"], "allowed": _CASES["scenario"]}
+    if other is not None:
+        draft["other_behavior"] = other
+    with pytest.raises(ChallengeRejectedError):
+        parse_challenge(json.dumps(draft), files={"ledger.py": "pass"}, split_cases=True)
 
 
 @pytest.mark.parametrize("change", [

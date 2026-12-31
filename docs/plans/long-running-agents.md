@@ -452,9 +452,13 @@ Each milestone ends with an observable result.
     assertions for a supported state transition. If a saved review fails
     on a confirmed undefined name in its own code, hold edits until the
     owner requests fresh checks with **Change direction**.
+  - [x] Limit the extra state transition check to a repeated action in
+    one scenario. Recover from conflicting expectations by requesting
+    separate fresh cases before the first execution. Offline checks
+    cover an incomplete result and restart with the same saved cases.
   - [ ] Verify a movement command and locked-door gameplay on an untouched
-    map on Tower. Use Change direction to correct the contradictory
-    reviewer setup and retain the demonstrated read-only requirement.
+    map on Tower. Revision 33 passed the suite and replay, then paused
+    before independent execution. Resume Review with the existing directions.
     [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 - [x] **8. Test focused repairs before saving.** Protect the Project while
   Audrey tries a fix for a failed Python ZIP check.
@@ -669,25 +673,32 @@ Public signatures take priority over short docstring excerpts. For a direct
 setup argument corrected on this revision, the reviewer can see the public
 callable, argument position, type and string length. The value and test
 assertions stay private. Audrey validates each draft before saving it.
-For drafts that instantiate a recognized public class or script interactive
-input, a separate local call checks the proposed setup against the public
+For drafts that instantiate a recognized public class, script interactive
+input, use both true and false assertions or separate a disputed scenario,
+a separate local call checks the proposed setup against the public
 contract when the context fits. It can flag unintended reuse of mutable
 state, contradictory preconditions, unsupported expectations or a session
 that only quits. The author can revise the draft before its first execution.
-If the reviewer cannot produce
-a usable module after feedback, Audrey provides the class and method
-definitions. The reviewer still supplies the inputs, calls and assertions.
-Only a fixed rejection category goes into logs alongside the task ID and
-draft number. A failed execution never triggers a fresh set of checks.
+Audrey asks for a state transition explanation only when one test checks
+the same call for failure and then success without an apparent change.
+A documented side effect can explain the difference. If the auditor finds
+a missing prerequisite, Audrey asks for three separate methods with fresh
+inputs covering rejection, success and another required behavior or invariant.
+This option is available even on the last ordinary draft. Audrey also supplies
+the class and method definitions if two ordinary module drafts are unusable.
+The reviewer supplies the inputs, calls and assertions. Rejection logs contain
+only the task ID, draft number, format and reason code. A failed execution
+never triggers a fresh set of checks.
 When a README shows a recognized Python module or script command, the
 reviewer selects one target and supplies arguments and scripted input.
-Audrey adds a third test that runs the target as `__main__` with `runpy`.
+Audrey adds a separate test that runs the target as `__main__` with `runpy`.
 It checks for a successful exit and consumption of scripted input when
 provided and reports how many input lines it read when the stream is open.
 The reviewer checks behavior separately, including replay from
 fresh state when planning can change the input. The saved tests include
-the command and its inputs. Publication requires at least three passing
-checks for these assignments.
+the command and its inputs. Publication requires at least two behavioral
+checks, or three for separated scenarios, plus the launch when applicable.
+These requirements stay with the saved checks across restarts and repairs.
 The isolated worker runs the reviewer module in place of the root
 `test_acceptance.py` in a disposable copy. The Project and ZIP retain
 the builder's original file. Audrey records the revision, archive digest,
