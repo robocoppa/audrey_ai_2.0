@@ -10,7 +10,7 @@ from test_agent_test_receipts import _failed, _issue, _receipt
 from test_coding_workspaces import _edit
 
 from audrey.agent_dispatch import RECENT_WORK_RESULTS
-from audrey.agent_python_release import release_repair
+from audrey.agent_python_release import independent_diagnosis_required, release_repair
 from audrey.app_state import ApplicationStore
 from audrey.app_state.agent_actions import Command, executing
 from audrey.app_state.agents import (
@@ -127,8 +127,10 @@ async def test_independent_feedback_tracks_the_active_diagnosis_only(state):
     assert repair.rejected_candidates == ("d" * 64,)
     _save(store, lease, {**failed, "issues": [_issue(exception="ValueError", kind="error")],
                          "errors": 1, "failures": 0})
-    repair = release_repair(store.agents._lease(**lease), 1, "review")
-    assert not (repair.tried_repairs or repair.failed_trials or repair.rejected_candidates)
+    current = store.agents._lease(**lease)
+    assert independent_diagnosis_required(current, 1) and not release_repair(current, 1, "review")
+    check = current["steps"][1]["independent_check"]
+    assert not any(check.get(key) for key in ("tried_repairs", "failed_trials", "rejected_candidates"))
 
 
 async def test_feedback_and_queue_retirement_are_atomic_across_a_handoff(state):

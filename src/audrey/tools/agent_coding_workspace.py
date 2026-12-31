@@ -23,6 +23,7 @@ from audrey.agent_fixture_repair import discovered_test, protected_tests, valida
 from audrey.agent_independent_acceptance import independent_snapshot
 from audrey.agent_python_release import (
     archive_snapshot,
+    independent_diagnosis_required,
     passed,
     release_repair,
     repair_advice,
@@ -432,6 +433,8 @@ def coding_workspace_handler(*, user_id: str | None):
                 if live.get("python_release"):
                     if conflict := setup_review_conflict(live, current_revision):
                         raise AgentStalledError(conflict)
+                    if independent_diagnosis_required(live, current_revision):
+                        raise AgentStalledError("Independent review needs a diagnosis before editing the Project.")
                     # A free-form investigation must not save the same tree
                     # the coordinator just discarded, even via a different tool action.
                     repair = release_repair(live, current_revision, binding.task["current_step"])

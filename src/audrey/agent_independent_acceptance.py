@@ -1,6 +1,6 @@
 """Independent user scenarios for verified Python releases.
 
-The reviewer has no tools. Its test module is fixed before the first run.
+The reviewer has no tools. Scenarios are fixed before the first run.
 Only the isolated worker sees the disposable overlay as executable input.
 """
 from __future__ import annotations
@@ -28,11 +28,13 @@ from audrey.agent_independent_author import (
 )
 from audrey.agent_python_release import (
     archive_snapshot,
+    independent_diagnosis_required,
     release_repair,
     setup_review_conflict,
     suite_digest,
     verified_digest,
 )
+from audrey.agent_review_diagnosis import diagnose_independent
 from audrey.agent_test_worker import TestWorkerUnavailableError, run_workspace_tests
 from audrey.agent_tool_authority import require_agent_tool_authority
 from audrey.app_state.agents import CODING_PERMISSIONS
@@ -109,8 +111,8 @@ async def _author(
     record: dict, files: dict, *, clarifications: list, instructions: str,
     generate: Callable[[list[dict], dict], Awaitable[str]],
 ) -> tuple[str, bool, bool]:
-    # Retry only drafts that have never been run. Once pinned, a failing check
-    # must drive a product repair, never a replacement set of easier checks.
+    # Never regenerate a suite after seeing its results. Diagnosis runs
+    # separately and cannot rewrite expected behavior.
     rejection = None
     prior_draft = ""
     split_cases = False
@@ -203,6 +205,21 @@ async def ensure_independent_checks(
     tested, sha256 = await asyncio.to_thread(archive_snapshot, snapshot, live["python_release"])
     if sha256 != digest:
         raise AgentDispatchStoppedError(_CHANGED)
+
+    async def resolve(record):
+        await check_reviewer_scope(record)
+        while independent_diagnosis_required(record, revision):
+            record = await diagnose_independent(
+                store, current, tested, digest, clarifications=clarifications,
+                instructions=instructions, generate=generate,
+            )
+            if conflict := setup_review_conflict(record, revision):
+                raise AgentStalledError(conflict)
+            await check_reviewer_scope(record)
+        return record
+
+    if independent_diagnosis_required(live, revision):
+        return await resolve(live)
     source = pin.get("source")
     if not source:
         check_current()
@@ -233,7 +250,8 @@ async def ensure_independent_checks(
             live = current()
         if conflict := setup_review_conflict(live, revision):
             raise AgentStalledError(conflict)
-        if not verified_digest(live, revision) and not release_repair(live, revision, "review"):
+        if (not verified_digest(live, revision) and not release_repair(live, revision, "review")
+                and not independent_diagnosis_required(live, revision)):
             minimum = live["steps"][1]["independent_check"].get("minimum_tests", 2)
             raise AgentStalledError(
                 f"Independent checks could not verify revision {revision} ({receipt['status']}, "
@@ -241,5 +259,4 @@ async def ensure_independent_checks(
                 "are required. See Independent checks. Resume to retry the same checks or change direction "
                 "to clarify the requirements. No verified ZIP was published."
             )
-    await check_reviewer_scope(live)
-    return live
+    return await resolve(live)

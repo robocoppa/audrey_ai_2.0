@@ -16,14 +16,16 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from audrey.agent_dispatch import AgentDispatchStoppedError
-from audrey.agent_python_release import release_repair
+from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
+from audrey.agent_python_release import independent_diagnosis_required, release_repair
 from audrey.agent_workspace_activity import workspace_summary
 
 if TYPE_CHECKING:
     from audrey.app_state.agents import AgentsRepository
 
 _HISTORY = 64
+_WRITES = {"workspace_edit", "workspace_repair"}
+_HOLD = "Independent check errors need diagnosis before editing the Project."
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,17 @@ class AgentActions:
                        task["task_id"], stage, task["fence"])
                 for row in rows
             ]
+            result = task.get("independent_result")
+            if result and independent_diagnosis_required(task, result["revision"]):
+                if any(command.kind in _WRITES for command in commands or ()):
+                    raise AgentStalledError(_HOLD)
+                # A decision queued before interruption may predate diagnosis.
+                # Drop its first mutation and anything depending on that write.
+                for index, action in enumerate(actions):
+                    if action.command.kind in _WRITES:
+                        self._reject_suffix_locked(action, "diagnosis_required", include_current=True)
+                        self._trim_history_locked(task["task_id"])
+                        return actions[:index]
             base = None
             if commands and task["coding_workspace"]:
                 base = self._conn.execute(
@@ -151,11 +164,12 @@ class AgentActions:
 
         return await asyncio.to_thread(self._tasks._transaction, work)
 
-    def _reject_suffix_locked(self, action: Action, reason: str) -> None:
+    def _reject_suffix_locked(self, action: Action, reason: str, *, include_current: bool = False) -> None:
         self._conn.execute(
             "UPDATE app_agent_actions SET state='rejected',arguments_json=NULL,receipt_json=?,finished_at=? "
-            "WHERE task_id=? AND state='pending' AND action_id>?",
-            (json.dumps({"reason": reason}), self._now(), action.task_id, action.action_id),
+            "WHERE task_id=? AND state='pending' AND action_id>=?",
+            (json.dumps({"reason": reason}), self._now(), action.task_id,
+             action.action_id if include_current else action.action_id + 1),
         )
 
     async def promote_review_edit(self, lease: dict, action: Action) -> Action:
@@ -177,6 +191,8 @@ class AgentActions:
             base = row["base_revision"]
             if base != action.command.arguments["expected_revision"]:
                 return action  # Let the workspace return its ordinary revision correction.
+            if independent_diagnosis_required(task, base):
+                raise AgentStalledError(_HOLD)
             repair = release_repair(task, base, action.stage)
             if not repair or not repair.receipt:
                 return action
@@ -270,11 +286,14 @@ class AgentActions:
                 "WHERE task_id=? AND fence=? AND seq=? AND kind='tool' AND state='started'",
                 (self._now(), action.task_id, action.fence, action.event_seq),
             )
+        self._trim_history_locked(task["task_id"])
+
+    def _trim_history_locked(self, task_id: str) -> None:
         self._conn.execute(
             "DELETE FROM app_agent_actions WHERE task_id=? AND state!='pending' AND action_id<="
             "(SELECT action_id FROM app_agent_actions WHERE task_id=? AND state!='pending' "
             "ORDER BY action_id DESC LIMIT 1 OFFSET ?)",
-            (task["task_id"], task["task_id"], _HISTORY),
+            (task_id, task_id, _HISTORY),
         )
 
     def commit_locked(self, task: dict, kind: str, **receipt) -> None:

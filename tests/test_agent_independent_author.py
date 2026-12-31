@@ -81,6 +81,58 @@ class Transaction:
         assert excluded not in str(messages)
 
 
+@pytest.mark.parametrize(("declaration", "shape"), [
+    ("from typing import Tuple\nPos = Tuple[int, int]", "Tuple[int, int]"),
+    ("from typing import Tuple as Pair\nPos = Pair[int, int]", "Tuple[int, int]"),
+    ("import typing as t\nPos = t.Tuple[int, int]", "Tuple[int, int]"),
+    ("from typing import TypeAlias as Alias\nPos: Alias = tuple[int, int]", "tuple[int, int]"),
+    ("type Pos = tuple[int, int]", "tuple[int, int]"),
+])
+def test_reviewer_sees_input_aliases_and_underlying_types(declaration, shape):
+    files = {"board.py": declaration + """
+Trail = list[Pos] | None
+class Board:
+    def carve(self, pos: Pos) -> Trail:
+        raise RuntimeError("PRIVATE")
+"""}
+    messages = author_messages("Check board access", files, directions=[], clarifications=[])
+    system, user = messages
+    interface = json.loads(user["content"])["public_interface_excerpt"]
+    assert f"type Pos = {shape}" in interface
+    assert "type Trail = list[Pos] | None" in interface
+    assert "def carve(self, pos: Pos) -> Trail" in interface
+    assert "PRIVATE" not in interface
+    assert "underlying representation" in system["content"]
+    assert "assertions separate from setup" in system["content"]
+    source = "board = Board()"
+    audit, _ = audit_request(messages, json.dumps({"source": source}), source)
+    assert json.loads(audit[-1]["content"])["public_interface_excerpt"] == interface
+
+
+def test_alias_excerpts_exclude_computed_values_private_names_and_unbounded_shapes():
+    files = {"ledger.py": """
+from typing import Literal, TypeAlias
+_Hidden = tuple[int, str]
+Passwords = list[_Hidden]
+Options = Literal["private"]
+Amounts = dict[str, compute()]
+Snapshot = records["private"]
+Internal: TypeAlias = tuple[int, _secret]
+Computed = (lambda: "private")()
+def submit():
+    Secret = tuple[str, int]
+""" + "type Long" + "X" * 300 + " = list[int]\n" + "".join(
+        f"Shape{n} = tuple[int, ...]\n" for n in range(1000)
+    ) + "def public(): pass"}
+    _, user = author_messages("Test ledger", files, directions=[], clarifications=[])
+    interface = json.loads(user["content"])["public_interface_excerpt"]
+    for excluded in ("Hidden", "Passwords", "Options", "Amounts", "Snapshot", "Internal", "private",
+                     "Computed", "compute", "Secret", "type Long"):
+        assert excluded not in interface
+    assert "type Shape0 = tuple[int, ...]" in interface
+    assert "type Shape999" not in interface and "def public()" in interface
+
+
 @pytest.mark.parametrize("cases", [False, True])
 def test_public_docstrings_guide_input_types_without_disclosing_tests_or_bodies(cases):
     files = {

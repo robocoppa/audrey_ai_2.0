@@ -110,7 +110,44 @@ def test_repair_handoff_detects_a_worker_that_keeps_the_turn(basket_worker, monk
     assert "did not yield" in json.loads(capsys.readouterr().out)["message"]
 
 
-@pytest.mark.parametrize("option", ["--repair-restart", "--repair-handoff"])
+@pytest.mark.parametrize("reports_defect", [True, False])
+def test_review_diagnosis_requires_a_real_failure_after_setup_recovery(
+    confined, monkeypatch, capsys, reports_defect,
+):
+    import httpx
+    from test_agent_review_binding_recovery import _answer_job
+    from test_agent_test_receipts import _receipt
+
+    from audrey import agent_test_worker
+
+    async def forbidden(*_args, **_kwargs):
+        pytest.fail("The isolated review attempted external HTTP.")
+
+    async def worker(request, check_current):
+        check_current()
+        job = json.loads(request)
+        result = await _answer_job(job)
+        if result["failures"] and not reports_defect:
+            result = _receipt(revision=job["revision"], preset=job["preset"], tests_run=3, skipped=0)
+        return json.dumps(result).encode() + b"\n"
+
+    path = confined / "test.sock"
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", forbidden)
+    monkeypatch.setattr(agent_test_worker, "SOCKET", str(path))
+    monkeypatch.setattr(agent_test_worker, "_exchange", worker)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        code = smoke.main(["--review-diagnosis", "--json"])
+    output = json.loads(capsys.readouterr().out)
+    assert code == (0 if reports_defect else 1), output
+    if reports_defect:
+        assert output["checks"] == ["review_setup_then_product_repair_and_zip", "isolated_fixture_cleanup"]
+    else:
+        assert output["checks"] == []
+    assert list(confined.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("option", ["--repair-restart", "--repair-handoff", "--review-diagnosis"])
 def test_repair_checks_require_a_test_worker_socket(confined, monkeypatch, capsys, option):
     from audrey import agent_test_worker
 

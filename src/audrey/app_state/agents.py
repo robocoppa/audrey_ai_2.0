@@ -983,7 +983,8 @@ class AgentsRepository:
                 if check.get("minimum_tests", 2) != minimum or check.get("split_cases", False) != split_cases:
                     raise AgentTaskConflictError("The independent check requirements changed.")
                 return
-            check.update(source=source, minimum_tests=minimum, split_cases=split_cases, require_launch=require_launch)
+            check.update(source=source, minimum_tests=minimum, split_cases=split_cases, require_launch=require_launch,
+                         qualification_version=1, qualification_revision=revision, qualification_digest=archive_sha256)
         else:
             self._set_independent_result(live, revision, archive_sha256, receipt)
         self._save(live)
@@ -1149,6 +1150,14 @@ class AgentsRepository:
         return bool(first_edit or last_id or advanced or renew or record.get("python_release"))
 
     def record_workspace_edit(self, record: dict, revision: int) -> None:
+        # The new head already exists inside this transaction, so the old
+        # result is no longer marked current. Only commit_workspace_repair_locked
+        # can replace a revision with reviewer errors after diagnosis and trial.
+        if record.get("independent_acceptance"):
+            live = self._lease(record["task_id"], record["lease_token"], record["fence"])
+            prior = live.get("independent_result")
+            if prior and prior["revision"] == revision - 1 and prior["errors"]:
+                raise AgentTaskConflictError("Independent check errors require a tested repair.")
         if self._set_workspace_edit(record, revision):
             self._save(record)
         self.actions.commit_locked(record, "workspace_edit", revision=revision, changed=True)

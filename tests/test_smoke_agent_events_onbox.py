@@ -43,9 +43,9 @@ def run(tmp_path, env, *args):
                           capture_output=True, text=True, check=False, timeout=10)
 
 
-def test_literal_stdin_options_and_isolated_no_credentials(tmp_path):
+@pytest.mark.parametrize("literal", ["$(touch do-not-execute) `unsafe`", "--review-diagnosis"])
+def test_literal_stdin_options_and_isolated_no_credentials(tmp_path, literal):
     source, env = fixture(tmp_path)
-    literal = "$(touch do-not-execute) `unsafe`"
     result = run(tmp_path, env, "--json", literal)
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in Path(env["DOCKER_CALLS"]).read_text().splitlines()]

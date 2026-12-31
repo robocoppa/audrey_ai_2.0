@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import multiprocessing
 import sys
 import tempfile
 import uuid
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -523,6 +525,116 @@ async def repair_handoff(s):
     await check_retest(s, task, requests[resumed], stage="review", attempt=1)
 
 
+# The installed runner receives this one file on stdin, including the trusted fixture.
+_BOARD = """from typing import Tuple
+Pos = Tuple[int, int]
+
+class Board:
+    def __init__(self):
+        self.cells = {}
+
+    def record(self, pos: Pos, count: int):
+        self.cells[pos] = count
+
+    def read(self, pos: Pos):
+        return self.cells[pos]
+
+    def contains(self, pos: Pos):
+        return pos in self.cells
+"""
+_DESTRUCTIVE = _BOARD.replace("return self.cells[pos]", "return self.cells.pop(pos)")
+_BUILDER = """import unittest
+from board import Board
+
+class Builder(unittest.TestCase):
+    def test_record_and_read(self):
+        board = Board()
+        board.record((0, 0), 1)
+        self.assertEqual(board.read((0, 0)), 1)
+"""
+_REVIEWER = """import unittest
+from board import Board, Pos
+
+class BoardChecks(unittest.TestCase):
+    def _make(self):
+        board = Board()
+        board.record(Pos(0, 1), 4)
+        return board
+
+    def test_value(self):
+        board = self._make()
+        self.assertEqual(board.read((0, 1)), 4)
+
+    def test_other_cell(self):
+        board = self._make()
+        self.assertFalse(board.contains((1, 0)))
+
+    def test_preservation(self):
+        board = self._make()
+        board.read((0, 1))
+        self.assertTrue(board.contains((0, 1)))
+"""
+_CORRECTED = _REVIEWER.replace("Pos(0, 1)", "(0, 1)")
+_TEST = "test_acceptance.py"
+
+
+async def review_diagnosis(s):
+    initial = {"board.py": _DESTRUCTIVE, _TEST: _BUILDER}
+    task = await s.create(coding_workspace=True, python_release="board.zip", objective=(
+        "Store counts by integer row and column. A read must leave every recorded count intact."
+    ))
+    apply = {"name": "coding_workspace", "arguments": {
+        "action": "apply", "expected_revision": 0,
+        "changes": [{"path": path, "content": text} for path, text in initial.items()],
+    }}
+    test = {"name": "coding_workspace", "arguments": {"action": "test", "revision": 1}}
+
+    def evidence():
+        with s.store._lock:
+            check = s.store.agents._load(task["id"], s.owner.user_id)["steps"][1]["independent_check"]
+            head = s.store.coding_workspaces.snapshot_locked(user_id=s.owner.user_id, project_id=s.project.project_id)
+        return check, head
+
+    async def repair():
+        # The first implementation edit must wait until the corrected input
+        # has exercised the original assertions on the same saved revision.
+        check, head = evidence()
+        prior, = check["prior_bindings"]
+        run = check["receipt"]
+        require(head == {"revision": 1, "files": initial} and prior["source"] == _REVIEWER
+                and prior["sha256"] == check["sha256"] and prior["receipt"]["errors"] == 3
+                and check["source"] == _CORRECTED and run["revision"] == 1 and run["tests_run"] == 3
+                and run["errors"] == 0 and run["failures"] == 1
+                and run["issues"][0]["test_id"].endswith("BoardChecks.test_preservation"),
+                "The corrected setup did not reveal the read defect on the original revision.")
+        return json.dumps({"action": "replace", "path": "board.py", "old_text": "return self.cells.pop(pos)",
+                           "new_text": "return self.cells[pos]"})
+
+    replies = ["Board counts", "Check the read operation.", apply, test, "Board saved.",
+               json.dumps({"source": _REVIEWER}), '{"verdict":"consistent"}', repair,
+               "Read behavior verified.", '{"status":"ready"}']
+    runtime, requests, clients = scripted_runtime(s, replies)
+    require(await runtime.run_once(), "The isolated board task did not run.")
+    saved = await s.saved(task)
+    require(saved["status"] == "completed" and len(requests) == len(replies)
+            and all(c._client.is_closed for c in clients) and len(saved.get("outputs", [])) == 1,
+            "Review did not resolve both faults and publish exactly one ZIP.")
+    check, head = evidence()
+    expected = {"board.py": _BOARD, _TEST: _BUILDER}
+    require(check["source"] == _CORRECTED and head == {"revision": 2, "files": expected},
+            "The source or independent assertions changed outside the two permitted corrections.")
+    for name, count in (("test_result", 1), ("acceptance_result", 1), ("independent_result", 3)):
+        result = saved[name]
+        require(result["revision"] == 2 and result["status"] == "passed" and result["tests_run"] == count
+                and not result["skipped"], "Final board verification was incomplete.")
+    download = await s.client.get(saved["outputs"][0]["download_url"])
+    require(download.status_code == 200, "The verified board ZIP was unavailable.")
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        require(sorted(archive.namelist()) == sorted(expected)
+                and all(archive.read(name) == text.encode() for name, text in expected.items()),
+                "The ZIP did not contain the exact repaired source and original project tests.")
+
+
 CASES = (
     ("real_execution_events_and_metadata_only", real_execution_events_and_metadata_only),
     ("tool_failure_is_not_reported_as_success", tool_failure_is_not_reported_as_success),
@@ -584,7 +696,7 @@ def _stop_case(process):
         raise RuntimeError("The isolated case could not be stopped.")
 
 
-def run_processes(runtime, timeout_seconds, *, repair_restart=False, handoff=False):
+def run_processes(runtime, timeout_seconds, *, repair_restart=False, handoff=False, diagnosis=False):
     """Watch Linux forked cases from a parent that owns no fixture resources.
 
     asyncio deadlines cannot interrupt synchronous lock waits and can hang
@@ -602,6 +714,8 @@ def run_processes(runtime, timeout_seconds, *, repair_restart=False, handoff=Fal
                  ("resumed_after_retest_3_passed", resume_saved_repair))
     elif handoff:
         cases = (("waiting_agent_between_repair_and_review", repair_handoff),)
+    elif diagnosis:
+        cases = (("review_setup_then_product_repair_and_zip", review_diagnosis),)
     with tempfile.TemporaryDirectory(prefix="audrey-agent-events-smoke-") as directory:
         for name, case in cases:
             # Only the two repair processes share a disposable database.
@@ -651,22 +765,27 @@ def main(argv=None):
                         help="Restart an isolated Agent after a repair using the installed Python test worker.")
     repair.add_argument("--repair-handoff", action="store_true",
                         help="Verify another Agent gets a turn after Review saves a repair on the same account.")
-    parser.add_argument("--timeout-seconds", type=float, default=10.0)
+    repair.add_argument("--review-diagnosis", action="store_true",
+                        help="Verify a broken reviewer setup and a hidden product defect on the Python test worker.")
+    parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args(argv)
     code, checks = 0, []
     message = "Agent event smoke passed; isolated temporary data and mocked local replies; no live accounts/network/models."
     try:
-        if not 0 < args.timeout_seconds <= 10:
-            raise SmokeSetupError("Per-case timeout must be positive and at most ten seconds.")
+        maximum = 30 if args.review_diagnosis else 10
+        timeout = maximum if args.timeout_seconds is None else args.timeout_seconds
+        if not 0 < timeout <= maximum:
+            raise SmokeSetupError(f"Per-case timeout must be positive and at most {maximum} seconds.")
         runtime = load_runtime()
-        if args.repair_restart or args.repair_handoff:
+        if args.repair_restart or args.repair_handoff or args.review_diagnosis:
             from audrey.agent_test_worker import SOCKET
 
             if not Path(SOCKET).is_socket():
                 raise SmokeSetupError("The Python test worker socket is unavailable. Check audrey-code-worker.")
-            mode = "restart" if args.repair_restart else "repair handoff"
+            mode = "restart" if args.repair_restart else "repair handoff" if args.repair_handoff else "review diagnosis"
             message = f"Isolated Agent {mode} passed with the Python test worker and scripted model replies."
-        checks = run_processes(runtime, args.timeout_seconds, repair_restart=args.repair_restart, handoff=args.repair_handoff)
+        checks = run_processes(runtime, timeout, repair_restart=args.repair_restart,
+                               handoff=args.repair_handoff, diagnosis=args.review_diagnosis)
     except SmokeSetupError as error:
         code, message = 2, str(error)
     except SmokeFailureError as error:

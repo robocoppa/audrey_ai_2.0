@@ -23,6 +23,7 @@ English user input only; closed checks do not need another run.
 | Installed Agent event smoke, isolated execution/scripted model | Tower → `tests/smoke/smoke-agent-events-onbox.sh` |
 | Saved repair across two isolated Agent workers, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-restart` |
 | Two isolated Agents sharing a turn during Review, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-handoff` |
+| Independent review setup recovery and product repair, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis` |
 | Installed Agent file-read smoke, isolated paging/scripted model | Tower → `tests/smoke/smoke-agent-file-reads-onbox.sh` |
 | Installed Agent file-backed Knowledge smoke, isolated sources/scripted model | Tower → `tests/smoke/smoke-agent-knowledge-files-onbox.sh` |
 
@@ -438,6 +439,28 @@ Reload the page and confirm saved history remains; Run again should keep the sam
 task and append a new attempt. A completed task alone does not establish useful
 content: inspect the file. This separately checks real local-model/tool choice,
 the running worker and browser/proxy wiring.
+
+## Installed independent review diagnosis
+
+Run on Tower with the Python test worker healthy. This check requires the
+updated backend. No upload, account credentials or model inference is needed.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+git pull
+docker compose -f compose.yaml -f compose.cpu-embeddings.yaml up -d --build --no-deps --wait audrey
+tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis
+```
+
+The isolated task has a shared reviewer input error and a real library bug
+that removes data when reading it. Scripted replies and the installed test
+worker exercise both failures in order. The corrected temporary checks
+must expose the library bug on revision 1 before an implementation change
+is allowed. The worker must verify revision 2 and the downloaded ZIP must
+contain the repaired library and original Project tests. Expect
+`PASS review_setup_then_product_repair_and_zip`,
+`PASS isolated_fixture_cleanup` and an exit-0 summary. This mode allows
+30 seconds for the case and makes no changes to existing Projects.
 
 ## Installed Agent file-read smoke
 

@@ -750,6 +750,13 @@ independent execution. The rejected drafts were not retained, so the logs
 cannot establish whether the drafts were contradictory or the auditor
 made a mistake.
 
+A subsequent Tower run executed five independent checks. Three errored
+at the same call in the reviewer's setup helper. It tried to construct
+`Pos(0, c)` from a tuple type alias. This gives no verdict on locked-door
+play, hint and solvability side effects, or solving on a copy. The command
+exited successfully and consumed one input line. The receipt does not
+identify which command ran.
+
 ### Qwen 4 test setup repair and independent review, December 29
 
 The local `qwen4:latest` Agent corrected a faulty setup input and kept

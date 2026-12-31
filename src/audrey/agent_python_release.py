@@ -146,6 +146,43 @@ def setup_review_conflict(record: dict, revision: int) -> str | None:
     )
 
 
+def independent_error_key(issue: dict) -> str:
+    """Group identical exceptions across scenarios, keeping distinct messages separate."""
+    fields = [issue.get(k) for k in ("path", "line", "exception", "message")]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def independent_diagnosis_required(record: dict, revision: int) -> bool:
+    """A reviewer exception is evidence to investigate before editing the Project."""
+    result = record.get("independent_result")
+    if (not record.get("independent_acceptance") or not result or not result.get("current")
+            or result["revision"] != revision or result["status"] != "failed" or not result["errors"]):
+        return False
+    digest = suite_digest(record, revision)
+    if not digest:
+        return False
+    check = record["steps"][1]["independent_check"]
+    diagnosis = check.get("diagnosis")
+    source = check.get("source")
+    # One known failure must never grant permission for unresolved errors in
+    # the same receipt. New receipts invalidate the prior decision on save.
+    if (not isinstance(diagnosis, dict) or diagnosis.get("decision") != "product"
+            or not source or result["skipped"] or result.get("omitted_issues") != 0
+            or sum(i["kind"] == "error" for i in result.get("issues", ())) != result["errors"]):
+        return True
+    proofs = diagnosis.get("proofs")
+    expected = {independent_error_key(i) for i in result["issues"] if i["kind"] == "error"}
+    return not (
+        isinstance(proofs, dict) and proofs.keys() == expected
+        and all(isinstance(value, str) and len(value) == 64 and not set(value) - set("0123456789abcdef")
+                for value in proofs.values())
+        and type(diagnosis.get("revision")) is int and diagnosis["revision"] == revision
+        and digest == check.get("sha256") == diagnosis.get("sha256")
+        and hashlib.sha256(source.encode()).hexdigest() == check.get("source_sha256") == diagnosis.get("source_sha256")
+        and check.get("receipt") == {k: v for k, v in result.items() if k != "current"}
+    )
+
+
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
     if not record.get("python_release"):
         return None
@@ -157,7 +194,7 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
         if check and receipt:
             if not receipt.get("current") or receipt["revision"] != revision or not suite_digest(record, revision):
                 return None
-            if setup_review_conflict(record, revision):
+            if setup_review_conflict(record, revision) or independent_diagnosis_required(record, revision):
                 return None
             check = record["steps"][1]["independent_check"]
             independent = True
@@ -183,6 +220,7 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
 
 def record_independent_failure(check: dict, result: dict) -> None:
     """Count recurring faults across real edits without conflating the two test authors."""
+    check.pop("diagnosis", None)
     old = check.get("receipt")
     if result["status"] != "failed" or result["exit_code"] != 1 or not (result["failures"] or result["errors"]):
         clear_repair_history(check)
@@ -321,6 +359,9 @@ def verification_report(record: dict, revision: int, report: str) -> str:
         if independent.get("require_launch", independent.get("minimum_tests") == 3):
             counts += " including the documented launch"
     counts += " · No skips"
+    if independent and independent.get("prior_bindings"):
+        counts += ("\n\nAudrey corrected input construction in the reviewer's temporary checks. "
+                   "The correction preserved the assertions and left the Project files unchanged.")
     if setup := check.get("last_setup_repair"):
         counts += f"\n\nAudrey corrected a test setup input at revision {setup}. The repair left all assertions unchanged."
     if failed := check.get("failure"):

@@ -1,6 +1,6 @@
 # Long-running agents
 
-**December 29, 2026 · Steps 1–3 and 8–12 complete · Steps 4–6 passed their main Tower checks · Step 7 partially verified on Tower**
+**December 31, 2026 · Steps 1–3 and 8–12 complete · Steps 4–6 passed their main Tower checks · Step 7 partially verified on Tower**
 
 An agent is a durable assignment. A user can give it a goal, leave for the
 weekend, return with a correction and get a trustworthy account of what
@@ -456,9 +456,12 @@ Each milestone ends with an observable result.
     one scenario. Recover from conflicting expectations by requesting
     separate fresh cases before the first execution. Offline checks
     cover an incomplete result and restart with the same saved cases.
+  - [ ] [Establish what failed before authorizing repairs](#proposed-redesign-of-independent-review).
+    The next Tower run reached independent execution but three checks
+    stopped in the same reviewer helper. A rerun with the same saved checks
+    cannot establish the intended behavior.
   - [ ] Verify a movement command and locked-door gameplay on an untouched
-    map on Tower. Revision 33 passed the suite and replay, then paused
-    before independent execution. Resume Review with the existing directions.
+    map on Tower after the offline recovery exercise passes.
     [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 - [x] **8. Test focused repairs before saving.** Protect the Project while
   Audrey tries a fix for a failed Python ZIP check.
@@ -628,6 +631,130 @@ Each milestone ends with an observable result.
     stopped after saving one repair. A second worker resumed the same
     Agent, ran all three tests once with no skips and finished without
     repeating the edit. All tests passed and cleanup succeeded (exit 0).
+
+## Independent review redesign
+
+**First implementation verified offline. Tower verification pending.**
+In the Dungeon run three checks failed to construct the same input.
+None reached the behavior it claimed to test. Previously the fixed
+reviewer module could send all three errors to implementation repair.
+The coordinator now separates a reviewer exception from a demonstrated
+defect before allowing a Project change.
+
+### What the current implementation covers
+
+- New reviewers receive public type declarations along with the existing
+  interface and documentation. Audrey saves the reviewer module before
+  execution. A failed assertion still uses the existing review and repair
+  path. A run with errors first needs a diagnosis, even if an assertion
+  also failed.
+- On the original archive only, `agent_review_bindings.py` can replace
+  an invalid call to an unambiguous typing alias with the corresponding
+  tuple, list, set or dictionary literal. It preserves the supplied data
+  and assertion text. Audrey saves the proposed correction's fingerprint
+  before running the whole temporary module on a disposable copy. It
+  requires the same test count, no skips and retention of other outcomes.
+  It keeps the old source and receipt privately. A newly reached failure
+  remains a failure. Legacy and previously corrected modules stay fixed.
+- For exceptions inside the product, a fresh local call proposes a
+  documented control and one disputed public operation. Another call
+  checks that the evidence supports that experiment. The isolated worker
+  runs the control alone, then repeats setup and control in a fresh job
+  before the operation. Only a successful control and matching location,
+  exception and message support an implementation trial. A missing
+  documented package entry point can be established from the archive.
+  A diagnostic run never supplies release credit.
+- Every exception group needs evidence. Unresolved cases hold edits
+  and publication. Resume retries interrupted work. Change direction
+  supplies new requirements when the saved diagnosis was inconclusive.
+  The task store checks revision, archive, reviewer and receipt before
+  accepting a trial, including after a restart. A new receipt invalidates
+  the old permission.
+
+The next design steps below extend coverage to explicit scenario IDs,
+separate observed outcomes for each action and assertion, and other
+classes of input mistakes. Model selection is unchanged. A second model
+and broader recovery strategies still need evaluation.
+
+### What to save and what the model can change
+
+1. **Save the requirements first.** In a fresh context, ask a local reviewer
+   to map each owner requirement to a scenario ID, starting conditions,
+   action, observable result and invariants. Include a contrasting case
+   when relevant. Cite the instruction or documented behavior supporting
+   each expectation. Flag invented assumptions before seeing results.
+   Keep a tested input's meaning, actions and expectations fixed. For
+   example, the player next to a locked door without the key must stay
+   put. A fresh player with the matching key must be able to pass.
+2. **Prove the setup works.** Give a separate local call the public API,
+   including relevant type definitions and documented usage. Ask for the
+   smallest way to construct the inputs and observe the initial facts.
+   Run it on a disposable copy of the exact archive. Keep the setup code
+   separate from the action and assertions. Record which scenarios reached
+   each step. A successful setup earns no credit toward release.
+3. **Run and diagnose.** Group related failures by the operation that
+   failed and its evidence, retaining individual case IDs. For an unclear
+   cause ask the model for two plausible explanations, a small experiment
+   that distinguishes them and a prediction for each. Run that experiment
+   on fresh copies with the product held fixed. The coordinator compares
+   results to predictions. A model vote, exception type, test path or
+   number of failures alone cannot authorize a write.
+
+| Evidence | Next action |
+| --- | --- |
+| Reviewer input construction failed and a contract-equivalent control works | Revise only the temporary setup. Verify identical starting facts, replay all affected scenarios and keep the original evidence. |
+| A supported public call violates a documented requirement on clean reproduction | Send the failing case to the existing product repair trials. A valid constructor that fails can itself be the product defect. |
+| Worker or transport failed | Restore capacity and retry the same isolated operation. |
+| Evidence is missing, mixed or contradictory | Keep each demonstrated failure open. Try a distinct diagnostic or continue unrelated work. Hold disputed edits and publication. Ask the owner only when a real requirement or authority is unclear. |
+
+Start with fresh Qwen 4 contexts for these roles. Test a second local model
+such as Bolt only on unresolved cases, asking it to challenge the diagnosis
+with a counterexample. Compare useful resolutions and extra GPU load time.
+Release the GPU between calls. Stop repeating experiments that provide no
+new evidence.
+
+### Build order and acceptance
+
+1. **Observe first.** Replay saved failures offline. Record the suspected
+   cause, affected scenarios, evidence, next experiment and result without
+   allowing edits. Compare the decisions against known causes. Cover honest
+   product errors thrown during setup as well as reviewer mistakes.
+2. **Separate setup from behavior for new reviews.** Let Audrey own the
+   test structure and capture setup, action and assertion results separately.
+   Keep the expected values and comparison logic outside the editable setup.
+   Reject a changed action, missing case, weaker assertion, mocked product
+   or altered prerequisite even if the test count stays constant. Preserve
+   successful cases and real failing cases when another case needs setup
+   work. Once qualified, lock the executable check even when it fails.
+3. **Enforce the decision at the write boundary.** Bind evidence to the
+   assignment, direction, revision, archive and versioned check sources.
+   Recheck those bindings and permissions on Resume, queued repairs and
+   commit. Keep previous receipts. Never silently replace an already saved
+   legacy reviewer module. Preserve the verified ZIP and approval rules.
+   All project tests, acceptance replay, required scenarios and applicable
+   launch checks must pass against the same final revision.
+
+The first acceptance exercise in `tests/test_agent_review_binding_recovery.py`
+uses an unrelated library. A shared helper
+constructs an invalid input for three operations. A second version of the
+library also deletes data on read. Use the same three assertions throughout.
+
+| Product | Reviewer setup | Required outcome |
+| --- | --- | --- |
+| Correct | Valid | Three passes, no product edits |
+| Correct | Broken | Recover setup, three passes, no product edits |
+| Destructive read | Valid | Catch the mutation and require a product repair |
+| Destructive read | Broken | Recover setup first, expose the mutation, repair the product and rerun all checks |
+
+Offline tests cover the four combinations, interrupted setup recovery,
+changed correction proposals, inconclusive experiments, interrupted
+diagnostics, and stale evidence. On Tower use
+`tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis` to exercise
+the last row with the installed worker and scripted replies.
+Track unnecessary product edits, missed defects,
+weakened checks, owner interventions, elapsed time and model load time.
+Require zero incorrect releases and zero unjustified edits in these cases
+before trying a fresh Dungeon review on Tower.
 
 ## First implementation and framework decision
 
