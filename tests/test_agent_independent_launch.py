@@ -58,6 +58,8 @@ print(json.dumps([(test.id(), trace) for test, trace in result.failures + result
     ("raise RuntimeError('broken entry')", "failed-launch"),
     (None, "missing-entry"),
     ("pass", "ignored-input"),
+    ("", "session"),
+    ("raise RuntimeError('action failed')", "broken-action"),
     ("", "mutating-preview"),
 ])
 def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, outcome):
@@ -65,7 +67,11 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
     if outcome == "mutating-preview":
         implementation = "def balance(entries):\n    entries.sort()\n    return sum(entries)\n"
     files = {"README.md": "python -m ledger arg", "ledger/__init__.py": implementation}
-    if outcome == "script":
+    stdin = "q\n"
+    if outcome in {"session", "broken-action"}:
+        stdin = "preview\nq\n"
+        files["ledger/__main__.py"] = "if input() == 'preview':\n    " + (ending or "pass") + "\n" + _ENTRY
+    elif outcome == "script":
         files["README.md"] = "python tools/cli.py arg"
         files["tools/cli.py"] = "import ledger_sibling\n" + _ENTRY
         files["tools/ledger_sibling.py"] = ""
@@ -74,7 +80,7 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
     target = "/workspace/tools/cli.py" if outcome == "script" else "ledger"
     source = parse_challenge(json.dumps({
         "source": _REVIEWER,
-        "launch": {"target": target, "argv": ["arg"], "stdin": "q\n"},
+        "launch": {"target": target, "argv": ["arg"], "stdin": stdin},
     }), files=files)
     # The isolated worker normally mounts these files at /workspace.
     source = source.replace("/workspace/", f"{tmp_path}/")
@@ -86,10 +92,13 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
         cwd=tmp_path, env={}, text=True, capture_output=True, timeout=5, check=True,
     )
     problems = json.loads(run.stderr)
-    if outcome in {"pass", "script"}:
+    if outcome in {"pass", "script", "session"}:
         assert not problems
         expected = target.replace("/workspace/", f"{tmp_path}/")
-        assert run.stdout.strip() == f"Launch {expected}: exit 0 13 stdout characters"
+        count = len(stdin.splitlines())
+        assert run.stdout.splitlines() == [
+            f"Scripted input lines read: {count} of {count}", f"Launch {expected}: exit 0 13 stdout characters",
+        ]
     else:
         (name, trace), = problems
         if outcome == "mutating-preview":
@@ -101,6 +110,8 @@ def test_independent_cli_launch_and_behavior_run_in_one_suite(tmp_path, ending, 
                 assert "ledger.__main__" in trace
             elif outcome == "ignored-input":
                 assert "ignored scripted input" in trace
+            elif outcome == "broken-action":
+                assert "action failed" in trace
             elif "RuntimeError" in ending:
                 assert "broken entry" in trace
             else:

@@ -23,6 +23,7 @@ from audrey.agent_code_snapshots import (
 from audrey.agent_dispatch import (
     AgentDispatchStoppedError,
     AgentInputRequest,
+    AgentStalledError,
     AgentStepTimer,
     agent_dispatch_scope,
     agent_tool_execution,
@@ -1671,6 +1672,31 @@ async def test_ordinary_cutoff_retries_one_turn_without_replaying_tools(file_sta
     assert not s.tool_requests and not s.responses
 
 
+@pytest.mark.parametrize("stage", ["research", "review"])
+@pytest.mark.parametrize("failure", ["empty", "oversized"])
+async def test_ordinary_unusable_report_retries_only_the_reply_after_a_tool(state, stage, failure):
+    task = await _step(state, stage)
+    discarded = (
+        _answer(message={"content": "", "thinking": "DISCARDED_DRAFT"})
+        if failure == "empty" else _answer("DISCARDED_DRAFT" + "é" * 30000)
+    )
+    state.responses.extend([
+        _calculate_call(expression="7*3"), discarded, _answer("The answer is 21."),
+    ])
+    assert await state.executor(task, stage) == "The answer is 21."
+    _, interrupted, retry = _content_requests(state)
+    assert retry["think"] is False and retry["tools"] == interrupted["tools"]
+    assert retry["messages"][1:] == interrupted["messages"][1:]
+    assert "DISCARDED_DRAFT" not in json.dumps(retry)
+    result, = [row for row in retry["messages"] if row["role"] == "tool"]
+    assert json.loads(result["content"])["result"] == "21"
+    events = await _activity(state, task)
+    assert [row["tool"] for row in events if row["kind"] == "tool"] == ["calculate"]
+    states = [row["state"] for row in events if row["kind"] == "model"]
+    assert states == ["completed", "failed", "completed"]
+    assert not state.responses
+
+
 async def test_ordinary_work_yields_both_slots_to_waiting_chat_before_retry(state):
     state.app.state.inflight = UserInflightRegistry(max_inflight_per_user=1)
     task = await _step(state, "research")
@@ -2295,7 +2321,7 @@ async def test_coding_retries_only_the_truncated_call_and_exports_saved_source(f
     assert not s.tool_requests and not s.responses
 
 
-async def test_coding_review_retry_is_once_per_reply_and_rerun_preserves_saved_work(state):
+async def test_coding_review_retry_is_once_per_reply_and_resume_preserves_saved_work(state):
     project = await state.store.projects.create(user_id=state.owner.user_id, name="Library")
     task = await state.store.agents.create(
         user_id=state.owner.user_id, objective="Review the saved source.", request_id="retry-limit",
@@ -2307,19 +2333,21 @@ async def test_coding_review_retry_is_once_per_reply_and_rerun_preserves_saved_w
     ])
     runtime = AgentRuntime(state.store.agents, state.executor)
     assert await runtime.run_once()
-    failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert failed["status"] == "failed" and "token limit" in failed["error"]
-    assert "Run again to retry Review" in failed["error"]
-    assert [step["result"] for step in failed["steps"]] == ["Plan ready.", "Work ready.", ""]
-    assert not failed["result"] and len(_content_requests(state)) == 6
+    paused = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert paused["status"] == "paused"
+    assert "Review reached the local model's output limit" in paused["error"]
+    assert "Resume" in paused["error"]
+    assert [step["result"] for step in paused["steps"]] == ["Plan ready.", "Work ready.", ""]
+    assert not paused["result"] and len(_content_requests(state)) == 6
     await state.store.agents.control(
-        user_id=state.owner.user_id, task_id=task["id"], expected_revision=failed["revision"], action="rerun",
+        user_id=state.owner.user_id, task_id=task["id"],
+        expected_revision=paused["revision"], action="resume",
     )
     state.responses.extend([_answer("Review finished."), _coding_status()])
     assert await runtime.run_once()
     saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
     assert saved["status"] == "completed" and saved["attempts"] == 2
-    assert saved["steps"][:2] == failed["steps"][:2] and saved["result"] == "Review finished."
+    assert saved["steps"][:2] == paused["steps"][:2] and saved["result"] == "Review finished."
     calls = [request for request in _content_requests(state) if not request.get("format")]
     assert [_task_context(call)["current_stage"] for call in calls] == ["Plan", "Work"] + ["Review"] * 4
     assert "think" not in calls[-1] and "Partial" not in json.dumps(calls[-1])
@@ -2444,7 +2472,8 @@ async def test_coding_work_cannot_extend_a_stall_or_exhausted_checkpoint_budget(
     runtime = AgentRuntime(state.store.agents, state.executor, max_work_checkpoints=checkpoints)
     assert await runtime.run_once()
     saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert saved["status"] == "failed" and "Run again to retry Work" in saved["error"]
+    assert saved["status"] == "paused" and "Resume" in saved["error"]
+    assert "Work reached the local model's output limit" in saved["error"]
     assert saved["steps"][0]["result"] == "Saved plan."
     assert not saved["steps"][1].get("work_checkpoints") and not saved["result"]
     assert len(_content_requests(state)) == 4
@@ -2732,11 +2761,14 @@ async def test_truncated_or_empty_outputs_identify_the_actual_stage(
     cause = "length" if reason == "length" else "empty" if isinstance(content, str) else "invalid"
     discarded = agent_discarded_replies.labels(reason=cause, stage=step_id)
     before = discarded._value.get()
-    attempts = 2 if reason == "length" and step_id != "plan" else 1
+    retryable = cause in {"length", "empty"} and step_id != "plan"
+    attempts = 2 if retryable else 1
     state.responses.extend(_answer(content, done_reason=reason) for _ in range(attempts))
     label = "Work" if step_id == "research" else step_id.capitalize()
-    with pytest.raises(AgentDispatchStoppedError, match=f"{label} {detail}"):
+    expected = AgentStalledError if retryable else AgentDispatchStoppedError
+    with pytest.raises(expected, match=f"{label} {detail}") as exc:
         await state.executor(task, step_id)
+    assert ("Resume" in str(exc.value)) == retryable
     assert discarded._value.get() == before + attempts
     assert len(_content_requests(state)) == attempts
     assert not state.tool_requests
@@ -2747,12 +2779,17 @@ async def test_reasoning_only_output_has_a_specific_error_and_safe_diagnostics(
     state, step_id, caplog
 ):
     task = await _step(state, step_id)
-    state.responses.append(_answer("", message={"content": "", "thinking": "Secret reasoning"}))
+    attempts = 1 if step_id == "plan" else 2
+    state.responses.extend(
+        _answer("", message={"content": "", "thinking": "Secret reasoning"}) for _ in range(attempts)
+    )
     with caplog.at_level("INFO", logger="audrey.agent_executor"):
         with pytest.raises(
-            AgentDispatchStoppedError, match="returned no report text after reasoning"
+            AgentDispatchStoppedError if step_id == "plan" else AgentStalledError,
+            match="returned no report text after reasoning",
         ):
             await state.executor(task, step_id)
+    assert len(_content_requests(state)) == attempts
     assert f"task={task['id']} step={step_id} call=1 stop=stop" in caplog.text
     assert "output_tokens=7 content_chars=0 thinking_chars=16 tool_calls=0" in caplog.text
     assert "Secret reasoning" not in caplog.text and task["objective"] not in caplog.text
@@ -2762,7 +2799,7 @@ async def test_truncated_tool_call_does_not_dispatch_partial_arguments(state):
     task = await _step(state, "research")
     state.responses.extend({**_search(), "done_reason": "length"} for _ in range(2))
     with pytest.raises(
-        AgentDispatchStoppedError, match="Work reached the local model's output limit"
+        AgentStalledError, match="Work reached the local model's output limit"
     ):
         await state.executor(task, "research")
     assert not state.tool_requests
@@ -2778,7 +2815,7 @@ async def test_diagnostics_do_not_log_report_or_untrusted_stop_reason(state, cap
     assert "Private report body" not in caplog.text and "Untrusted stop data" not in caplog.text
 
 
-async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_and_usage(state):
+async def test_larger_research_limit_resumes_the_same_agent_with_its_saved_plan_and_usage(state):
     state.app.state.cfg.raw["agent_tasks"] = {"max_tokens_per_call": 2048}
     task = await state.store.agents.create(
         user_id=state.owner.user_id, objective="Research a timeline.", request_id="truncated"
@@ -2789,18 +2826,20 @@ async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_a
     ])
     runtime = AgentRuntime(state.store.agents, state.executor)
     assert await runtime.run_once()
-    failed = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
-    assert failed["status"] == "failed" and failed["attempts"] == 1
-    assert failed["steps"][0]["result"] == "Saved work plan"
-    assert failed["steps"][1]["result"] == "" and failed["result"] == ""
-    assert failed["error"].startswith("Work reached the local model's output limit")
-    failed_usage = dict(
+    paused = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
+    assert paused["status"] == "paused" and paused["attempts"] == 1
+    assert paused["steps"][0]["result"] == "Saved work plan"
+    assert paused["steps"][1]["result"] == "" and paused["result"] == ""
+    assert paused["error"].startswith("Work reached the local model's output limit")
+    assert "Resume" in paused["error"]
+    assert not await runtime.run_once()
+    paused_usage = dict(
         state.store._conn.execute(
             "SELECT attempts,operations,active_seconds FROM app_agent_tasks WHERE task_id=?",
             (task["id"],),
         ).fetchone()
     )
-    assert failed_usage["operations"] == 6
+    assert paused_usage["operations"] == 6
     receipt_ids = {
         row[0]
         for row in state.store._conn.execute(
@@ -2812,10 +2851,10 @@ async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_a
     queued = await state.store.agents.control(
         user_id=state.owner.user_id,
         task_id=task["id"],
-        expected_revision=failed["revision"],
-        action="rerun",
+        expected_revision=paused["revision"],
+        action="resume",
     )
-    assert queued["id"] == task["id"] and queued["steps"] == failed["steps"]
+    assert queued["id"] == task["id"] and queued["steps"] == paused["steps"]
     assert (
         dict(
             state.store._conn.execute(
@@ -2823,14 +2862,14 @@ async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_a
                 (task["id"],),
             ).fetchone()
         )
-        == failed_usage
+        == paused_usage
     )
     state.responses.extend([_search(), _answer("Complete research"), _answer("Final report")])
 
     assert await runtime.run_once()
     saved = await state.store.agents.get(user_id=state.owner.user_id, task_id=task["id"])
     assert saved["id"] == task["id"] and saved["status"] == "completed"
-    assert saved["steps"][0] == failed["steps"][0]
+    assert saved["steps"][0] == paused["steps"][0]
     assert saved["result"] == "Final report" and saved["error"] == ""
     assert len(await state.store.agents.list(user_id=state.owner.user_id)) == 1
     requests = _content_requests(state)
@@ -2843,16 +2882,16 @@ async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_a
         8192,
     ]
     assert all(request["model"] == _MODEL for request in requests)
-    rerun_input = json.loads(
+    resumed_input = json.loads(
         next(row["content"] for row in requests[3]["messages"] if row["role"] == "user")
     )
-    assert rerun_input["saved_work"] == {"plan": "Saved work plan"}
+    assert resumed_input["saved_work"] == {"plan": "Saved work plan"}
     final_usage = state.store._conn.execute(
         "SELECT attempts,operations,active_seconds FROM app_agent_tasks WHERE task_id=?",
         (task["id"],),
     ).fetchone()
     assert final_usage["attempts"] == 2 and final_usage["operations"] == 12
-    assert final_usage["active_seconds"] >= failed_usage["active_seconds"]
+    assert final_usage["active_seconds"] >= paused_usage["active_seconds"]
     final_receipt_ids = {
         row[0]
         for row in state.store._conn.execute(
@@ -2864,11 +2903,15 @@ async def test_larger_research_limit_reruns_the_same_agent_with_its_saved_plan_a
     assert not await runtime.run_once()
 
 
-async def test_utf8_output_limit_is_checked_in_bytes(state):
-    task = await _step(state)
-    state.responses.append(_answer("é" * 30001))
-    with pytest.raises(AgentDispatchStoppedError, match="saved-output limit"):
-        await state.executor(task, "plan")
+@pytest.mark.parametrize("step_id", ["plan", "research", "review"])
+async def test_utf8_output_limit_is_checked_in_bytes(state, step_id):
+    task = await _step(state, step_id)
+    attempts = 1 if step_id == "plan" else 2
+    state.responses.extend(_answer("é" * 30001) for _ in range(attempts))
+    expected = AgentDispatchStoppedError if step_id == "plan" else AgentStalledError
+    with pytest.raises(expected, match="saved-output limit"):
+        await state.executor(task, step_id)
+    assert len(_content_requests(state)) == attempts
 
 
 @pytest.mark.parametrize(

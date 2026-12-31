@@ -241,6 +241,24 @@ class AgentActions:
             raise AgentDispatchStoppedError("Unexpected agent action result.")
         self._finish(task, action, "committed", receipt)
 
+    def reject_repair_locked(self, record: dict, feedback: dict) -> None:
+        """Persist a tested rejection before a lost tool reply can erase its evidence."""
+        action = _active.get()
+        if not self._conn.in_transaction or not action or action.command.kind != "workspace_repair":
+            raise AgentDispatchStoppedError("Expected an active repair transaction.")
+        command = action.command.arguments
+        base = command["edit"]["expected_revision"]
+        live = self._authorized(
+            {"task_id": record["task_id"], "lease_token": record["lease_token"], "fence": record["fence"]},
+            action.stage,
+        )
+        if (live["revision"] != record["revision"] or not self.matches_base_locked(base)
+                or not self._tasks._remember_repair_rejection_locked(
+                    live, stage=action.stage, revision=base, key=command["key"], feedback=feedback,
+                )):
+            raise AgentDispatchStoppedError("The failed workspace or repair decision changed.")
+        self._finish(live, action, "rejected", {})
+
     async def reconcile(self, lease: dict, action: Action, *, failed: bool) -> bool:
         """A failed transport cannot undo an existing authoritative commit."""
         def work():
@@ -254,6 +272,8 @@ class AgentActions:
                 return True
             if not failed:
                 raise AgentDispatchStoppedError("The local action returned without a saved receipt.")
+            if row and row["state"] == "rejected" and action.command.kind == "workspace_repair":
+                return False  # Native rejection already retired the private proposal.
             if row and row["state"] == "pending" and action.command.kind == "workspace_repair":
                 # Forget the proposal and mark its strategy tried in one transaction.
                 # A competing Project write invalidates this diagnosis entirely.

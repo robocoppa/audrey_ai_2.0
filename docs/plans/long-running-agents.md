@@ -443,10 +443,15 @@ Each milestone ends with an observable result.
   - [x] Compare related failures with the implementation from before the
     assignment's edits. The December 29 Dungeon run paused at revision 20
     with three errors in the original 22 tests. All three pointed to the
-    rewritten game interface. Offline checks covered a paused Review and
-    a combined repair on Resume. The live repair is still pending.
-  - [ ] Verify the documented terminal launch and locked-door gameplay
-    from an untouched map on Tower. [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
+    rewritten game interface. On Tower, revision 22 passed all 22 tests,
+    the three-test replay and the launch check. Two independent checks failed.
+  - [x] Review draft scenarios for contradictory setup and shared state
+    before running them. Exercise coordinated edits to several Python
+    modules in a single trial, including rejection and interruption.
+  - [ ] Verify a movement command and locked-door gameplay on an untouched
+    map on Tower. Use Change direction to correct the contradictory
+    reviewer setup and retain the demonstrated read-only requirement.
+    [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
 - [x] **8. Test focused repairs before saving.** Protect the Project while
   Audrey tries a fix for a failed Python ZIP check.
   - [x] Save the proposed replacement and its target tests as one pending
@@ -457,6 +462,11 @@ Each milestone ends with an observable result.
     tested group. Save the exact tested files and their results together.
   - [x] Exercise rejection, an alternate fix, competing edits, cancellation,
     worker unavailability and restarts on either side of the commit.
+  - [x] Retain private evidence from discarded implementation changes across
+    worker restarts and queue handoffs. Skip duplicate edits and follow
+    new failures or later assertions. Test a combined correction when
+    two separate edits fail in isolation. Check both uninterrupted and
+    queued paths offline.
   - [x] Confirm a fresh verified ZIP on Tower after an initial failure.
     Counter had two failing tests at revision 1. Revision 2 passed all three
     suite tests, the same three in a separate replay and four independent
@@ -651,6 +661,11 @@ Public signatures take priority over short docstring excerpts. For a direct
 setup argument corrected on this revision, the reviewer can see the public
 callable, argument position, type and string length. The value and test
 assertions stay private. Audrey validates each draft before saving it.
+For drafts that instantiate a recognized public class or script interactive
+input, a separate local call checks the proposed setup against the public
+contract when the context fits. It can flag unintended reuse of mutable
+state, contradictory preconditions, unsupported expectations or a session
+that only quits. The author can revise the draft before its first execution.
 If the reviewer cannot produce
 a usable module after feedback, Audrey provides the class and method
 definitions. The reviewer still supplies the inputs, calls and assertions.
@@ -660,7 +675,8 @@ When a README shows a recognized Python module or script command, the
 reviewer selects one target and supplies arguments and scripted input.
 Audrey adds a third test that runs the target as `__main__` with `runpy`.
 It checks for a successful exit and consumption of scripted input when
-provided. The reviewer checks behavior separately, including replay from
+provided and reports how many input lines it read when the stream is open.
+The reviewer checks behavior separately, including replay from
 fresh state when planning can change the input. The saved tests include
 the command and its inputs. Publication requires at least three passing
 checks for these assignments.
@@ -668,13 +684,28 @@ The isolated worker runs the reviewer module in place of the root
 `test_acceptance.py` in a disposable copy. The Project and ZIP retain
 the builder's original file. Audrey records the revision, archive digest,
 reviewer source digest and outcome. Failures go through the implementation
-repair process with excerpts from the exact failing copy. The checks stay
+repair process with excerpts from the exact failing copy. When a scenario
+spans several modules, Audrey can test related line edits to existing
+implementation files together. A trial must improve the targeted checks
+and preserve earlier passes before any file is saved. The checks stay
 fixed until a change of direction or a new run of a completed task.
 If Work finished with a successful setup correction and an independent
 check fails, Audrey holds further edits until the owner clarifies the
 requirements with **Change direction**. Resume keeps the same evidence.
 Change direction starts new checks and retains all committed edits.
 Passing these scenarios gives evidence for the cases exercised.
+
+Audrey keeps up to four short records of rejected implementation trials
+and fingerprints of the last 32 distinct rejected changes for the current
+diagnosis. A record includes changed lines and the failing check, without
+the console transcript. Storage pressure drops optional records first.
+The model can use a new failure to refine an earlier change against the
+saved files, even if a later attempt lost ground. If separate edits to
+different locations both leave the same failure, Audrey can test a
+combined proposal once for that outcome. The new proposal must pass
+the same checks for improvement. An unsuccessful experiment earns
+no progress. An edit, changed diagnosis, explicit retry after a stall or
+new owner direction clears the corresponding repair history.
 
 After a pause or worker restart, Audrey finishes pending actions before
 asking the local model for another decision. In Edit and test, a stage
@@ -736,7 +767,10 @@ excludes names, task IDs, prompts, answers, code and file contents.
   A slow load alone cannot prove a model was evicted.
 - Discarded replies count incomplete model responses even if retries succeed.
   A title cutoff leaves the prompt as the title and allows work to continue.
-  Work and Review can retry a truncated reply once after releasing the GPU.
+  Work and Review retry a truncated, empty or oversized reply once after
+  releasing the GPU. The retry keeps completed tool results. If the retry
+  also fails, Audrey uses a saved checkpoint or repair when available.
+  Otherwise it pauses for Resume or Change direction.
   Suppressed questions distinguish matches to saved answers from a local
   reviewer's judgment. Ordinary questions can still be necessary.
 - History covers the 20 most recently updated saved assignments across

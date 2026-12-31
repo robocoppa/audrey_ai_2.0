@@ -183,6 +183,20 @@ def test_retry_keeps_the_only_source_even_when_pinned_input_is_large():
     assert stage_messages(messages, [], retry=True)[-2:] == messages[-2:]
 
 
+def test_discarded_trials_yield_space_to_the_actual_failure_and_owner_directions():
+    for stage in ("Work", "Review"):
+        required = {
+            "objective": "Correct the implementation.", "current_stage": stage,
+            "directions": ["Retain all tests."], "saved_work": {"plan": "Preserve assertions."},
+            "failure_locations": [{"line": 7, "path": "test_case.py"}],
+        }
+        payload = {**required, "discarded_trials": [{"attempted_excerpt": "x = 0\n" * 7000}]}
+        message = {"role": "user", "content": json.dumps(payload)}
+        compact = stage_messages([message], [], retry=False)
+        assert json.loads(compact[-1]["content"]) == required
+        assert json.loads(message["content"]) == payload
+
+
 def test_review_compacts_generated_work_without_changing_user_answers_or_plan():
     task = {
         "objective": "Inspect the source.", "current_stage": "Review",

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from audrey.agent_code_snapshots import (
@@ -16,6 +16,14 @@ from audrey.agent_code_snapshots import (
     render_code_snapshot,
 )
 from audrey.agent_dispatch import RECENT_WORK_RESULTS
+
+_REPAIR_HISTORY = ("tried_repairs", "failed_trials", "rejected_candidates")
+
+
+def clear_repair_history(check: dict) -> None:
+    """Forget both chosen strategies and discarded source for this diagnosis."""
+    for key in _REPAIR_HISTORY:
+        check.pop(key, None)
 
 
 def archive_snapshot(snapshot: dict, filename: str) -> tuple[dict, str]:
@@ -92,7 +100,7 @@ def record_release_failure(work: dict, check: dict, suite: dict) -> None:
         repeats = repeats + 1 if key in seen else 0
     elif prior.get("tried_repairs") and old and key == _failure_signature(old):
         # Retesting the same failing snapshot must not reopen exhausted options.
-        check["tried_repairs"] = prior["tried_repairs"]
+        check.update({name: prior[name] for name in _REPAIR_HISTORY if name in prior})
     check["outcomes"] = [*(item for item in seen if item != key), key][-RECENT_WORK_RESULTS:]
     check["repeats"] = repeats
 
@@ -109,6 +117,8 @@ class ReleaseRepair:
     independent: bool = False
     allow_fixture_repairs: bool = False
     allow_inline_fixture_repairs: bool = False
+    failed_trials: tuple[dict, ...] = field(default=(), repr=False)
+    rejected_candidates: tuple[str, ...] = ()
 
 
 def setup_review_conflict(record: dict, revision: int) -> str | None:
@@ -160,7 +170,9 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
                        and record.get("allow_fixture_repairs") is True)
         allow_inline = allow_setup and record.get("allow_inline_fixture_repairs") is True
         return ReleaseRepair(action, revision, receipt, repeats, tuple(check.get("tried_repairs", ())),
-                             independent, allow_setup, allow_inline)
+                             independent, allow_setup, allow_inline,
+                             failed_trials=tuple(check.get("failed_trials", ())),
+                             rejected_candidates=tuple(check.get("rejected_candidates", ())))
     # An interrupted edit may predate the paired edit + test queue. Never
     # apply an old diagnosis to, or automatically test, another agent's edit.
     active = next(step for step in record["steps"] if step["id"] == stage)
@@ -171,12 +183,14 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
 
 def record_independent_failure(check: dict, result: dict) -> None:
     """Count recurring faults across real edits without conflating the two test authors."""
-    if check.get("receipt", {}).get("revision") != result["revision"]:
-        check.pop("tried_repairs", None)
+    old = check.get("receipt")
     if result["status"] != "failed" or result["exit_code"] != 1 or not (result["failures"] or result["errors"]):
+        clear_repair_history(check)
         return
     previous = check.get("failure")
     key = _failure_signature(result)
+    if not old or old["revision"] != result["revision"] or _failure_signature(old) != key:
+        clear_repair_history(check)
     seen = check.get("outcomes", [])
     if not previous or previous["revision"] != result["revision"]:
         check["repeats"] = check.get("repeats", 0) + 1 if key in seen else 0

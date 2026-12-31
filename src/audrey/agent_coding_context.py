@@ -322,19 +322,21 @@ def _short_result(message: dict) -> dict:
 
 
 def _short_work(message: dict) -> dict:
-    """On a large Review input, shorten only the model's saved Work narrative."""
+    """Discard optional repair hints and shorten generated Work prose under pressure."""
     try:
         task = json.loads(message["content"])
-        if task["current_stage"] != "Review":
-            return message
-        report = task["saved_work"]["research"]
+        stage = task["current_stage"]
+        saved = task["saved_work"]
     except (KeyError, TypeError, ValueError, RecursionError):
         return message
-    if not isinstance(report, str) or len(report) <= 6000:
+    if stage not in ("Work", "Review") or not isinstance(saved, dict):
         return message
-    task["saved_work"]["research"] = (
-        report[:3000] + "\n[Work report shortened for space.]\n" + report[-3000:]
-    )
+    optional = task.pop("discarded_trials", None)
+    report = saved.get("research")
+    if stage == "Review" and isinstance(report, str) and len(report) > 6000:
+        saved["research"] = report[:3000] + "\n[Work report shortened for space.]\n" + report[-3000:]
+    elif not optional:
+        return message
     return {**message, "content": json.dumps(task, ensure_ascii=False)}
 
 
@@ -440,8 +442,8 @@ def renew_agent_context(messages: list[dict], tools: list[dict] | None) -> list[
             batches.append((start, i))
             continue
         if item != notice:
-            # Never prune pinned inputs or later directions. Only generated
-            # Work prose inside the Review payload can be abbreviated.
+            # Preserve pinned inputs and later directions. Generated Work
+            # prose and discarded trial hints are replaceable.
             pinned = _short_work(item) if item.get("role") == "user" else item
             result[i] = pinned
             budget -= costs[i] if item is pinned else _cost(pinned)

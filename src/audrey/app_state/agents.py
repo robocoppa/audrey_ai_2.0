@@ -35,6 +35,7 @@ from audrey.agent_dispatch import (
 )
 from audrey.agent_independent_author import MAX_CHALLENGE_BYTES
 from audrey.agent_python_release import (
+    clear_repair_history,
     passed,
     publishable_digest,
     record_independent_failure,
@@ -345,6 +346,27 @@ def _review_step(steps: list[dict]) -> dict:
     return next(step for step in steps if step["id"] == "review")
 
 
+def _steps_json(steps: list[dict]) -> str:
+    """Optional hints must never crowd out a later authoritative checkpoint."""
+    encoded = json.dumps(steps, ensure_ascii=False)
+    if len(encoded.encode()) <= 200000:
+        return encoded
+    work = steps[1]
+    for field in ("failed_trials", "rejected_candidates"):
+        for name in ("release_check", "independent_check"):
+            check = work.get(name, {})
+            while check.get(field):
+                # Drop oldest excerpts first, then the optional digest cache as a unit.
+                if field == "failed_trials" and len(check[field]) > 1:
+                    check[field].pop(0)
+                else:
+                    check.pop(field)
+                encoded = json.dumps(steps, ensure_ascii=False)
+                if len(encoded.encode()) <= 200000:
+                    return encoded
+    raise AgentTaskLimitError("Agent saved step storage allowance exhausted.")
+
+
 def _stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.UTC).isoformat()
 
@@ -560,9 +582,7 @@ class AgentsRepository:
         if revision:
             record["revision"] += 1
             record["updated_at"] = _stamp(self._clock())
-        steps_json = json.dumps(record["steps"], ensure_ascii=False)
-        if len(steps_json.encode("utf-8")) > 200000:
-            raise AgentTaskLimitError("Agent saved step storage allowance exhausted.")
+        steps_json = _steps_json(record["steps"])
         self._conn.execute(
             "UPDATE app_agent_tasks SET status=?,revision=?,attempts=?,attempt_base=?,input_request_base=?,fence=?,lease_token=?,"
             "lease_expires_at=?,accounted_at=?,active_seconds=?,operations=?,result=?,error=?,"
@@ -979,7 +999,9 @@ class AgentsRepository:
         live["independent_result"] = {**saved, "current": True}
         _review_step(live["steps"]).pop("release_download", None)
 
-    def _remember_repair_rejection_locked(self, record: dict, *, stage: str, revision: int, key: str) -> bool:
+    def _remember_repair_rejection_locked(
+        self, record: dict, *, stage: str, revision: int, key: str, feedback: dict | None = None,
+    ) -> bool:
         """Remember only decisions for the still-current failure. Never credit progress."""
         _integer(revision, 1, 2**63 - 1)
         _validate_digests((key,))
@@ -989,6 +1011,16 @@ class AgentsRepository:
             return False
         if key not in state.tried_repairs:
             check = record["steps"][1]["independent_check" if state.independent else "release_check"]
+            if feedback is not None:
+                if (set(feedback) != {"candidate", "outcome", "detail", "changes", "checks"}
+                        or not isinstance(feedback["detail"], str)
+                        or not all(isinstance(feedback[k], list) for k in ("changes", "checks"))):
+                    raise AgentTaskError("Invalid repair feedback.")
+                candidate = feedback["candidate"]
+                _validate_digests((candidate, feedback["outcome"]))
+                if candidate not in state.rejected_candidates:
+                    check["failed_trials"] = [*state.failed_trials, feedback][-4:]
+                    check["rejected_candidates"] = [*state.rejected_candidates, candidate][-RECENT_WORK_RESULTS:]
             # Keep room for one extra decision per diagnosed setup class.
             # Otherwise a busy queue could evict the first rejected input and retry it forever.
             history = RECENT_WORK_RESULTS + (len(state.receipt.get("issues", ())) if state.allow_fixture_repairs else 0)
@@ -1080,8 +1112,8 @@ class AgentsRepository:
         work = next(step for step in record["steps"] if step["id"] == "research")
         review = _review_step(record["steps"])
         review.pop("release_download", None)
-        work.get("release_check", {}).pop("tried_repairs", None)
-        work.get("independent_check", {}).pop("tried_repairs", None)
+        clear_repair_history(work.get("release_check", {}))
+        clear_repair_history(work.get("independent_check", {}))
         advanced = work["status"] == "running" and revision > work.get("coding_edit_revision", 0)
         renew = (advanced or review["status"] == "running") and self._new_workspace_content(record, revision)
         # Only changed writes get here. The first one can happen in Review.
@@ -1124,6 +1156,7 @@ class AgentsRepository:
     ) -> dict:
         """Advance one failed release to its tested replacement in a single write."""
         from audrey.agent_code_repair import _implementation
+        from audrey.agent_repair_batch import repair_batch_changes
         from audrey.app_state.coding_workspaces import CodingWorkspacesRepository
 
         if not self._conn.in_transaction:
@@ -1152,19 +1185,27 @@ class AgentsRepository:
         workspace = CodingWorkspacesRepository(self._conn)
         owner = {"user_id": live["user_id"], "project_id": live["project_context"]["project_id"]}
         head = workspace.snapshot_locked(**owner)
-        path, old, new = edit["path"], edit["old_text"], edit["new_text"]
-        text = head["files"].get(path, "")
-        start = text.find(old)
-        if (head["revision"] != base or edit["action"] != "replace"
-                or not old.strip() or not new.strip() or old.rstrip() == new.rstrip()
-                or start < 0 or text.find(old, start + 1) >= 0):
+        if head["revision"] != base:
             raise AgentTaskConflictError("The pending source replacement no longer matches.")
-        changes = {path: text.replace(old, new, 1)}
-        if not _implementation(path) and (
-            not fixture or not fixture.matches(repair, command, text, changes[path])
-            or fixture.rejection(suite, acceptance)
-        ):
-            raise AgentTaskConflictError("The pending source replacement no longer matches a permitted setup repair.")
+        if edit["action"] == "apply":
+            changes = repair_batch_changes(edit, head["files"])
+            if changes is None or fixture is not None:
+                raise AgentTaskConflictError("The pending implementation changes no longer match.")
+        elif edit["action"] == "replace":
+            path, old, new = edit["path"], edit["old_text"], edit["new_text"]
+            text = head["files"].get(path, "")
+            start = text.find(old)
+            if (not old.strip() or not new.strip() or old.rstrip() == new.rstrip()
+                    or start < 0 or text.find(old, start + 1) >= 0):
+                raise AgentTaskConflictError("The pending source replacement no longer matches.")
+            changes = {path: text.replace(old, new, 1)}
+            if not _implementation(path) and (
+                not fixture or not fixture.matches(repair, command, text, changes[path])
+                or fixture.rejection(suite, acceptance)
+            ):
+                raise AgentTaskConflictError("The pending source replacement no longer matches a permitted setup repair.")
+        else:
+            raise AgentTaskConflictError("The pending repair is invalid.")
         revision = base + 1
         if snapshot != {"revision": revision, "files": {**head["files"], **changes}}:
             raise AgentTaskConflictError("The tested source differs from the pending repair.")
@@ -2390,7 +2431,7 @@ class AgentsRepository:
                     if check := work.get(key):
                         check.pop("repeats", None)
                         check.pop("outcomes", None)
-                        check.pop("tried_repairs", None)
+                        clear_repair_history(check)
             if action in {"approve", "decline"}:
                 if not approval or approval["status"] != "pending" or approval["id"] != approval_id:
                     raise AgentTaskConflictError("This ZIP approval is no longer pending.")

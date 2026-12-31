@@ -15,7 +15,7 @@ from test_agent_test_receipts import _issue, _receipt
 from test_agent_test_worker import _worker
 from test_coding_workspaces import _edit, _snapshot
 
-from audrey.agent_independent_author import AUTHOR_FORMAT, CASE_FORMAT
+from audrey.agent_independent_author import AUDIT_FORMAT, AUTHOR_FORMAT, CASE_FORMAT
 from audrey.agent_runtime import AgentRuntime
 
 # The builder's passing test misses the zero-only implementation.
@@ -83,6 +83,40 @@ def _failure(job):
         test_id="test_acceptance.py::IndependentUse.test_repetition", path="test_acceptance.py", line=6,
         message="0 != 2",
     )])
+
+
+async def test_check_stateful_draft_before_pinning_and_never_change_it_after_failure(file_state, tmp_path, monkeypatch):
+    s = file_state
+    owner = await _create(s, files={**_FILES, "README.md": "Interactive mode\npython -m counter\n"})
+    launch = {"target": "counter", "argv": [], "stdin": "q\n"}
+    draft = _REVIEWER.replace("count(items)", "items.pop()\n        count(items)")
+    s.responses.extend([
+        _answer(json.dumps({"source": draft, "launch": launch})),
+        _answer('{"verdict":"shared_state"}'),
+        _answer(json.dumps({"source": _REVIEWER, "launch": {**launch, "stdin": "count\nq\n"}})),
+        _answer('{"verdict":"consistent"}'),
+        _proposal(), _answer("Both checks reviewed."), _coding_status(),
+    ])
+
+    async def answer(job):
+        if job["files"]["test_acceptance.py"] == _BUILDER:
+            return _result(job)
+        receipt = _failure(job) if job["revision"] == 1 else _independent(job)
+        return {**receipt, "tests_run": 3}
+
+    async with _worker(tmp_path, monkeypatch, answer) as (jobs, _):
+        assert await AgentRuntime(s.store.agents, s.executor).run_once()
+    saved = await s.store.agents.get(**owner)
+    assert saved["status"] == "completed" and not s.responses
+    audits = [p for p in _content_requests(s) if p.get("format") == AUDIT_FORMAT]
+    assert len(audits) == 2 and all("BuilderOnly" not in str(p) for p in audits)
+    assert "items.pop()" in str(audits[0]) and "items.pop()" not in str(audits[1])
+    correction = next(p for p in _content_requests(s) if "previous_draft" in str(p))
+    assert "Isolate mutable inputs" in correction["messages"][0]["content"]
+    assert len(jobs) == 6
+    source = jobs[2]["files"]["test_acceptance.py"]
+    assert source == jobs[5]["files"]["test_acceptance.py"] and source.startswith(_REVIEWER)
+    assert "items.pop()" not in source and "count\\nq\\n" in source
 
 
 async def test_missing_documented_entry_point_returns_to_editing_and_creates_new_file(

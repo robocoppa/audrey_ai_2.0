@@ -17,7 +17,10 @@ from audrey.agent_dispatch import (
     authorize_agent_tool,
 )
 from audrey.agent_independent_author import (
+    AUDIT_FORMAT,
     ChallengeRejectedError,
+    audit_messages,
+    audit_verdict,
     author_format,
     author_messages,
     parse_challenge,
@@ -77,6 +80,7 @@ async def _author(
     # Retry only drafts that have never been run. Once pinned, a failing check
     # must drive a product repair, never a replacement set of easier checks.
     rejection = None
+    prior_draft = ""
     for attempt, cases in enumerate((False, False, True), 1):
         schema = author_format(files, cases=cases)
         try:
@@ -84,7 +88,7 @@ async def _author(
                 author_messages, record["objective"], files, directions=record.get("directions", []),
                 clarifications=clarifications, instructions=instructions,
                 setup_argument=record["steps"][1]["release_check"].get("setup_argument"),
-                correction=rejection.reason if rejection else "", cases=cases,
+                correction=rejection.reason if rejection else "", cases=cases, prior_draft=prior_draft,
             )
         except ChallengeRejectedError as error:
             raise AgentStalledError(f"Independent review paused. {error} The saved source is retained.") from None
@@ -94,8 +98,14 @@ async def _author(
                 "The saved source is retained. No verified ZIP was published."
             ) from None
         response = await generate(messages, schema)
+        prior_draft = ""
         try:
             source = await asyncio.to_thread(parse_challenge, response, files=files, cases=cases)
+            if audit := await asyncio.to_thread(audit_messages, messages, response):
+                verdict = audit_verdict(await generate(audit, AUDIT_FORMAT))
+                if verdict != "consistent":
+                    prior_draft = response
+                    raise ChallengeRejectedError(verdict)
             return source, "launch" in schema["required"]
         except ChallengeRejectedError as error:
             rejection = error

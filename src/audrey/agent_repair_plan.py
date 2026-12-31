@@ -2,17 +2,19 @@
 
 The host chooses the evidence and edit protocol. The model cannot select
 tools here. A saved change retires the entire plan and requires new tests.
-Only rejection fingerprints survive loss of the transient investigation.
+Discarded trials retain bounded private evidence tied to that diagnosis.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from audrey.agent_code_repair import (
+    coordinated_target,
+    refinement_target,
     regression_targets,
     release_line_request,
     release_repair_request,
@@ -22,6 +24,8 @@ from audrey.agent_code_repair import (
 )
 from audrey.agent_fixture_repair import FixtureDecision, fixture_decisions
 from audrey.agent_python_release import ReleaseRepair
+from audrey.agent_repair_feedback import refinement_evidence, trial_context
+from audrey.agent_rounds import AgentRounds
 
 
 def _key(strategy: str, evidence: dict) -> str:
@@ -31,11 +35,15 @@ def _key(strategy: str, evidence: dict) -> str:
 
 @dataclass(frozen=True, slots=True)
 class RepairDecision:
-    strategy: Literal["grouped", "inspected", "lines", "regression"]
+    strategy: Literal["grouped", "inspected", "lines", "regression", "coordinated", "refine"]
     focus: dict
+    trials: tuple[dict, ...] = field(default=(), repr=False)
 
     @property
     def key(self) -> str:
+        if self.trials:
+            # Rotating source windows must not reopen the same failed experiment.
+            return _key(self.strategy, {"revision": self.focus["revision"], "outcome": self.trials[-1]["outcome"]})
         # Error strings can contain elapsed times or object addresses.
         # Only a new location, diagnosis or source window justifies another try.
         sites = sorted((group["example"]["path"], group["example"]["line"], group["count"])
@@ -43,9 +51,13 @@ class RepairDecision:
         return _key(self.strategy, {**self.focus, "failures": sites})
 
     def request(self, context: dict, inputs: list[dict], snapshot: dict) -> dict | None:
-        if self.strategy in {"lines", "regression"}:
-            return release_line_request(context, self.focus, inputs, snapshot)
-        return release_repair_request(context, self.focus, inputs)
+        if self.strategy in {"grouped", "inspected"}:
+            return release_repair_request(context, self.focus, inputs)
+        if self.trials:
+            # Bind the evidence to the edit windows, even if a newer trial
+            # went backwards and only reproduced the original failure.
+            context = {**context, "discarded_trials": trial_context(self.trials)}
+        return release_line_request(context, self.focus, inputs, snapshot)
 
     def target_ids(self, receipt: dict) -> list[str]:
         """Include all tests at the selected sites, even when the prompt shows one example."""
@@ -54,7 +66,7 @@ class RepairDecision:
                        if (issue["path"], issue["line"]) in sites})
 
     async def validate(self, response: dict, snapshot: dict) -> dict | None:
-        validate = validated_line_edit if self.strategy in {"lines", "regression"} else validated_release_edit
+        validate = validated_release_edit if self.strategy in {"grouped", "inspected"} else validated_line_edit
         return await validate(response, snapshot, self.focus)
 
 
@@ -88,6 +100,11 @@ class RepairPlan:
         # Check malformed inputs before proposing changes to a possibly correct guard.
         if not after_investigation and self.state.allow_fixture_repairs:
             yield from fixture_decisions(self.snapshot, self.state)
+        # A single observed result can depend on several callers. Testing
+        # one edit at a time can discard every part of a valid repair.
+        if self.state.independent and not after_investigation:
+            if focus := coordinated_target(self.snapshot, self.receipt):
+                yield RepairDecision("coordinated", focus)
         # Bind the proposed edit and the progress check to the same site.
         # An improvement in an unrelated group cannot validate this repair.
         if after_investigation and reads:
@@ -116,3 +133,24 @@ class RepairPlan:
         offset = self.repeats % len(ordered)
         for focus in ordered[offset:] + ordered[:offset]:
             yield RepairDecision("lines", focus)
+        if not after_investigation:
+            return
+        # Refresh after each trial. An earlier patch may have passed the
+        # first assertion even when the most recent one failed it again.
+        seen = set()
+        for _ in range(AgentRounds.STALL_THRESHOLD):
+            for trials in refinement_evidence(self.state.failed_trials, self.receipt, independent=self.state.independent):
+                outcome = trials[-1]["outcome"]
+                if outcome in seen:
+                    continue
+                focused = refinement_target(self.snapshot, self.receipt, trials, reads)
+                if not focused:
+                    continue
+                decision = RepairDecision("refine", focused, trials)
+                if decision.key in self.tried:
+                    continue
+                seen.add(outcome)
+                yield decision
+                break
+            else:
+                return

@@ -721,6 +721,17 @@ command and replay on an untouched map. Verify that a locked door blocks
 a move before collecting its key. These checks address behavior the
 agent's own passing tests missed.
 
+On December 29, revision 22 passed the original 22 tests, three replay
+tests and the launch check. Qwen 4's independent review correctly caught
+`is_solvable()` removing a door. Its other scenario used the mutating
+solver on the same map before checking the hint, then expected a step
+onto a key to be blocked. That setup cannot establish whether an unkeyed
+player is blocked by a door. Inspect preconditions and isolate planning
+from play. A successful launch alone also missed an undefined movement
+mapping in the downloaded source. Exercise an ordinary command before
+quitting. These observations concern one run with the same model in
+both roles.
+
 ### Qwen 4 test setup repair and independent review, December 29
 
 The local `qwen4:latest` Agent corrected a faulty setup input and kept

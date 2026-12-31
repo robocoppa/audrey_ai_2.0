@@ -17,6 +17,7 @@ from audrey.agent_dispatch import (
     AgentProposalRejectedError,
     AgentStalledError,
 )
+from audrey.agent_repair_batch import repair_batch_changes
 from audrey.app_state.agent_actions import Action, AgentActions, Command, executing
 from audrey.file_rendering import MAX_INPUT_BYTES, CreateFileRequest
 from audrey.tools.dispatch import ToolResult
@@ -142,7 +143,8 @@ class AgentWorkflow:
     ) -> ToolResult:
         """Persist a trial. Only its tested source and receipts can commit together."""
         command = self._command({"function": {"name": "coding_workspace", "arguments": edit}})
-        if command is None or command.kind != "workspace_edit" or edit.get("action") != "replace":
+        if (command is None or command.kind != "workspace_edit"
+                or (edit.get("action") != "replace" and repair_batch_changes(edit) is None)):
             raise AgentDispatchStoppedError("The proposed Python repair is unavailable.")
         trial = Command("workspace_repair", {"edit": edit, "key": key, "target_ids": target_ids})
         action, = await self.actions.ready(self.lease, self.stage, [trial])

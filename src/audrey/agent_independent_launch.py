@@ -63,5 +63,8 @@ class AudreyCommand(_audrey_unittest.TestCase):
             sys.argv, sys.stdin, sys.path = saved
         if {bool(stdin)!r} and not inputs.closed:
             self.assertGreater(inputs.tell(), 0, "Command ignored scripted input")
+            # Report how much of the session ran without echoing its contents.
+            consumed = len(inputs.getvalue()[:inputs.tell()].splitlines())
+            print("Scripted input lines read:", consumed, "of", {len(stdin.splitlines())})
         print("Launch", {target!r} + ": exit 0", len(output.getvalue()), "stdout characters")
 '''

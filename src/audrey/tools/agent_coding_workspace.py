@@ -29,6 +29,8 @@ from audrey.agent_python_release import (
     setup_review_conflict,
     verified_digest,
 )
+from audrey.agent_repair_batch import repair_batch_changes
+from audrey.agent_repair_feedback import candidate_id, failed_trial
 from audrey.agent_repair_quality import repair_rejection, suite_shortfall
 from audrey.agent_test_integrity import suite_edit_problem
 from audrey.agent_test_worker import (
@@ -270,16 +272,28 @@ async def _test_revision(
         return {"error": "workspace_empty", "detail": "Save Python tests before running the test preset."}
     fixture = None
     if trial is not None:
-        if proposal is None or proposal.action != "replace":
+        original = snapshot["files"]
+        if proposal is None or proposal.model_dump(exclude_unset=True) != trial["edit"]:
             raise AgentDispatchStoppedError("The queued Python repair is invalid.")
-        updated = _edit_text(snapshot, proposal)
-        if not _implementation(proposal.path):
-            state = release_repair(live, revision, binding.task["current_step"])
-            fixture = await asyncio.to_thread(validate_trial, snapshot, state, trial, updated)
-            if fixture is None:
-                return {"error": "repair_rejected", "detail": "The edit is outside the permitted test setup inputs."}
-            check_current()
-        snapshot = {"revision": revision + 1, "files": {**snapshot["files"], proposal.path: updated}}
+        if proposal.action == "apply":
+            changes = repair_batch_changes(trial["edit"], snapshot["files"])
+            if changes is None:
+                return {"error": "repair_rejected", "detail": "The repair must change existing Python implementation files."}
+        elif proposal.action == "replace":
+            updated = _edit_text(snapshot, proposal)
+            if not _implementation(proposal.path):
+                state = release_repair(live, revision, binding.task["current_step"])
+                fixture = await asyncio.to_thread(validate_trial, snapshot, state, trial, updated)
+                if fixture is None:
+                    return {"error": "repair_rejected", "detail": "The edit is outside the permitted test setup inputs."}
+                check_current()
+            changes = {proposal.path: updated}
+        else:
+            raise AgentDispatchStoppedError("The queued Python repair is invalid.")
+        state = release_repair(live, revision, binding.task["current_step"])
+        if state.rejected_candidates and candidate_id(original, changes) in state.rejected_candidates:
+            return {"error": "repair_rejected", "detail": "This candidate already failed on this revision."}
+        snapshot = {"revision": revision + 1, "files": {**snapshot["files"], **changes}}
     # No SQLite lock, transaction or GPU permit is held while the guest runs.
     digest = acceptance = independent = None
     if filename := live.get("python_release"):
@@ -309,6 +323,11 @@ async def _test_revision(
                 reason = fixture.rejection(receipt, acceptance)
             if reason:
                 actions.annotate_workspace_locked(record, action="repair", revision=revision, outcome="discarded")
+                if fixture is None:
+                    actions.reject_repair_locked(record, failed_trial(
+                        original, changes, reason, suite=receipt, acceptance=acceptance, independent=independent,
+                        reviewer_source=record["steps"][1].get("independent_check", {}).get("source"),
+                    ))
                 return {"error": "repair_rejected", "detail": f"{reason} The proposed edit was discarded."}
             store.agents.commit_workspace_repair_locked(
                 record, snapshot, suite=receipt, digest=digest, acceptance=acceptance, independent=independent,
@@ -405,6 +424,15 @@ def coding_workspace_handler(*, user_id: str | None):
                 if live.get("python_release"):
                     if conflict := setup_review_conflict(live, current_revision):
                         raise AgentStalledError(conflict)
+                    # A free-form investigation must not save the same tree
+                    # the coordinator just discarded, even via a different tool action.
+                    repair = release_repair(live, current_revision, binding.task["current_step"])
+                    if (repair and repair.rejected_candidates
+                            and candidate_id(head["files"], changes) in repair.rejected_candidates):
+                        return {"error": "repair_rejected", "detail": (
+                            "This exact change failed verification on this revision. "
+                            "The saved files are unchanged. Try a different correction."
+                        )}
                     protected = protected_tests(live, head["files"])
                     if any(head["files"].get(path) != changes[path] for path in protected.intersection(changes)):
                         return {"error": "test_protected", "detail": (

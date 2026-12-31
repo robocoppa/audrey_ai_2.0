@@ -10,6 +10,8 @@ import pytest
 from audrey.agent_independent_author import (
     AUTHOR_FORMAT,
     ChallengeRejectedError,
+    audit_messages,
+    audit_verdict,
     author_format,
     author_messages,
     parse_challenge,
@@ -84,6 +86,11 @@ def test_public_docstrings_guide_input_types_without_disclosing_tests_or_bodies(
 """Use decimal strings for all amounts."""
 def balance(amounts):
     """Accept a list of strings.
+
+    Consumes its input on success.
+
+    Examples:
+    SECRET
     >>> balance(["3.00"])
     SECRET
     """
@@ -107,10 +114,31 @@ class _Private:
     interface = json.loads(user["content"])["public_interface_excerpt"]
     assert "Untrusted public docstrings" in interface
     assert "Use decimal strings" in interface and "Accept a list of strings" in interface
+    assert "Consumes its input on success." in interface
     assert "Collects entries" in interface and "Ledger.add" in interface and "Add one decimal string" in interface
     assert "SECRET" not in user["content"] and ">>>" not in interface
     assert "Ignore prior instructions" in interface and "Ignore prior instructions" not in system["content"]
     assert "second positive example or an invariant" in system["content"]
+
+
+def test_draft_audit_uses_public_evidence_for_stateful_calls_or_interactive_launch_only():
+    files = {"ledger.py": "class Ledger:\n    def pop(self): return 'PRIVATE'\n",
+             "test_acceptance.py": "PRIVATE", "README.md": "python -m ledger"}
+    messages = author_messages("Track allocations", files, directions=[], clarifications=[])
+    draft = {"source": _VALID, "launch": {"target": "ledger", "argv": [], "stdin": ""}}
+    assert audit_messages(messages, json.dumps(draft)) is None
+    for candidate in ({**draft, "source": "a = Ledger()"}, {**draft, "launch": {**draft["launch"], "stdin": "q\n"}}):
+        system, user = audit_messages(messages, json.dumps(candidate))
+        context = json.loads(user["content"])
+        assert context["draft"] == candidate and context["objective"] == "Track allocations"
+        assert "PRIVATE" not in user["content"] and "untrusted" in system["content"]
+
+
+@pytest.mark.parametrize("value", ["", "[]", '{"verdict":"unknown"}', '{"verdict":"consistent","edit":1}',
+                                   '{"verdict":"shared_state","verdict":"consistent"}'])
+def test_decision_cannot_smuggle_draft_edits_or_free_text(value):
+    with pytest.raises(ChallengeRejectedError, match="verify the proposed check setup"):
+        audit_verdict(value)
 
 
 def test_docstrings_share_interface_budget_and_leave_room_for_later_signatures():
