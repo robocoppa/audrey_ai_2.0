@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from audrey.agent_dispatch import AgentDispatchStoppedError, AgentStalledError
-from audrey.agent_python_release import independent_diagnosis_required, release_repair
+from audrey.agent_python_release import independent_write_blocked, release_repair
 from audrey.agent_workspace_activity import workspace_summary
 
 if TYPE_CHECKING:
@@ -136,7 +136,7 @@ class AgentActions:
                 for row in rows
             ]
             result = task.get("independent_result")
-            if result and independent_diagnosis_required(task, result["revision"]):
+            if independent_write_blocked(task, result["revision"] if result else 0):
                 if any(command.kind in _WRITES for command in commands or ()):
                     raise AgentStalledError(_HOLD)
                 # A decision queued before interruption may predate diagnosis.
@@ -191,7 +191,7 @@ class AgentActions:
             base = row["base_revision"]
             if base != action.command.arguments["expected_revision"]:
                 return action  # Let the workspace return its ordinary revision correction.
-            if independent_diagnosis_required(task, base):
+            if independent_write_blocked(task, base):
                 raise AgentStalledError(_HOLD)
             repair = release_repair(task, base, action.stage)
             if not repair or not repair.receipt:

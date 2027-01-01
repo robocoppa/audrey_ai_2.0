@@ -46,6 +46,7 @@ from audrey.agent_python_release import (
     verified_digest,
 )
 from audrey.agent_repair_quality import has_run_tests, repair_rejection, suite_shortfall
+from audrey.agent_scenario_evidence import fingerprint, scenario_problem, seal, valid_scenarios
 from audrey.agent_workspace_activity import public_workspace
 from audrey.app_state.agent_actions import AgentActions
 from audrey.app_state.agent_projects import (
@@ -951,7 +952,7 @@ class AgentsRepository:
 
     def record_independent_check(
         self, record: dict, revision: int, archive_sha256: str, source: str, receipt: dict | None = None,
-        *, require_launch: bool = False, split_cases: bool = False,
+        *, require_launch: bool = False, split_cases: bool = False, scenarios: dict | None = None,
     ) -> None:
         """Pin the independent module before dispatch and bind its result to that exact tested archive."""
         if not self._conn.in_transaction:
@@ -978,13 +979,26 @@ class AgentsRepository:
         if receipt is None:
             if type(require_launch) is not bool or type(split_cases) is not bool:
                 raise AgentTaskError("Invalid independent check requirements.")
-            minimum = (3 if split_cases else 2) + int(require_launch)
+            if scenarios is not None:
+                pending = check.get("scenarios", {})
+                draft = pending.get("draft", {})
+                if ("source" in check or split_cases or draft.get("source") != source
+                        or draft.get("launch") != require_launch or draft.get("ranges") != scenarios.get("ranges")
+                        or fingerprint(draft) != pending.get("draft_digest")
+                        or any(scenarios.get(k) != v for k, v in pending.items() if k != "draft")):
+                    raise AgentTaskConflictError("The independent scenario plan changed.")
+                check.update(scenarios=scenarios, scenario_digest=seal(scenarios, source, require_launch))
+            elif "scenarios" in check:
+                raise AgentTaskConflictError("The saved scenario plan must be preserved.")
+            minimum = (len(scenarios["plan"]) if scenarios else 3 if split_cases else 2) + int(require_launch)
             if "source" in check:
                 if check.get("minimum_tests", 2) != minimum or check.get("split_cases", False) != split_cases:
                     raise AgentTaskConflictError("The independent check requirements changed.")
                 return
             check.update(source=source, minimum_tests=minimum, split_cases=split_cases, require_launch=require_launch,
                          qualification_version=1, qualification_revision=revision, qualification_digest=archive_sha256)
+            if not valid_scenarios(check):
+                raise AgentTaskConflictError("The scenario evidence does not match the tested archive.")
         else:
             self._set_independent_result(live, revision, archive_sha256, receipt)
         self._save(live)
@@ -993,7 +1007,7 @@ class AgentsRepository:
     def _set_independent_result(self, live: dict, revision: int, digest: str, receipt: dict) -> None:
         check = live["steps"][1]["independent_check"]
         saved = validate_test_receipt(receipt, acceptance=True)
-        if "source" not in check or saved["revision"] != revision:
+        if "source" not in check or saved["revision"] != revision or not valid_scenarios(check):
             raise AgentTaskConflictError("The independent tests were not pinned for this result.")
         if passed(saved) and saved["tests_run"] < check.get("minimum_tests", 2):
             saved.update(status="error", output="The independent run did not execute enough checks.", truncated=False)
@@ -1156,7 +1170,10 @@ class AgentsRepository:
         if record.get("independent_acceptance"):
             live = self._lease(record["task_id"], record["lease_token"], record["fence"])
             prior = live.get("independent_result")
-            if prior and prior["revision"] == revision - 1 and prior["errors"]:
+            check = live["steps"][1]["independent_check"]
+            if (("scenarios" in check and (not prior or prior["revision"] != revision - 1
+                                          or not passed(prior) or scenario_problem(check, prior)))
+                    or (prior and prior["revision"] == revision - 1 and prior["errors"])):
                 raise AgentTaskConflictError("Independent check errors require a tested repair.")
         if self._set_workspace_edit(record, revision):
             self._save(record)

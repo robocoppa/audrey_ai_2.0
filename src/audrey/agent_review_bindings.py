@@ -10,7 +10,7 @@ from collections import Counter
 
 _LITERALS = {"Tuple": ast.Tuple, "List": ast.List, "Dict": ast.Dict, "Set": ast.Set}
 _PROTECTED = re.compile(r"assert|expect|oracle|golden|mock|wanted|(?:^|\.)test|(?:^|\.)check", re.I)
-_MAX_CANDIDATES = 4
+_MAX_CANDIDATES = 5  # One observed setup error per hosted scenario.
 _MAX_EDITS = 16
 
 

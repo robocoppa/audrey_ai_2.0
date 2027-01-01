@@ -16,6 +16,7 @@ from audrey.agent_code_snapshots import (
     render_code_snapshot,
 )
 from audrey.agent_dispatch import RECENT_WORK_RESULTS
+from audrey.agent_scenario_evidence import scenario_problem
 
 _REPAIR_HISTORY = ("tried_repairs", "failed_trials", "rejected_candidates")
 
@@ -183,6 +184,19 @@ def independent_diagnosis_required(record: dict, revision: int) -> bool:
     )
 
 
+def independent_write_blocked(record: dict, revision: int) -> bool:
+    """Hold writes while qualifying a package or investigating a reviewer error."""
+    if not record.get("independent_acceptance"):
+        return False
+    check = record["steps"][1]["independent_check"]
+    if "scenarios" in check:
+        receipt = record.get("independent_result")
+        if (not receipt or not receipt.get("current") or receipt["revision"] != revision
+                or receipt["status"] not in {"failed", "passed"} or scenario_problem(check, receipt)):
+            return True
+    return independent_diagnosis_required(record, revision)
+
+
 def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | None:
     if not record.get("python_release"):
         return None
@@ -194,7 +208,7 @@ def release_repair(record: dict, revision: int, stage: str) -> ReleaseRepair | N
         if check and receipt:
             if not receipt.get("current") or receipt["revision"] != revision or not suite_digest(record, revision):
                 return None
-            if setup_review_conflict(record, revision) or independent_diagnosis_required(record, revision):
+            if setup_review_conflict(record, revision) or independent_write_blocked(record, revision):
                 return None
             check = record["steps"][1]["independent_check"]
             independent = True
@@ -260,6 +274,7 @@ def verified_digest(record: dict, revision: int) -> str | None:
     if (not source or check.get("sha256") != digest or not passed(result)
             or result["revision"] != revision or result["preset"] != "python-acceptance"
             or result["tests_run"] < check.get("minimum_tests", 2)
+            or scenario_problem(check, result)
             or check.get("source_sha256") != hashlib.sha256(source.encode()).hexdigest()):
         return None
     return digest
@@ -359,7 +374,9 @@ def verification_report(record: dict, revision: int, report: str) -> str:
         if independent.get("require_launch", independent.get("minimum_tests") == 3):
             counts += " including the documented launch"
     counts += " · No skips"
-    if independent and independent.get("prior_bindings"):
+    if independent and (scenarios := independent.get("scenarios")):
+        counts += f"\n\nReviewed scenarios · {', '.join(f'`{name}`' for name in scenarios['plan'])}"
+    if independent and (independent.get("prior_bindings") or independent.get("scenarios", {}).get("previous_setup")):
         counts += ("\n\nAudrey corrected input construction in the reviewer's temporary checks. "
                    "The correction preserved the assertions and left the Project files unchanged.")
     if setup := check.get("last_setup_repair"):

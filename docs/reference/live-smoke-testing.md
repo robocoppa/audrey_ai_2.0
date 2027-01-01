@@ -24,6 +24,7 @@ English user input only; closed checks do not need another run.
 | Saved repair across two isolated Agent workers, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-restart` |
 | Two isolated Agents sharing a turn during Review, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --repair-handoff` |
 | Independent review setup recovery and product repair, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis` |
+| Package review scenarios, separate setup and repair, installed Python test worker | Tower → `tests/smoke/smoke-agent-events-onbox.sh --review-scenarios` |
 | Installed Agent file-read smoke, isolated paging/scripted model | Tower → `tests/smoke/smoke-agent-file-reads-onbox.sh` |
 | Installed Agent file-backed Knowledge smoke, isolated sources/scripted model | Tower → `tests/smoke/smoke-agent-knowledge-files-onbox.sh` |
 
@@ -461,6 +462,43 @@ contain the repaired library and original Project tests. Expect
 `PASS review_setup_then_product_repair_and_zip`,
 `PASS isolated_fixture_cleanup` and an exit-0 summary. This mode allows
 30 seconds for the case and makes no changes to existing Projects.
+
+## Installed package review scenarios
+
+Run on Tower with the Python test worker healthy. Only the backend needs
+rebuilding. This isolated check uses scripted replies and a disposable
+Project. It needs no upload, credentials or model inference.
+
+```bash
+cd /mnt/user/appdata/audrey_ai_2.0
+git pull
+docker compose -f compose.yaml -f compose.cpu-embeddings.yaml up -d --build --no-deps --wait audrey
+tests/smoke/smoke-agent-events-onbox.sh --review-scenarios
+```
+
+The worker checks two initial conditions before exercising a Board package.
+Reading a cell erases it on revision 1. The read scenario must catch this
+after its setup passes. The same checks must pass on the repaired revision
+2 and the ZIP must preserve the Project tests. The case has a 30-second
+timeout. Expect `PASS review_scenarios_then_product_repair_and_zip`,
+`PASS isolated_fixture_cleanup` and an exit-0 summary.
+
+For live acceptance, create a fresh Board Package Project and a new
+coding Agent with editing, tests and file exports enabled. Select
+**Verify Python ZIP**, enter `board.zip` and use this prompt.
+
+> Build a standard-library Python package. Re-export Board from board/cells.py
+> in board/__init__.py. Store counts at (row, column) tuples. Implement
+> record(pos, count), read(pos), contains(pos) and remove(pos). Reading
+> must preserve the value and other cells. Include root test_acceptance.py
+> that records two cells, reads one twice, removes it and checks the other
+> is unchanged.
+
+Check that the suite, acceptance replay and independent checks pass on
+the same revision with no skips. Look for **Reviewed scenarios** in the
+result. Download the ZIP and confirm it contains the two modules and
+the Project's original acceptance test. A correct first attempt checks
+normal operation. Only a recorded correction demonstrates recovery.
 
 ## Installed Agent file-read smoke
 

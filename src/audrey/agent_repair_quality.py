@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 from audrey.agent_python_release import passed
+from audrey.agent_scenario_evidence import scenario_problem
 
 
 def has_run_tests(task: dict) -> bool:
@@ -80,6 +81,8 @@ def repair_rejection(
         return "The independent checks do not match the saved test plan."
     if independent and independent["tests_run"] < check.get("minimum_tests", 2):
         return "The repair did not run enough independent checks."
+    if independent and (reason := scenario_problem(check, independent)):
+        return reason
 
     improved = False
     for key, preset, after in (

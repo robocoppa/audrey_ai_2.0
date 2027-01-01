@@ -66,7 +66,7 @@ def _missing_entry(check, files, issue):
 def _correction(check, files, issues):
     # Only new, first-use reviewer inputs are eligible. A legacy pin, a
     # product repair or an already qualified scenario cannot be rewritten.
-    if (check.get("qualification_version") != 1 or check.get("prior_bindings")
+    if ("scenarios" in check or check.get("qualification_version") != 1 or check.get("prior_bindings")
             or check.get("qualification_revision") != check["receipt"]["revision"]
             or check.get("qualification_digest") != check["sha256"]):
         return None

@@ -456,10 +456,12 @@ Each milestone ends with an observable result.
     one scenario. Recover from conflicting expectations by requesting
     separate fresh cases before the first execution. Offline checks
     cover an incomplete result and restart with the same saved cases.
-  - [ ] [Establish what failed before authorizing repairs](#proposed-redesign-of-independent-review).
-    The next Tower run reached independent execution but three checks
-    stopped in the same reviewer helper. A rerun with the same saved checks
-    cannot establish the intended behavior.
+  - [x] [Establish what failed before authorizing repairs](#independent-review-redesign).
+    The isolated Tower check passed with scripted replies on December 31.
+  - [x] Save named review scenarios for Python packages. Verify their
+    starting conditions separately before running the full checks.
+  - [ ] Run the package scenario check on Tower and try a fresh Board
+    package with the live model.
   - [ ] Verify a movement command and locked-door gameplay on an untouched
     map on Tower after the offline recovery exercise passes.
     [Dungeon findings](../../evals/MODEL-FACTS.md#qwen-4-dungeon-build-on-tower-december-25)
@@ -634,7 +636,8 @@ Each milestone ends with an observable result.
 
 ## Independent review redesign
 
-**First implementation verified offline. Tower verification pending.**
+**The isolated Tower diagnosis check passed. The new package review has
+offline coverage. Its Tower check and live model validation are pending.**
 In the Dungeon run three checks failed to construct the same input.
 None reached the behavior it claimed to test. Previously the fixed
 reviewer module could send all three errors to implementation repair.
@@ -648,7 +651,7 @@ defect before allowing a Project change.
   execution. A failed assertion still uses the existing review and repair
   path. A run with errors first needs a diagnosis, even if an assertion
   also failed.
-- On the original archive only, `agent_review_bindings.py` can replace
+- For single-module reviews on the original archive, `agent_review_bindings.py` can replace
   an invalid call to an unambiguous typing alias with the corresponding
   tuple, list, set or dictionary literal. It preserves the supplied data
   and assertion text. Audrey saves the proposed correction's fingerprint
@@ -671,10 +674,34 @@ defect before allowing a Project change.
   accepting a trial, including after a restart. A new receipt invalidates
   the old permission.
 
-The next design steps below extend coverage to explicit scenario IDs,
-separate observed outcomes for each action and assertion, and other
-classes of input mistakes. Model selection is unchanged. A second model
-and broader recovery strategies still need evaluation.
+### Package review
+
+For a new independent check on a package with `__init__.py` and a separate
+public module, Audrey asks the configured local reviewer for two to five
+scenarios. Each has a name, an exact quotation from the supplied evidence,
+starting conditions, an action and expected results. Audrey saves this plan
+before requesting Python. Single modules and previously saved reviewer
+programs keep their existing review path.
+
+Audrey assembles a test method per scenario and records the lines for
+setup, action and assertions. A separate model call checks the draft
+against the plan and the owner's requirements. A rejected draft can be
+corrected before execution. Once accepted, the saved draft survives a
+worker interruption. The worker first checks the starting conditions on
+the archive in isolation. An unambiguous typing alias error can be
+corrected on the reported setup lines, keeping actions and expectations
+fixed. A product exception in setup must recur in the full run and pass
+the diagnostic experiment before Audrey can propose a repair.
+
+Only the full checks count toward publication. Every trial replays the
+same scenarios, including their prerequisites and any required launch.
+Missing cases, skips or contradictory setup results block publication.
+The verified report lists the scenario names. The ZIP keeps the Project's
+own acceptance tests.
+
+The worker reports failure locations and aggregate counts. A traceback
+inside a product module can obscure which test action called it. Per-action
+observations, broader input corrections and a second model remain future work.
 
 ### What to save and what the model can change
 
@@ -748,9 +775,20 @@ library also deletes data on read. Use the same three assertions throughout.
 
 Offline tests cover the four combinations, interrupted setup recovery,
 changed correction proposals, inconclusive experiments, interrupted
-diagnostics, and stale evidence. On Tower use
-`tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis` to exercise
-the last row with the installed worker and scripted replies.
+diagnostics, and stale evidence. On December 31 the owner ran
+`tests/smoke/smoke-agent-events-onbox.sh --review-diagnosis` on Tower.
+The installed Python worker and scripted model replies reproduced the last
+row. Correcting the temporary input on revision 1 exposed the destructive
+read before any product edit. Revision 2 passed the suite, acceptance
+replay and all three independent checks. The downloaded ZIP matched the
+repaired library and original Project tests. Fixture cleanup passed, exit 0.
+
+Next, run the [installed package review check](../reference/live-smoke-testing.md#installed-package-review-scenarios)
+on Tower. Then use a fresh Board package Project with the live model. Check
+that the reviewer exercises repeated reads without consuming a stored value.
+A correct first attempt demonstrates ordinary review. Count automatic
+setup recovery only if the run actually records a correction.
+
 Track unnecessary product edits, missed defects,
 weakened checks, owner interventions, elapsed time and model load time.
 Require zero incorrect releases and zero unjustified edits in these cases
@@ -800,7 +838,8 @@ Public signatures take priority over short docstring excerpts. For a direct
 setup argument corrected on this revision, the reviewer can see the public
 callable, argument position, type and string length. The value and test
 assertions stay private. Audrey validates each draft before saving it.
-For drafts that instantiate a recognized public class, script interactive
+New [package reviews](#package-review) always audit the scenarios.
+For other drafts that instantiate a recognized public class, script interactive
 input, use both true and false assertions or separate a disputed scenario,
 a separate local call checks the proposed setup against the public
 contract when the context fits. It can flag unintended reuse of mutable

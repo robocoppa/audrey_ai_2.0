@@ -110,13 +110,8 @@ def test_repair_handoff_detects_a_worker_that_keeps_the_turn(basket_worker, monk
     assert "did not yield" in json.loads(capsys.readouterr().out)["message"]
 
 
-@pytest.mark.parametrize("reports_defect", [True, False])
-def test_review_diagnosis_requires_a_real_failure_after_setup_recovery(
-    confined, monkeypatch, capsys, reports_defect,
-):
+def _check_board_review(confined, monkeypatch, capsys, *, option, answer, passed, check):
     import httpx
-    from test_agent_review_binding_recovery import _answer_job
-    from test_agent_test_receipts import _receipt
 
     from audrey import agent_test_worker
 
@@ -125,10 +120,7 @@ def test_review_diagnosis_requires_a_real_failure_after_setup_recovery(
 
     async def worker(request, check_current):
         check_current()
-        job = json.loads(request)
-        result = await _answer_job(job)
-        if result["failures"] and not reports_defect:
-            result = _receipt(revision=job["revision"], preset=job["preset"], tests_run=3, skipped=0)
+        result = await answer(json.loads(request))
         return json.dumps(result).encode() + b"\n"
 
     path = confined / "test.sock"
@@ -137,17 +129,70 @@ def test_review_diagnosis_requires_a_real_failure_after_setup_recovery(
     monkeypatch.setattr(agent_test_worker, "_exchange", worker)
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(path))
-        code = smoke.main(["--review-diagnosis", "--json"])
+        code = smoke.main([option, "--json"])
     output = json.loads(capsys.readouterr().out)
-    assert code == (0 if reports_defect else 1), output
-    if reports_defect:
-        assert output["checks"] == ["review_setup_then_product_repair_and_zip", "isolated_fixture_cleanup"]
-    else:
-        assert output["checks"] == []
+    assert code == (0 if passed else 1), output
+    assert output["checks"] == ([check, "isolated_fixture_cleanup"] if passed else [])
     assert list(confined.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("option", ["--repair-restart", "--repair-handoff", "--review-diagnosis"])
+@pytest.mark.parametrize("reports_defect", [True, False])
+def test_review_diagnosis_requires_a_real_failure_after_setup_recovery(
+    confined, monkeypatch, capsys, reports_defect,
+):
+    from test_agent_review_binding_recovery import _answer_job
+    from test_agent_test_receipts import _receipt
+
+    async def answer(job):
+        result = await _answer_job(job)
+        if result["failures"] and not reports_defect:
+            return _receipt(revision=job["revision"], preset=job["preset"], tests_run=3, skipped=0)
+        return result
+
+    _check_board_review(confined, monkeypatch, capsys, option="--review-diagnosis", answer=answer,
+                        passed=reports_defect, check="review_setup_then_product_repair_and_zip")
+
+
+@pytest.mark.parametrize("outcome", ["success", "setup_failed", "missed_defect", "wrong_id"])
+def test_review_scenarios_require_setup_and_the_planned_failure_before_repair(
+    confined, monkeypatch, capsys, outcome,
+):
+    from test_agent_test_receipts import _failed, _issue, _receipt
+
+    phases = []
+
+    async def answer(job):
+        revision = job["revision"]
+        assert (".pop(pos)" in job["files"]["board/cells.py"]) == (revision == 1)
+        source = job["files"][smoke._TEST]
+        if source == smoke._BUILDER:
+            return _receipt(revision=revision, preset=job["preset"], tests_run=1, skipped=0)
+        assert job["preset"] == "python-acceptance"
+        assert source.count("self.assertTrue(board.contains(pos))") >= 2
+        assert all(f"def test_{name}(self)" in source for name in smoke._PLAN)
+        setup_only = "board.read(pos)" not in source
+        assert ("board.remove(pos)" not in source) == setup_only
+        phases.append((revision, "setup" if setup_only else "full"))
+        if revision == 2:
+            assert phases == [(1, "setup"), (1, "full"), (2, "full")]
+        failure = (setup_only and outcome == "setup_failed") or (
+            not setup_only and revision == 1 and outcome != "missed_defect"
+        )
+        result = _receipt(revision=revision, preset=job["preset"], tests_run=2, skipped=0)
+        if failure:
+            name = "remove_value" if outcome == "wrong_id" else "read_value"
+            first = source.partition("def test_remove_value(")[0]
+            line = max(index for index, row in enumerate(first.splitlines(), 1)
+                       if "self.assertTrue(board.contains(pos))" in row)
+            result.update(_failed(issues=[_issue(test_id=f"test_acceptance.py::IndependentChecks.test_{name}",
+                                                path=smoke._TEST, line=line)]))
+        return result
+
+    _check_board_review(confined, monkeypatch, capsys, option="--review-scenarios", answer=answer,
+                        passed=outcome == "success", check="review_scenarios_then_product_repair_and_zip")
+
+
+@pytest.mark.parametrize("option", ["--repair-restart", "--repair-handoff", "--review-diagnosis", "--review-scenarios"])
 def test_repair_checks_require_a_test_worker_socket(confined, monkeypatch, capsys, option):
     from audrey import agent_test_worker
 
